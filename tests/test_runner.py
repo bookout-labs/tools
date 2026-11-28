@@ -3431,7 +3431,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
         held = invoke()
         self.assertIn(f"done merge_held\nFOREMAN_MERGE_HOLD is set: {self.github.hold}\n", held)
         retried = invoke()
-        self.assertIn("\npull request lines 1\nmerge not armed\ncheck exit 0\ndone merge_held", transcript(retried))
+        self.assertIn("\nmerge not armed\ncheck exit 0\ndone merge_held", transcript(retried))
         self.assertEqual(self.github.merge_calls, [])
         self.github.hold = ""
         armed = invoke()
@@ -3918,7 +3918,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
                     restored, current = retried.split("this invocation:\n")
                     self.assertEqual(saved_path(), previous_path)
                     self.assertIn("restored review ", restored)
-                    self.assertEqual(transcript(current).split("\n", 1)[1], "pull request lines 1\nmerge not armed\ncheck exit 0\ndone merge_held\nFOREMAN_MERGE_HOLD is set: Maintenance\n")
+                    self.assertEqual(transcript(current).split("\n", 1)[1], "merge not armed\ncheck exit 0\ndone merge_held\nFOREMAN_MERGE_HOLD is set: Maintenance\n")
                     self.assertEqual((root / "effects.log").read_text().splitlines(),
                                      ["TriageOutput", "SpecCheckOutput", "ImplementOutput", "commit", "push", "VerifyOutput",
                                       *["ReviewOutput"] * 3, "post_review"])
@@ -3934,7 +3934,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
                 restored, current = resumed.split("this invocation:\n")
                 self.assertNotIn("\ntriage ", current)
                 if scenario == "held":
-                    self.assertEqual(transcript(current).split("\n", 1)[1], "pull request lines 1\nmerged " + MERGE_COMMIT + "\ncheck exit 0\ndone merged\n")
+                    self.assertEqual(transcript(current).split("\n", 1)[1], "merged " + MERGE_COMMIT + "\ncheck exit 0\ndone merged\n")
                     expected_workers = ["TriageOutput", "SpecCheckOutput", "ImplementOutput", "commit", "push", "VerifyOutput",
                                         *["ReviewOutput"] * 3, "post_review", "merge"]
                 else:
@@ -4966,7 +4966,7 @@ class HaltedRunTest(unittest.TestCase):
         self.forge.reset_mock()
         # A check that fails in a dry run fails at the pinned base, a resumable halt (:525).
         for exit_code, expected in ((0, 0), (1, 75)):
-            with (patch("foreman.cli.LiveForge", side_effect=AssertionError("dry Forge")), patch("foreman.delivery.DryRun.run", return_value=exit_code),
+            with (patch("foreman.cli.LiveForge", side_effect=AssertionError("dry Forge")), patch("foreman.delivery.DryRun.check", return_value=CheckEvidence(exit_code, {}, [])),
                   contextlib.redirect_stdout(io.StringIO())):
                 self.assertEqual(main(["run", "delivery", "--repo", "Example/Engine", "--request", "test", "--dry-run"], live_run=self.run), expected)
         self.assertEqual(self.forge.mock_calls, [])
