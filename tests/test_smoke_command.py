@@ -43,10 +43,10 @@ class SmokeCommandTest(unittest.TestCase):
     def git_output(args, **kwargs):
         """Git as the clone answers it: the published head adds only the issue's file with its requested line."""
         match args[1:3]:
-            case ['diff', '--numstat']:
-                return '1\t0\tsmoke_17.txt\n'
+            case ['diff', '--name-status']:
+                return b'A\0smoke_17.txt\0'
             case ['show', _]:
-                return 'smoke 17\n'
+                return b'smoke 17\n'
         return 'abc'
 
     @contextmanager
@@ -243,12 +243,12 @@ class SmokeCommandTest(unittest.TestCase):
             self.assertEqual(run_smoke(Path(directory), 30), 78)
             forge.assert_not_called()
 
-    def test_the_published_pull_request_holds_only_the_issue_file(self):
+    def test_the_published_pull_request_rejects_an_unexpected_addition_or_wrong_content(self):
         with self.provision() as (root, forge, process, (session, ready, end), credentials, errors):
-            for numstat, content in (('1\t0\tsmoke_17.txt\n1\t0\tother\n', 'smoke 17\n'), ('1\t0\tsmoke_17.txt\n', 'wrong\n')):
+            for delta, content in ((b'A\0smoke_17.txt\0A\0other\0', b'smoke 17\n'), (b'A\0smoke_17.txt\0', b'wrong\n')):
                 def output(args, **kwargs):
-                    return numstat if args[1:3] == ['diff', '--numstat'] else content if args[1] == 'show' else 'abc'
-                with self.subTest(numstat=numstat, content=content), \
+                    return delta if args[1:3] == ['diff', '--name-status'] else content if args[1] == 'show' else 'abc'
+                with self.subTest(delta=delta, content=content), \
                         patch('foreman.smoke_command.subprocess.check_output', side_effect=output), redirect_stdout(io.StringIO()) as out:
                     self.assertEqual(run_smoke(root, 30), 1)
                 self.assertIn('smoke exit 1 pull_request.file attempt published pull request', out.getvalue())
@@ -262,22 +262,34 @@ class SmokeCommandTest(unittest.TestCase):
                                       capture_output=True, text=True, check=True).stdout.strip()
 
             git('init', '-q')
-            git('commit', '-q', '--allow-empty', '-m', 'base')
+            (checkout / 'tests').mkdir()
+            existing = 'tests/test_existing.py'
+            (checkout / existing).write_text('base\n')
+            git('add', '.')
+            git('commit', '-qm', 'base')
             base = git('rev-parse', 'HEAD')
             (checkout / 'smoke_17.txt').write_text('smoke 17\n')
             git('add', '.')
             git('commit', '-qm', 'fixture')
-            published_file(checkout, 17, base, git('rev-parse', 'HEAD'))
-            (checkout / 'other').write_text('other\n')
+            published_file(checkout, 17, base, git('rev-parse', 'HEAD'), [])
+            acceptance = 'tests/test_smoke_17.py'
+            (checkout / acceptance).write_text('test\n')
             git('add', '.')
-            git('commit', '-qm', 'more')
-            with self.assertRaisesRegex(AssertionError, 'changes more than smoke_17.txt'):
-                published_file(checkout, 17, base, git('rev-parse', 'HEAD'))
+            git('commit', '-qm', 'acceptance test')
+            head = git('rev-parse', 'HEAD')
+            published_file(checkout, 17, base, head, [acceptance])
+            with self.assertRaisesRegex(AssertionError, 'may only add smoke_17.txt'):
+                published_file(checkout, 17, base, head, [])
+            (checkout / existing).write_text('changed\n')
+            git('add', '.')
+            git('commit', '-qm', 'edit existing test')
+            with self.assertRaisesRegex(AssertionError, 'may only add smoke_17.txt'):
+                published_file(checkout, 17, base, git('rev-parse', 'HEAD'), [acceptance, existing])
             with self.assertRaisesRegex(AssertionError, 'requested line'):
-                (checkout / 'smoke_17.txt').write_text('wrong\n')
-                git('rm', '-q', 'other')
+                (checkout / 'smoke_17.txt').write_bytes(b'smoke 17\r\n')
+                (checkout / existing).write_text('base\n')
                 git('commit', '-qam', 'wrong')
-                published_file(checkout, 17, base, git('rev-parse', 'HEAD'))
+                published_file(checkout, 17, base, git('rev-parse', 'HEAD'), [acceptance])
 
     def test_observed_identity_receipts(self):
         email = '359513816+' + BOT_LOGIN + '@users.noreply.github.com'

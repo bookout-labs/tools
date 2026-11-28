@@ -31,6 +31,7 @@ from foreman.status import shows
 from foreman.smoke import SmokeVerdict, smoke_verdict
 from foreman.smoke_ownership import HumanSessionMissing, add_ready, cleanup_smoke, create_smoke_issue, human_session, smoke_lock
 from foreman.usd import BudgetUsd
+from foreman.workspace import WorktreeInspectionFailed, changed_paths
 
 SMOKE_REPO = "bookout-labs/foreman-smoke"
 SMOKE_TARGETS = (SMOKE_REPO, "bookout-labs/foreman-smoke-npm")
@@ -44,12 +45,14 @@ SMOKE_SECONDS = 1200
 GRACE_SECONDS = 5
 
 
-def published_file(root: Path, issue: int, base: str, head: str) -> None:
-    """The published PR adds exactly the issue's file with its requested line. The smoke repository's own contract holds the check."""
+def published_file(root: Path, issue: int, base: str, head: str, acceptance_tests: list[str]) -> None:
+    """Check that the PR adds the requested smoke file and only allows extra files recorded by the acceptance-test writer."""
     path = f"smoke_{issue}.txt"
-    assert subprocess.check_output(["git", "diff", "--numstat", base, head], cwd=root, text=True) == f"1\t0\t{path}\n", \
-        f"the pull request changes more than {path}"
-    assert subprocess.check_output(["git", "show", f"{head}:{path}"], cwd=root, text=True) == f"smoke {issue}\n", \
+    delta = subprocess.check_output(["git", "diff", "--name-status", "-z", "--no-renames", base, head, "--"], cwd=root)
+    before, after = changed_paths(delta)
+    assert not before and path in after and after <= {path, *acceptance_tests}, \
+        f"the pull request may only add {path} and new acceptance tests"
+    assert subprocess.check_output(["git", "show", f"{head}:{path}"], cwd=root) == f"smoke {issue}\n".encode(), \
         f"{path} does not hold the requested line"
 
 
@@ -209,7 +212,8 @@ def _run_smoke(directory: Path, deadline: float, repo: str) -> tuple[int, int | 
             verdict = SmokeVerdict(1, "pull_request.file", "published pull request")
             subprocess.run(["git", *auth, "fetch", "origin", f"refs/pull/{receipt.pr}/head"], cwd=root, env=env,
                            stdin=subprocess.DEVNULL, capture_output=True, check=True)
-            published_file(root, issue, result["run"].base_sha, result["checks"].verified_head)
+            checks = result["checks"]
+            published_file(root, issue, result["run"].base_sha, checks.verified_head, checks.acceptance_tests)
             review = result["review"].review_receipt
             verdict = SmokeVerdict(1, "identity.unavailable", "GitHub identity")
             observed = forge.smoke_identity(repo, receipt.pr, result["checks"].verified_head or "", review["id"])
@@ -224,7 +228,7 @@ def _run_smoke(directory: Path, deadline: float, repo: str) -> tuple[int, int | 
                 verdict = checkpoint_verdict if shown else SmokeVerdict(1, "status.issue", "GitHub issue status")
         print(f"smoke stop {result['stop']}; head {result['checks'].verified_head}; merge {result.get('merge')}", flush=True)
     except (AssertionError, KeyError, CredentialFailure, ForgeError, HumanSessionMissing, OSError, sqlite3.Error,
-            subprocess.SubprocessError, ValueError) as exc:
+            subprocess.SubprocessError, ValueError, WorktreeInspectionFailed) as exc:
         detail = str(exc)
         if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
             detail += "\n" + os.fsdecode(exc.stderr)
