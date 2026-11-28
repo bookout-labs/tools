@@ -99,7 +99,7 @@ class FakeWorkspace(LiveWorkspace):
     """A checkout whose pinned base is its own HEAD commit and tracks a contract file for `check` and the skill it names."""
 
     def __init__(self, cwd, snapshots=(), check="exit 0", setup=()):
-        super().__init__(cwd, scratch=Path(cwd).with_suffix(".scratch"))
+        super().__init__(cwd, scratch=Path(cwd).absolute().with_suffix(".scratch"))
         # Doctor and Verify read these base files through the same reader, as they read one commit in a real run.
         self.base_files = {CONTRACT_PATH: contract_text(check, setup=setup), VERIFY_SKILL_PATH: b"# Verify the change\n"}
         if not (Path(cwd) / ".git").exists():

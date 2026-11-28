@@ -390,7 +390,7 @@ class SmokeCommandTest(unittest.TestCase):
              patch('foreman.smoke_command.time', Mock(monotonic=lambda: 100)), \
              patch('foreman.process_group.os.killpg', side_effect=signal_group) as kill, redirect_stdout(io.StringIO()):
             self.assertEqual(smoke_command(), 1)
-        self.assertEqual(process.wait.call_args_list[0].kwargs['timeout'], 2405)
+        self.assertEqual(process.wait.call_args_list[0].kwargs['timeout'], 3605)
         self.assertTrue(launch.call_args.kwargs['start_new_session'])
         self.assertFalse(Path(launch.call_args.args[0][3]).exists())
         kill.assert_any_call(process.pid, signal.SIGTERM)
