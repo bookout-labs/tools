@@ -2,6 +2,7 @@ import tests
 
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
+import shlex
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
@@ -81,7 +82,7 @@ class WorkspaceReviewContextTest(unittest.TestCase):
         self.git("config", "commit.gpgsign", "false")
         self.git("config", "core.filemode", "true")
         self.git("remote", "add", "origin", str(directory / "origin.git"))
-        self.workspace = LiveWorkspace(self.root)
+        self.workspace = LiveWorkspace(self.root, scratch=directory / "scratch")
 
     def git(self, *args):
         return subprocess.run(["git", *args], cwd=self.root, capture_output=True, check=True).stdout
@@ -267,9 +268,10 @@ class WorkspaceReviewContextTest(unittest.TestCase):
         scopes = [self.workspace.review_scope(base, small), self.workspace.review_scope(large_base, large)]
         for scope, (old, new) in zip(scopes, ((base, small), (large_base, large))):
             diff, = scope.commands
-            self.assertRegex(diff, rf"^git --no-replace-objects diff .* {old}\.\.\.{new} --$")
-            self.assertNotIn("cat-file", scope.command)
-            self.assertNotIn("ls-tree", scope.command)
+            executable, path = shlex.split(diff)
+            self.assertEqual(executable, "cat")
+            self.assertEqual(Path(path), self.workspace.scratch / f"review-{old}-{new}.patch")
+            self.assertIn(b"-old\n+new\n", Path(path).read_bytes())
             self.assertEqual(scope.inline, frozenset({("items.txt", 1)}))
         self.assertEqual(len(scopes[0].command), len(scopes[1].command))
 
@@ -316,7 +318,7 @@ class ReviewPassesTest(unittest.TestCase):
         for state, instruction in calls:
             plan = state["dispatch_plan"]
             self.assertIsNone(plan.get("resume"))
-            diff, = (line for line in plan["scope"]["command"].splitlines() if line.startswith("git "))
+            diff, = (line for line in plan["scope"]["command"].splitlines() if line.startswith("cat "))
             self.assertIn(diff, instruction)
             self.assertNotIn("cat-file", instruction)
         report, = history({"rounds": result["review"].review_findings}).rounds

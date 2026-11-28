@@ -335,7 +335,7 @@ def review_preparation(state: "DeliveryState", workspace: Workspace, forge: Forg
         # Foreman wrote a child issue's text from the plan, so pass (a) also reads the parent issue's text (review's invariants).
         asked = forge.load_issue(repo, parent.number)
         instruction += f"\n\nParent issue #{parent.number} text:\n{asked['title']}\n\n{asked['body']}"
-    instruction += f"\n\nRead the full PR diff with this one command in the checkout:\n{diff.command}"
+    instruction += f"\n\nForeman captured the full PR diff on the host. Read it with this one granted command:\n{diff.command}"
     if workspace.demonstrations is not None:
         instruction += f"\n\nForeman writes a demonstration's test file at its path under {workspace.demonstrations}."
     instruction += "\n\nSettled rulings:\n" + json.dumps(review_state.settled_rulings) + related_checkouts(state)

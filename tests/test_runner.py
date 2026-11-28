@@ -99,7 +99,7 @@ class FakeWorkspace(LiveWorkspace):
     """A checkout whose pinned base is its own HEAD commit and tracks a contract file for `check` and the skill it names."""
 
     def __init__(self, cwd, snapshots=(), check="exit 0", setup=()):
-        super().__init__(cwd)
+        super().__init__(cwd, scratch=Path(cwd).with_suffix(".scratch"))
         # Doctor and Verify read these base files through the same reader, as they read one commit in a real run.
         self.base_files = {CONTRACT_PATH: contract_text(check, setup=setup), VERIFY_SKILL_PATH: b"# Verify the change\n"}
         if not (Path(cwd) / ".git").exists():
@@ -1959,7 +1959,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
         result = self.walk([{"triage": "plan"}, built, {**APPROVE, "findings": findings}, built, APPROVE])
         self.assertEqual(result["merge"].status, "merged")
         # Triage, spec check, Implement and Verify come before the first Review prompt.
-        self.assertIn(f"git diff {BASE}...{HEAD}", self.prompts[4])
+        self.assertIn(f"review-{BASE}-{HEAD}.patch", self.prompts[4])
         _, _, head, body, comments = self.github.reviews[0]
         self.assertEqual(head, HEAD)
         self.assertIn("head items.txt:1 [P1, pass (a)] Untouched context.", body)

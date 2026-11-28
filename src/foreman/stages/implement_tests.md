@@ -7,7 +7,9 @@ following the repository's test conventions. Write only test and fixture files. 
 the check command, CI workflows, the verify skill or the contract file. A contract criterion tests
 against the related repository's real service, started as the contract says, or its recorded
 contract at the pinned commit, never a mock of that boundary. Each test must fail at the base for
-the reason its criterion names. Report each test's path and the criterion it proves. Foreman runs
+the reason its criterion names and pass once the change works in the uncommitted checkout. Test
+files and behavior directly. Do not assert Git index, tree or commit state. Report each test's
+path and the criterion it proves. Foreman runs
 the check, proves that the base passes without your tests, that the check collects them and that
 they fail, and keeps them unchanged for the build.
 

@@ -119,7 +119,8 @@ class MutationTest(PublicationFixture):
     def deliver(self, builds, reviews=None, reject=False):
         """Run the issue. Each builder call takes the next (files it writes, equivalent claims) from builds. With reject, the
         first round's pass (b) rejects the equivalent claim."""
-        script, workspace, answers = ScriptHandler(reviews=reviews), LiveWorkspace(self.checkout, containers=self.containers), iter(builds)
+        script, answers = ScriptHandler(reviews=reviews), iter(builds)
+        workspace = LiveWorkspace(self.checkout, scratch=self.checkout.with_suffix(".scratch"), containers=self.containers)
         rejections = [FINDING] if reject else []
 
         def handler(node, model, state, instruction):

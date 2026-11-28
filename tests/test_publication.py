@@ -1762,7 +1762,7 @@ class WeakenedChecksTest(PublicationFixture):
     def deliver(self, item, *rounds, fixtures=()):
         """Run the issue with the slice. The builder's nth call makes the nth round's edits, then the real edit."""
         self.slice, script, edits = item, ScriptHandler(), iter(rounds)
-        workspace = LiveWorkspace(self.checkout, containers=self.containers)
+        workspace = LiveWorkspace(self.checkout, scratch=self.checkout.with_suffix(".scratch"), containers=self.containers)
 
         def handler(node, model, state, instruction):
             if node == "implement_tests":

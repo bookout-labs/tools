@@ -287,7 +287,7 @@ class PublicationFixture(unittest.TestCase):
     def walk(self, edit=None, reviews=None, family=None,
              answer=None, check_log=None, ask=None, model_edit=None, no_change=None):
         script = ScriptHandler(reviews=reviews)
-        workspace = LiveWorkspace(self.checkout, containers=self.containers)
+        workspace = LiveWorkspace(self.checkout, scratch=self.checkout.with_suffix(".scratch"), containers=self.containers)
         self.doctor_passed()
 
         def handler(node, model, state, instruction):

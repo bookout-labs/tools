@@ -39,8 +39,8 @@ SMOKE_TARGETS = (SMOKE_REPO, "bookout-labs/foreman-smoke-npm")
 # the measured two-round worst case plus a margin, so the two caps add up to more than these totals.
 SMOKE_TOKEN_CAP = 1_500_000  # Two review rounds measured 709,054 and 827,368 tokens.
 SMOKE_CLAUDE_USD = BudgetUsd(Decimal("2"))  # Two review rounds measured $0.93 and $0.63 Claude.
-# A v3 release smoke target took 647 s to merge. The per-target ceiling leaves room for slower runs.
-SMOKE_SECONDS = 1200
+# Codex took 449 s to reach Verify. Leave time for Verify, three serial reviews, and the merge queue.
+SMOKE_SECONDS = 1800
 # How long past the deadline the smoke's own process has to say which delivery did not come before its group is ended.
 GRACE_SECONDS = 5
 
