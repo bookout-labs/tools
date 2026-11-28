@@ -455,12 +455,16 @@ class BuilderSessionTests(PublicationFixture):
                 self.reset_fixture()
                 edit, seen = self.builder([("one\n", {}, SESSIONS[0], commit), (None, VALID, SESSIONS[1], False)])
                 result = self.walk(model_edit=edit)
-                self.assertEqual(result["stop"], "merged", result.get("halt_detail"))
+                self.assertEqual(result["stop"], "dirty_worktree" if commit else "merged", result.get("halt_detail"))
                 (model, plan, _), (repaired_model, repair, _) = seen
                 self.assertEqual((plan.repair, resume_id(plan)), (None, None))
                 self.assertEqual((repaired_model, resume_id(repair)), (model, SESSIONS[0]))
                 self.assertTrue(repair.repair)
-                self.assertEqual(self.git("show", f"{self.remote_head()}:items.txt"), "one")
+                if commit:
+                    self.assertEqual(self.git("log", "-1", "--format=%s"), "Worker commit")
+                    self.assertFalse(self.published_heads)
+                else:
+                    self.assertEqual(self.git("show", f"{self.remote_head()}:items.txt"), "one")
 
     def test_a_repair_call_stopped_by_quota_never_resumes_the_invalid_answer(self):
         # Every qualified builder hits quota after the repair call, so the run halts worker_unavailable. Ready starts fresh.
