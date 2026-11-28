@@ -3,6 +3,7 @@ import tests
 
 from contextlib import closing, contextmanager, redirect_stdout, redirect_stderr
 from copy import deepcopy
+from fcntl import LOCK_EX, LOCK_UN, flock
 import io
 import os
 from pathlib import Path
@@ -26,6 +27,7 @@ from foreman.runner import SavedRun, saved_run
 from foreman.state import SCHEMA_VERSION
 from foreman.smoke_command import SMOKE_REPO, published_file, receiving, run_end, run_smoke, smoke_command
 from foreman.status import STATUS_MARKER
+from foreman.workspace import lock_file
 from smoke_host import COMMIT, GH_TOKENS, HUMAN, FakeHost, fake_gh, gh_calls
 from foreman.smoke_ownership import add_ready as real_add_ready, human_session as real_human_session
 from tests.test_smoke import passing
@@ -123,6 +125,42 @@ class SmokeCommandTest(unittest.TestCase):
             with redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(run_smoke(root, 30), 1)
             self.assertIn("smoke exit 1 status.unavailable attempt GitHub issue status", output.getvalue())
+
+    def test_smoke_waits_for_the_finished_run_to_mirror_its_status(self):
+        with self.provision() as (root, forge, *_), lock_file(f'{SMOKE_REPO}#17').open('a') as running:
+            flock(running, LOCK_EX)
+            issue = forge.load_issue.return_value
+            issue['labels'] = ['smoke', 'Doing']
+            waiting = threading.Event()
+
+            def mirror_and_release():
+                waiting.wait()
+                issue['labels'] = ['smoke', 'Done']
+                flock(running, LOCK_UN)
+
+            def wait_for_lock(fd, operation):
+                waiting.set()
+                flock(fd, operation)
+
+            mirror = threading.Thread(target=mirror_and_release)
+            mirror.start()
+            try:
+                with patch('fcntl.flock', side_effect=wait_for_lock):
+                    self.assertEqual(run_smoke(root, 5), 0)
+                forge.load_issue.assert_called_once_with(SMOKE_REPO, 17)
+                forge.issue_comment_records.assert_called_once()
+            finally:
+                waiting.set()
+                mirror.join()
+
+    def test_smoke_reads_no_issue_status_if_the_run_is_still_locked_at_its_deadline(self):
+        with self.provision() as (root, forge, *_), lock_file(f'{SMOKE_REPO}#17').open('a') as running, \
+                redirect_stdout(io.StringIO()) as output:
+            flock(running, LOCK_EX)
+            self.assertEqual(run_smoke(root, 1), 1)
+            forge.load_issue.assert_not_called()
+            forge.issue_comment_records.assert_not_called()
+            self.assertIn('smoke exit 1 status.unavailable attempt GitHub issue status', output.getvalue())
 
     def test_the_only_write_under_the_human_login_adds_ready_to_the_smoke_issue(self):
         # Every token variable gh honors is set, beside the variables Actions sets, which are no token.
