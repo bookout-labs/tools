@@ -866,7 +866,19 @@ class LiveWorkspace:
 
     def review_scope(self, base: str, head: str) -> ReviewScope:
         pr = self.review_diff(base, head)
-        return ReviewScope(pr.command, added_lines(pr.patch))
+        assert self.scratch is not None
+        path = self.scratch / f"review-{base}-{head}.patch"
+        try:
+            self.scratch.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(dir=self.scratch) as directory:
+                pending = Path(directory) / path.name
+                pending.write_bytes(os.fsencode(pr.patch))
+                pending.chmod(0o444)
+                pending.replace(path)
+        except OSError as exc:
+            raise WorktreeInspectionFailed(f"Could not serve the review patch for {head}: {exc}.") from exc
+        header = pr.command.rpartition("\n")[0]
+        return ReviewScope(f"{header}\n{shlex.join(('cat', str(path)))}", added_lines(pr.patch))
 
     def _ignored_at(self, commit: str, paths: set[bytes]) -> set[bytes]:
         names = self._inspection_git(commit, "ls-tree", "-rz", "--name-only", commit).split(b"\0")

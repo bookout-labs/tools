@@ -121,7 +121,8 @@ class AcceptanceTestsTest(PublicationFixture):
     def deliver(self, item, tests):
         """Run the issue with the slice. Each acceptance test writer call takes the next (path, content) from tests."""
         self.slice = item
-        script, workspace, written = ScriptHandler(), LiveWorkspace(self.checkout, containers=self.containers), iter(tests)
+        script, written = ScriptHandler(), iter(tests)
+        workspace = LiveWorkspace(self.checkout, scratch=self.checkout.with_suffix(".scratch"), containers=self.containers)
 
         def handler(node, model, state, instruction):
             self.calls.append((node, ChecksState.model_validate(state["checks"])))

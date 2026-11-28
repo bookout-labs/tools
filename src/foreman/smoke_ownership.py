@@ -56,7 +56,8 @@ def cleanup_smoke(forge: LiveForge, repo: str) -> None:
 def create_smoke_issue(forge: LiveForge, repo: str) -> int:
     run = uuid4().hex
     marker = "<!-- foreman-smoke-run: " + "-".join(run[i:i+4] for i in range(0, 32, 4)) + " -->"
-    body = "Add smoke_<this issue number>.txt containing exactly smoke <this issue number> and a newline. Change no other files."
+    body = ("Add smoke_<this issue number>.txt containing exactly smoke <this issue number> and a newline. "
+            "Change no existing files. The only other files you may add are new acceptance tests.")
     try:
         # Ready comes later, from the human login, so that its label delivery is the human's and starts the run.
         return forge.create_issue(repo, "Smoke fixture", body, ["smoke"], marker=marker)

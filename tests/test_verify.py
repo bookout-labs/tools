@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from foreman.config import load_config
-from foreman.delivery import LiveRun, compile_delivery
+from foreman.delivery import LiveRun, compile_delivery, stage_text
 from foreman.dry_run import DryRun, ScriptHandler
 from foreman.dispatch import InvalidOutput
 from foreman.github import BOT_LOGIN, CommandTimedOut, ForgeError, IssueComment, PublishedPullRequest, status_body
@@ -23,7 +23,7 @@ from foreman.skill_rules import TargetSkillUnreadable, stage_methods, target_ski
 from foreman.state import ChecksState, PlanState, ReviewState, RunState, StartSettings, VerifyState
 from foreman.steps import CANCELLATION, StageRun, verify
 from foreman.worker import assignment
-from foreman.workspace import ContainerUnavailable, LiveWorkspace, RelatedCheckout, WorkState, WorkspaceError, WorktreeState
+from foreman.workspace import BaseMerge, ContainerUnavailable, LiveWorkspace, RelatedCheckout, WorkState, WorkspaceError, WorktreeState
 from pydantic import TypeAdapter, ValidationError
 from test_delivery import walk
 
@@ -198,6 +198,39 @@ class VerifyTest(unittest.TestCase):
                 self.assertEqual(verify.drive(pinned, run)["stop"], "")
             dispatch.invoke.assert_called_once()
 
+    def test_verify_supplies_git_facts_from_the_host_at_the_published_head(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.test", *args], cwd=root,
+                                      check=True, capture_output=True, text=True).stdout.strip()
+
+            git("init", "-q")
+            (root / "old.txt").touch()
+            git("add", "-A")
+            git("commit", "-qm", "Pinned base")
+            pinned = git("rev-parse", "HEAD")
+            (root / "upstream.txt").touch()
+            git("add", "-A")
+            git("commit", "-qm", "Updated base")
+            base = git("rev-parse", "HEAD")
+            (root / "old.txt").unlink()
+            (root / "smoke.txt").write_bytes(b"smoke\n")
+            git("add", "-A")
+            git("commit", "-qm", "Change")
+            head = git("rev-parse", "HEAD")
+            driving = state(directory, run=RunState(base_sha=pinned), work=WorkState(published_head=head, base_merge=BaseMerge(head=base)))
+            context, _, _ = STAGES["verify"].prepare(driving, LiveWorkspace(root), Forge())
+
+        self.assertIn(f"Published head verified by Foreman: {head}", context)
+        self.assertIn(f"Changed paths since candidate base {base}, with tracked kinds at base and head: ", context)
+        self.assertEqual(json.loads(context.splitlines()[-1].partition(": ")[2]), {
+            "old.txt": {"base": "file", "head": "absent"},
+            "smoke.txt": {"base": "absent", "head": "file"},
+        })
+        self.assertIn("read its exact bytes from the checkout", " ".join(stage_text("verify").split()))
+
     def test_skill_lookup_takes_tracked_regular_files_and_the_first_directory(self):
         with checkout(".cursor/skills/verify-web/SKILL.md", ".claude/skills/verify-web/SKILL.md",
                       ".claude/skills/verify-api/SKILL.md", ".claude/skills/nested/verify-deep/SKILL.md",
@@ -366,8 +399,6 @@ class VerifyTest(unittest.TestCase):
     def test_vf6_a_contract_criterion_is_driven_against_the_related_service_and_its_capture_is_posted(self):
         """VF6: the verifier gets the assumptions, the contract criterion and each related service started from its pinned
         checkout. A wrong plan's contract criterion fails in the drive, and the posted evidence names the capture of the call."""
-        from foreman.delivery import stage_text
-
         assumption = {"fact": "The engine serves a deal at /api/deals/{id}.",
                       "citation": {"repository": "org/engine", "path": "routes/deals.py"}}
         criterion = {"text": "The deal page shows the engine's deal.",
@@ -387,8 +418,11 @@ class VerifyTest(unittest.TestCase):
             subprocess.run(["git", "init", "-q"], cwd=root, check=True)
             subprocess.run(["git", "add", "-A"], cwd=root, check=True)
             subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.test", "commit", "-qm", "c"], cwd=root, check=True)
-            driving = state(str(root), related=[related], plan=PlanState(slice=slice_, assumptions=[assumption]))
-            context, _, _ = STAGES["verify"].prepare(driving, Workspace(root=str(root)), Forge())
+            workspace = LiveWorkspace(root)
+            head = workspace.inspect().head
+            driving = state(str(root), run=RunState(base_sha=head), work=WorkState(published_head=head),
+                            related=[related], plan=PlanState(slice=slice_, assumptions=[assumption]))
+            context, _, _ = STAGES["verify"].prepare(driving, workspace, Forge())
         instruction = " ".join((stage_text("verify") + context).split())
         for text in ("the plan's assumptions and the related services the contract starts",
                      "A contract criterion calls the related repository's real service started from its pinned checkout, or its "

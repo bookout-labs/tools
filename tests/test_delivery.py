@@ -780,7 +780,7 @@ class ContainerLimitTest(PublicationFixture):
             f"mkdir -p reports && echo '<testsuite><testcase name=\"setup\"/></testsuite>' > {TEST_REPORT}",
         ])
         base = self.git("rev-parse", "HEAD").strip()
-        workspace = LiveWorkspace(self.checkout, containers=self.containers)
+        workspace = LiveWorkspace(self.checkout, scratch=self.checkout.with_suffix(".scratch"), containers=self.containers)
         workspace.prepare_container(base=base, log=None)
         running = next(iter(self.containers.live))
         self.containers.stop([running])

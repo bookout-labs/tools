@@ -5,6 +5,7 @@ from foreman.state import ReviewState, PlanState, ChecksState, RunState, StartSe
 import json
 import os
 import shlex
+import shutil
 import subprocess
 from contextlib import contextmanager
 from dataclasses import replace
@@ -36,7 +37,8 @@ from test_runner import APPROVE, FINDING, BASE, HEAD, EMPTY_SLICE, FakeGitHub, F
 @contextmanager
 def review_trees(*, fix_items=False):
     with TemporaryDirectory() as directory:
-        root = Path(directory)
+        root = Path(directory) / "checkout"
+        root.mkdir()
         def git(*args):
             return subprocess.check_output(
                 ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", *args],
@@ -75,7 +77,7 @@ def review_trees(*, fix_items=False):
         tip = git("rev-parse", "HEAD")
         git("switch", "review")
         git("remote", "add", "origin", str(root))
-        yield LiveWorkspace(root), tip, base, previous, head
+        yield LiveWorkspace(root, scratch=root.parent / "scratch"), tip, base, previous, head
 
 
 class MergeReadbackForge(FakeGitHub, LiveForge):
@@ -105,7 +107,7 @@ class MergeReadbackForge(FakeGitHub, LiveForge):
 
 def rendered_patch(workspace, state):
     scope = state["dispatch_plan"]["scope"]["command"]
-    diff, = (line for line in scope.splitlines() if line.startswith("git ") and " diff " in line)
+    diff, = (line for line in scope.splitlines() if line.startswith("cat "))
     return subprocess.check_output(["sh", "-c", diff], cwd=workspace.root, text=True)
 
 
@@ -231,18 +233,20 @@ class ReviewRoundsTest(unittest.TestCase):
             reviews = [p for p in self.prompts if p[0] == "review"]
             # Three fresh sessions per round, one per fixed question (RV10).
             self.assertEqual([next(name for name, question in QUESTIONS.items() if question in p[2]) for p in reviews], [*"abcabc"])
+            git_free_bin = Path(self.enterContext(TemporaryDirectory()))
+            (git_free_bin / "cat").symlink_to(shutil.which("cat"))
             for index, (node, state, instruction) in enumerate(reviews):
                 scope = state["dispatch_plan"]["scope"]["command"]
                 self.assertIn(scope, instruction)
                 # One diff command and no per-file read list (RV10, item 16).
-                commands = [line for line in scope.splitlines() if line.startswith("git ")]
+                commands = [line for line in scope.splitlines() if line.startswith("cat ")]
                 self.assertEqual(len(commands), 1)
                 diff, = commands
-                self.assertIn(" diff ", diff)
                 current = head if index >= 3 else previous
-                self.assertIn(f"{tip}...{current} --", diff)
+                self.assertTrue(diff.endswith(f"review-{tip}-{current}.patch"))
                 outside = ("git status", "git diff --output=escape", "exit 0", "head", "history", "base")
-                subprocess.run(["sh", "-c", diff], cwd=workspace.root, check=True, stdout=subprocess.PIPE)
+                patch_bytes = subprocess.check_output(["/bin/sh", "-c", diff], cwd=workspace.root, env={"PATH": str(git_free_bin)})
+                self.assertEqual(patch_bytes, os.fsencode(workspace.review_diff(tip, current).patch))
 
                 def runner(args, cwd, env):
                     permissions = json.loads(Path(args[args.index("--settings") + 1]).read_text())["permissions"]
@@ -309,7 +313,7 @@ class ReviewRoundsTest(unittest.TestCase):
 
     def test_review_payload_stays_off_exec_argv(self):
         with review_trees() as (workspace, tip, _, previous, head), TemporaryDirectory() as scratch:
-            tools = LiveWorkspace(Path.cwd())
+            tools = LiveWorkspace(Path.cwd(), scratch=Path(scratch))
             with patch.object(tools, "_fetch_review"):
                 scopes = [tools.review_scope(
                     subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
@@ -403,8 +407,8 @@ class ReviewRoundsTest(unittest.TestCase):
             reviews = (p for p in self.prompts if p[0] == "review" and QUESTIONS["a"] in p[2])
             for (_, state, _), current, line in zip(reviews, (previous, head), ("one", "three"), strict=True):
                 commands = state["dispatch_plan"]["scope"]["command"].splitlines()
-                diff, = (command for command in commands if command.startswith("git ") and " diff " in command)
-                self.assertIn(f"{tip}...{current}", diff)
+                diff, = (command for command in commands if command.startswith("cat "))
+                self.assertTrue(diff.endswith(f"review-{tip}-{current}.patch"))
                 self.assertIn(f"# base = PR merge-base {base}", commands)
                 self.assertIn(f"-two\n+{line}\n", rendered_patch(workspace, state))
 
