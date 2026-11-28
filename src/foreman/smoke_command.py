@@ -3,16 +3,19 @@ the smoke files its issue, adds Ready under the human login, and GitHub's delive
 receiver and accept. The smoke reads the saved run each time the run saves it and never moves it on itself."""
 
 from decimal import Decimal
+import fcntl
 import http.client
 import json
 import re
 import os
 from pathlib import Path
+import signal
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
+from typing import NoReturn
 
 from watchfiles._rust_notify import RustNotify
 
@@ -31,7 +34,7 @@ from foreman.status import shows
 from foreman.smoke import SmokeVerdict, smoke_verdict
 from foreman.smoke_ownership import HumanSessionMissing, add_ready, cleanup_smoke, create_smoke_issue, human_session, smoke_lock
 from foreman.usd import BudgetUsd
-from foreman.workspace import WorktreeInspectionFailed, changed_paths
+from foreman.workspace import WorktreeInspectionFailed, changed_paths, lock_file
 
 SMOKE_REPO = "bookout-labs/foreman-smoke"
 SMOKE_TARGETS = (SMOKE_REPO, "bookout-labs/foreman-smoke-npm")
@@ -136,6 +139,24 @@ def run_end(notify: RustNotify, store: Path, thread: str, deadline: float, commi
     return saved
 
 
+def wait_for_run(thread: str, deadline: float) -> None:
+    """Use the smoke child's alarm to bound the wait for the runner's final status write."""
+    def expired(*_: object) -> NoReturn:
+        raise TimeoutError(f"Deadline waiting for {thread} to stop running.")
+
+    with lock_file(thread).open("a") as lock:
+        previous = signal.signal(signal.SIGALRM, expired)
+        try:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                expired()
+            signal.setitimer(signal.ITIMER_REAL, left)
+            fcntl.flock(lock, fcntl.LOCK_SH)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+
+
 def _run_smoke(directory: Path, deadline: float, repo: str) -> tuple[int, int | None, Decimal | None]:
     """Provision, file the issue and add Ready under the repository's human login, then read the run the deliveries start.
     The run reads its login and caps from the repository's variables."""
@@ -173,6 +194,7 @@ def _run_smoke(directory: Path, deadline: float, repo: str) -> tuple[int, int | 
         store = checkpoint_store()
         store.parent.mkdir(parents=True, exist_ok=True)
         issue = create_smoke_issue(forge, repo)
+        thread = issue_thread(repo, issue)
         print(f"smoke issue {issue}; deadline {deadline - time.monotonic():.0f}s. Other providers have no dollar cap.", flush=True)
         # The store is watched before Ready is added, so no save the run makes comes before the watch.
         with RustNotify([str(store.parent)], False, False, 0, False, False) as notify:
@@ -180,7 +202,7 @@ def _run_smoke(directory: Path, deadline: float, repo: str) -> tuple[int, int | 
             add_ready(repo, issue)
             verdict = SmokeVerdict(1, "live_run", "checkpoint")
             try:
-                saved = run_end(notify, store, issue_thread(repo, issue), deadline, commit)
+                saved = run_end(notify, store, thread, deadline, commit)
             except CheckpointVersionError as exc:
                 # Another schema is another release's, and the run's release cannot be read from it.
                 verdict = SmokeVerdict(78, "release", "receiver release")
@@ -224,6 +246,7 @@ def _run_smoke(directory: Path, deadline: float, repo: str) -> tuple[int, int | 
                 print(f"smoke identity {BOT_LOGIN} PR {receipt.pr} commit {receipt.source_head} COMMENT review {review['id']}", flush=True)
                 # The fixture's issue mirrors its saved run: Stopped after a halt or Done once merged, and one status comment.
                 verdict = SmokeVerdict(1, "status.unavailable", "GitHub issue status")
+                wait_for_run(thread, deadline)
                 shown = shows(forge, repo, issue, STOPPED_LABEL if result.get("halt") else DONE_LABEL)
                 verdict = checkpoint_verdict if shown else SmokeVerdict(1, "status.issue", "GitHub issue status")
         print(f"smoke stop {result['stop']}; head {result['checks'].verified_head}; merge {result.get('merge')}", flush=True)
