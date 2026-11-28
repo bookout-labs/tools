@@ -364,7 +364,9 @@ class PublicationTest(PublicationFixture):
                     repairs.append((plan.get("repair"), resume_id(plan)))
                     return self.answer(next(edits), next(claims))
                 result = self.walk(model_edit=build)
-                self.assertEqual(result["stop"], "merged")
+                self.assertEqual(result["stop"], "dirty_worktree" if edit is commit_edit else "merged")
+                if edit is commit_edit:
+                    self.assertFalse(self.created)
                 (first, opened), (repair, resumed) = repairs
                 self.assertEqual((first, opened), (None, None))
                 self.assertIn(error, repair)
@@ -403,7 +405,7 @@ class PublicationTest(PublicationFixture):
             self.worker_commit()
             (self.checkout / "extra.txt").write_text("uncommitted\n")
         rejected = self.walk(edit)
-        self.assertEqual(rejected["stop"], "implementation_rejected")
+        self.assertEqual(rejected["stop"], "dirty_worktree")
         (self.checkout / "extra.txt").unlink()
         self.git("reset", "--keep", "main")
         emptied = self.walk(self.no_worker)
@@ -527,23 +529,19 @@ class PublicationTest(PublicationFixture):
         self.assertEqual(self.walk(edit)["stop"], "implementation_rejected")
 
     def test_deleting_tracked_scratch_is_allowed(self):
-        for committed in (False, True):
-            with self.subTest(committed=committed):
-                self.reset_fixture()
-                self.scratch_policy()
-                file = self.checkout / "evidence/old.log"
-                file.parent.mkdir()
-                file.write_text("old scratch")
-                self.git("add", "-f", "evidence/old.log")
-                self.git("commit", "-m", "Old scratch")
-                self.git("push", "origin", "main")
-                def edit():
-                    self.edit()
-                    file.unlink()
-                    if committed:
-                        self.worker_commit()
-                self.assertEqual(self.walk(edit)["stop"], "merged")
-                self.assertNotIn("evidence/old.log", self.git("ls-tree", "-r", "--name-only", "HEAD").splitlines())
+        self.reset_fixture()
+        self.scratch_policy()
+        file = self.checkout / "evidence/old.log"
+        file.parent.mkdir()
+        file.write_text("old scratch")
+        self.git("add", "-f", "evidence/old.log")
+        self.git("commit", "-m", "Old scratch")
+        self.git("push", "origin", "main")
+        def edit():
+            self.edit()
+            file.unlink()
+        self.assertEqual(self.walk(edit)["stop"], "merged")
+        self.assertNotIn("evidence/old.log", self.git("ls-tree", "-r", "--name-only", "HEAD").splitlines())
 
     def test_nested_ignore_and_negation_ignore_local_excludes(self):
         self.scratch_policy()
@@ -1049,18 +1047,15 @@ class PublicationTest(PublicationFixture):
                 self.assertEqual(self.created, [self.remote_head()])
 
     def test_IM3_a_failing_check_that_moves_the_checkout_halts_before_the_next_builder_call(self):
-        """Dispatch refuses the check's move before the builder edits again, and Ready resumes once it is undone.
-        A candidate of worker commits is moved back to the attempt parent, so restoring it means that parent too."""
-        for move, committed in (("switch", False), ("switch", True), ("commit", False)):
-            with self.subTest(move=move, committed=committed):
+        """Dispatch refuses the check's move before the builder edits again, and Ready resumes after restoration."""
+        for move in ("switch", "commit"):
+            with self.subTest(move=move):
                 self.reset_fixture()
                 calls = []
 
                 def edit():
                     calls.append(LiveWorkspace(self.checkout).inspect().branch)
                     self.edit()
-                    if committed:
-                        self.worker_commit()
                 with self.moving_check(move, exit_code=1):
                     halted = self.walk(edit)
                 self.assertEqual((halted["stop"], halted["path"][-1]), ("dirty_worktree", "implement"), halted.get("halt_detail"))
