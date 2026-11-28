@@ -299,13 +299,24 @@ def implement_preparation(state: "DeliveryState", workspace: Workspace, forge: F
 
 
 def verify_preparation(state: "DeliveryState", workspace: Workspace, forge: Forge) -> tuple[str, PullRequest | None, ReviewScope | None]:
-    """The drawn context's related services: each related checkout at its pin and the command the pinned contract starts it with."""
+    assert "work" in state
+    work = state["work"]
+    head = work.published_head
+    assert head is not None  # Verify.drive checks the published head before dispatch.
+    pinned = state["run"].base_sha
+    base = work.base_merge.head if work.base_merge else pinned
+    paths = sorted(workspace.changed_files(base, head))
+    path_kinds = {path: {"base": workspace.tracked_path(base, path), "head": workspace.tracked_path(head, path)} for path in paths}
+    context = (f"\n\nPublished head verified by Foreman: {head}\n"
+               f"Changed paths since candidate base {base}, with tracked kinds at base and head: {json.dumps(path_kinds)}")
     related = state.get("related", [])
-    text = workspace.tracked_file(state["run"].base_sha, CONTRACT_PATH) if related else None
+    text = workspace.tracked_file(pinned, CONTRACT_PATH) if related else None
     starts = {item.repository.lower(): item.start for item in parse_contract(text).related_repositories} if text else {}
     services = "".join(f"\n{item.repository} at {item.commit}: {item.checkout}"
                        + (f", started with: {start}" if (start := starts.get(item.repository.lower())) else "") for item in related)
-    return ("\n\nRelated services, each started from its checkout at the commit pinned at admission:" + services if related else ""), None, None
+    if services:
+        context += "\n\nRelated services, each started from its checkout at the commit pinned at admission:" + services
+    return context, None, None
 
 
 def review_preparation(state: "DeliveryState", workspace: Workspace, forge: Forge) -> tuple[str, PullRequest | None, ReviewScope | None]:
