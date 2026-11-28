@@ -11,6 +11,7 @@ import re
 from tempfile import TemporaryDirectory
 
 from foreman.adapters import Outcome
+from foreman.check_output import CheckEvidence
 from foreman.config import PSTACK_PIN, ModelSpec, NodeConfig, load_config
 from foreman.cli import run_exit_code
 from foreman.delivery import LiveRun, compile_delivery, run_delivery, stage_text
@@ -420,7 +421,7 @@ class DeliveryTest(unittest.TestCase):
 
     def test_failed_check_cap_stops_without_review(self):
         # Prepare's check at the base passes, and every check of the candidate fails.
-        with patch.object(DryRun, "run", side_effect=chain([0], repeat(1))):
+        with patch.object(DryRun, "check", side_effect=chain([CheckEvidence(0, {}, [])], repeat(CheckEvidence(1, {}, [])))):
             result = walk(ScriptHandler())
         self.assertEqual(result["path"].count("check"), 3)
         self.assertNotIn("review", result["path"])
