@@ -11,6 +11,7 @@ import re
 from tempfile import TemporaryDirectory
 
 from foreman.adapters import Outcome
+from foreman.check_output import CheckEvidence
 from foreman.config import PSTACK_PIN, ModelSpec, NodeConfig, load_config
 from foreman.cli import run_exit_code
 from foreman.delivery import LiveRun, compile_delivery, run_delivery, stage_text
@@ -18,7 +19,7 @@ from foreman.runner import run_live_delivery
 from foreman.stages import STAGES
 from foreman.worker import assignment
 from foreman.state import ChecksState
-from foreman.workspace import WorktreeState
+from foreman.workspace import LiveWorkspace, WorktreeState
 from unittest.mock import patch
 from foreman.dry_run import DryRun, ScriptHandler, SCRIPTED_USAGE
 from skill_fixture import FixtureSkills, skill_fixture
@@ -137,7 +138,7 @@ class DeliveryTest(unittest.TestCase):
 
     def test_batch_evidence_cannot_skip_the_second_child(self):
         for stage, field, omitted, expected in (
-            ("implement_tests", "tests", [{"path": "accept.t", "criterion": "#1 criterion 1", "test_id": "batch::first"}], "invalid_output"),
+            ("implement_tests", "tests", [{"path": "accept.t", "criterion": "#1 criterion 1", "test_id": '["", [""], "batch", "first"]'}], "invalid_output"),
             ("verify", "criteria", [{"criterion": "#1 criterion 1", "result": "passed",
                                      "observation": "First child passed.", "evidence": "captures/first.txt"}], "criterion_unverified"),
         ):
@@ -177,7 +178,7 @@ class DeliveryTest(unittest.TestCase):
                     outcome = script(node, model, state, instruction)
                     if node == "implement_tests":
                         phase = "red"
-                        tests = [{"path": "accept.t", "criterion": f"#{child} criterion 1", "test_id": f"batch::{name}"}
+                        tests = [{"path": "accept.t", "criterion": f"#{child} criterion 1", "test_id": json.dumps(["", [""], "batch", name])}
                                  for child, name in [(101, "first"), (102, "second")]]
                         (root / "accept.t").write_text("Both tests live in the same file.")
                         return replace(outcome, output={"tests": tests})
@@ -186,7 +187,7 @@ class DeliveryTest(unittest.TestCase):
                         workspace.current = WorktreeState(workspace.current.head, False, workspace.current.branch)
                     return outcome
 
-                def check(command, *, base, log):
+                def check(command, seconds, log):
                     report = root / TEST_REPORT
                     report.parent.mkdir(exist_ok=True)
                     names = [] if phase == "base" else ["first"] if phase == missing else ["first", "second"]
@@ -195,13 +196,13 @@ class DeliveryTest(unittest.TestCase):
                         f'<testcase classname="batch" name="{name}">{result}</testcase>' for name in names) + "</testsuite>")
                     return int(phase == "red")
 
-                with patch("foreman.runner.load_config", return_value=config), patch.object(workspace, "run", side_effect=check):
+                with patch("foreman.runner.load_config", return_value=config), patch.object(workspace, "_run_prepared", side_effect=check):
                     result = run_live_delivery(repo="Example/Engine", issue=8, checkpoint=root / "run.sqlite3",
                                                dispatcher=dispatch, run=LiveRun(forge, workspace))
                 if missing:
                     self.assertEqual(result["stop"], "failed_check_cap", result.get("halt_detail"))
                     self.assertIn("#102 criterion 1", result["halt_detail"])
-                    self.assertIn("batch::second (missing)", result["halt_detail"])
+                    self.assertIn('["", [""], "batch", "second"] (missing)', result["halt_detail"])
                     self.assertFalse(forge.opened)
                     self.assertEqual(any(call["node"] == "implement" for call in script.calls), missing == "green")
                 else:
@@ -420,7 +421,7 @@ class DeliveryTest(unittest.TestCase):
 
     def test_failed_check_cap_stops_without_review(self):
         # Prepare's check at the base passes, and every check of the candidate fails.
-        with patch.object(DryRun, "run", side_effect=chain([0], repeat(1))):
+        with patch.object(DryRun, "check", side_effect=chain([CheckEvidence(0, {}, [])], repeat(CheckEvidence(1, {}, [])))):
             result = walk(ScriptHandler())
         self.assertEqual(result["path"].count("check"), 3)
         self.assertNotIn("review", result["path"])
@@ -574,21 +575,31 @@ class WorkerInputTests(unittest.TestCase):
                 if item:
                     github.body = slice_body(item)
 
+                real_check = workspace._run_prepared
+
+                def check(command, seconds, log):
+                    if command == "exit 0" and (workspace.root / "tests/test_acceptance.py").exists():
+                        report = workspace.root / TEST_REPORT
+                        report.parent.mkdir(exist_ok=True)
+                        red = "<failure/>" if workspace.current.clean else ""
+                        report.write_text(f'<testsuite><testcase classname="a" name="b">{red}</testcase></testsuite>')
+                        return int(bool(red))
+                    return real_check(command, seconds, log)
+
                 def handler(node, model, state, instruction):
                     calls.append((node, set(state), assignment(node, state, instruction, None)))
                     if node == "implement_tests":
                         # The writer's test is in the checkout, and the check's report lists it failing.
                         (workspace.root / "tests").mkdir()
                         (workspace.root / "tests/test_acceptance.py").write_text("")
-                        (workspace.root / "reports").mkdir()
-                        (workspace.root / TEST_REPORT).write_text('<testsuite><testcase classname="a" name="b"><failure/></testcase></testsuite>')
                     if node == "implement":
                         workspace.current = WorktreeState(workspace.current.head, False, workspace.current.branch)
                         return replace(script(node, model, state, instruction), session_id=session)
                     return script(node, model, state, instruction)
 
-                result = run_live_delivery(repo="Example/Engine", issue=8, checkpoint=Path(folder) / "run.sqlite3",
-                                           dispatcher=handler, run=LiveRun(github, workspace))
+                with patch.object(workspace, "_run_prepared", side_effect=check):
+                    result = run_live_delivery(repo="Example/Engine", issue=8, checkpoint=Path(folder) / "run.sqlite3",
+                                               dispatcher=handler, run=LiveRun(github, workspace))
             self.assertIn(result["stop"], {"merged", "children_filed", "answered"}, result.get("halt_detail"))
             self.assertEqual((result["start"].human_login, result["start"].max_tokens, result["start"].max_budget_usd),
                              ("fixture-owner", 987654, "43.21"))
@@ -670,6 +681,16 @@ class BaseMergeFixture(PublicationFixture):
 
 class BaseMergeTest(BaseMergeFixture):
     def test_IM15_a_confirmed_conflict_is_merged_by_foreman_and_resolved_by_the_builder(self):
+        check = (
+            f"mkdir -p reports; if test -f tests/old_test.txt; then "
+            f"""echo '<testsuite><testcase file="tests/old_test.txt" name="old"/></testsuite>' > {TEST_REPORT}; """
+            f"else echo '<testsuite/>' > {TEST_REPORT}; fi; ! grep -qs '^<<<<<<<' items.txt notes.txt"
+        )
+        self.reset_fixture(check=check)
+        (self.checkout / ".gitignore").write_text("reports/\n")
+        self.git("add", ".gitignore")
+        self.git("commit", "-qm", "Ignore generated reports")
+        self.git("push", "-q", "origin", self.base)
         edit, seen = self.builder({"items.txt": "main\n", "notes.txt": "main\n"}, self.resolve, deleted=("tests/old_test.txt",))
         result = self.walk(model_edit=edit, reviews=["approve", "approve"])
         self.assertEqual(result["stop"], "merged", result.get("halt_detail"))
@@ -685,6 +706,8 @@ class BaseMergeTest(BaseMergeFixture):
         self.assertEqual(self.published_heads, [first, merged])
         self.assertEqual(self.later_stages(result), ["implement", "verify", "review"])
         self.assertEqual(result["checks"].verified_head, merged)
+        self.assertEqual(result["checks"].base_tests, {})
+        self.assertEqual(result["checks"].verify_failures, 0)
 
     def test_IM15_when_git_merges_every_file_no_builder_is_called(self):
         """The base moves a file the slice did not change. Foreman checks the merged tree and commits it."""
@@ -751,6 +774,24 @@ class ContainerLimitTest(PublicationFixture):
         resumed = self.walk(self.edit)
         self.assertEqual(resumed["stop"], "merged", resumed.get("halt_detail"))
         self.assertEqual(list(self.containers.specs), ["container-1", "container-2"])
+
+    def test_check_evidence_excludes_reports_written_by_container_setup(self):
+        self.set_contract(check="true", setup=[
+            f"mkdir -p reports && echo '<testsuite><testcase name=\"setup\"/></testsuite>' > {TEST_REPORT}",
+        ])
+        base = self.git("rev-parse", "HEAD").strip()
+        workspace = LiveWorkspace(self.checkout, containers=self.containers)
+        workspace.prepare_container(base=base, log=None)
+        running = next(iter(self.containers.live))
+        self.containers.stop([running])
+        rebuilt = workspace.check(base=base, log=None)
+        self.assertEqual(rebuilt, CheckEvidence(0, {}, [TEST_REPORT]))
+
+        # A second readiness probe can find the container gone after the first probe found it running.
+        with patch.object(self.containers, "running", side_effect=[True, False]):
+            checked = workspace.check(base=base, log=None)
+        self.assertEqual(checked, CheckEvidence(0, {}, [TEST_REPORT]))
+        self.assertEqual(workspace.check(base=base, log=None, commit=base), CheckEvidence(0, {}, [TEST_REPORT]))
 
     def test_IM21_a_check_that_does_not_end_in_its_limit_is_a_failed_check_and_its_container_is_built_again(self):
         self.set_contract(extra="check_timeout_seconds: 600\n")
