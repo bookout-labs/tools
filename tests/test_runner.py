@@ -121,13 +121,13 @@ class FakeWorkspace(LiveWorkspace):
     def fingerprint(self):
         return "synthetic-edits"
 
-    def run(self, command, *, base, log):
+    def _run_prepared(self, command, seconds, log):
         # The synthetic checkout is clean only at the pinned base, where the target's check passes, so prepare's check at the
         # base (:525) runs nothing and each test's check runs on the candidate's edits. Other commands, such as a review
         # demonstration at the head, run.
         if self.current.clean and command == parse_contract(self.base_files[CONTRACT_PATH]).check:
             return 0
-        return super().run(command, base=base, log=log)
+        return super()._run_prepared(command, seconds, log)
 
     def reconcile(self, parent, branch, base_branch, *, base=None):
         return None if self.current.clean else {"tree": self.tree(None)}

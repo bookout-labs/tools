@@ -19,7 +19,7 @@ from foreman.runner import run_live_delivery
 from foreman.stages import STAGES
 from foreman.worker import assignment
 from foreman.state import ChecksState
-from foreman.workspace import WorktreeState
+from foreman.workspace import LiveWorkspace, WorktreeState
 from unittest.mock import patch
 from foreman.dry_run import DryRun, ScriptHandler, SCRIPTED_USAGE
 from skill_fixture import FixtureSkills, skill_fixture
@@ -187,7 +187,7 @@ class DeliveryTest(unittest.TestCase):
                         workspace.current = WorktreeState(workspace.current.head, False, workspace.current.branch)
                     return outcome
 
-                def check(command, *, base, log):
+                def check(command, seconds, log):
                     report = root / TEST_REPORT
                     report.parent.mkdir(exist_ok=True)
                     names = [] if phase == "base" else ["first"] if phase == missing else ["first", "second"]
@@ -196,7 +196,7 @@ class DeliveryTest(unittest.TestCase):
                         f'<testcase classname="batch" name="{name}">{result}</testcase>' for name in names) + "</testsuite>")
                     return int(phase == "red")
 
-                with patch("foreman.runner.load_config", return_value=config), patch.object(workspace, "run", side_effect=check):
+                with patch("foreman.runner.load_config", return_value=config), patch.object(workspace, "_run_prepared", side_effect=check):
                     result = run_live_delivery(repo="Example/Engine", issue=8, checkpoint=root / "run.sqlite3",
                                                dispatcher=dispatch, run=LiveRun(forge, workspace))
                 if missing:
@@ -575,16 +575,16 @@ class WorkerInputTests(unittest.TestCase):
                 if item:
                     github.body = slice_body(item)
 
-                real_check = workspace.run
+                real_check = workspace._run_prepared
 
-                def check(command, *, base, log):
+                def check(command, seconds, log):
                     if command == "exit 0" and (workspace.root / "tests/test_acceptance.py").exists():
                         report = workspace.root / TEST_REPORT
                         report.parent.mkdir(exist_ok=True)
                         red = "<failure/>" if workspace.current.clean else ""
                         report.write_text(f'<testsuite><testcase classname="a" name="b">{red}</testcase></testsuite>')
                         return int(bool(red))
-                    return real_check(command, base=base, log=log)
+                    return real_check(command, seconds, log)
 
                 def handler(node, model, state, instruction):
                     calls.append((node, set(state), assignment(node, state, instruction, None)))
@@ -597,7 +597,7 @@ class WorkerInputTests(unittest.TestCase):
                         return replace(script(node, model, state, instruction), session_id=session)
                     return script(node, model, state, instruction)
 
-                with patch.object(workspace, "run", side_effect=check):
+                with patch.object(workspace, "_run_prepared", side_effect=check):
                     result = run_live_delivery(repo="Example/Engine", issue=8, checkpoint=Path(folder) / "run.sqlite3",
                                                dispatcher=handler, run=LiveRun(github, workspace))
             self.assertIn(result["stop"], {"merged", "children_filed", "answered"}, result.get("halt_detail"))
@@ -774,6 +774,24 @@ class ContainerLimitTest(PublicationFixture):
         resumed = self.walk(self.edit)
         self.assertEqual(resumed["stop"], "merged", resumed.get("halt_detail"))
         self.assertEqual(list(self.containers.specs), ["container-1", "container-2"])
+
+    def test_check_evidence_excludes_reports_written_by_container_setup(self):
+        self.set_contract(check="true", setup=[
+            f"mkdir -p reports && echo '<testsuite><testcase name=\"setup\"/></testsuite>' > {TEST_REPORT}",
+        ])
+        base = self.git("rev-parse", "HEAD").strip()
+        workspace = LiveWorkspace(self.checkout, containers=self.containers)
+        workspace.prepare_container(base=base, log=None)
+        running = next(iter(self.containers.live))
+        self.containers.stop([running])
+        rebuilt = workspace.check(base=base, log=None)
+        self.assertEqual(rebuilt, CheckEvidence(0, {}, [TEST_REPORT]))
+
+        # A second readiness probe can find the container gone after the first probe found it running.
+        with patch.object(self.containers, "running", side_effect=[True, False]):
+            checked = workspace.check(base=base, log=None)
+        self.assertEqual(checked, CheckEvidence(0, {}, [TEST_REPORT]))
+        self.assertEqual(workspace.check(base=base, log=None, commit=base), CheckEvidence(0, {}, [TEST_REPORT]))
 
     def test_IM21_a_check_that_does_not_end_in_its_limit_is_a_failed_check_and_its_container_is_built_again(self):
         self.set_contract(extra="check_timeout_seconds: 600\n")

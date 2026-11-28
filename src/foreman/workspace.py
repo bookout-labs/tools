@@ -478,8 +478,11 @@ class LiveWorkspace:
         """Run the command in the run's container, allowed the contract's check_timeout_seconds. A command ended at its limit
         does not end what it started, so its container is removed and the next use builds a new one."""
         self.prepare_container(base=base, log=log)
+        return self._run_prepared(command, self._contract(base).check_timeout_seconds, log)
+
+    def _run_prepared(self, command: str, seconds: float, log: CheckLog | None) -> int | TimedOut:
         assert self._container is not None
-        result = self._exec(self._container, self.root, command, self._contract(base).check_timeout_seconds, log)
+        result = self._exec(self._container, self.root, command, seconds, log)
         if isinstance(result, TimedOut):
             self.remove_container()
         return result
@@ -530,7 +533,9 @@ class LiveWorkspace:
                 return container.check()
         self.prepare_container(base=base, log=log)
         contract = self._contract(base)
-        return check_reports(self.root, contract.reports, lambda: self.run(contract.check, base=base, log=log))
+        return check_reports(
+            self.root, contract.reports, lambda: self._run_prepared(contract.check, contract.check_timeout_seconds, log),
+        )
 
     def inspect(self) -> WorktreeState:
         head = os.fsdecode(self._git("rev-parse", "HEAD")).strip()

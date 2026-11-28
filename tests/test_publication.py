@@ -641,15 +641,15 @@ class PublicationTest(PublicationFixture):
         self.assertFalse(self.created)
 
     def test_check_rejects_commit_after_the_builder_returned(self):
-        real, runs = LiveWorkspace.run, []
+        real, runs = LiveWorkspace._run_prepared, []
 
-        def crash(workspace, command, **kwargs):
+        def crash(workspace, command, seconds, log):
             # Prepare's check at the base runs first, so the process ends at the candidate's check.
             runs.append(command)
             if len(runs) == 2:
                 raise SystemExit("before verification")
-            return real(workspace, command, **kwargs)
-        with patch.object(LiveWorkspace, "run", crash):
+            return real(workspace, command, seconds, log)
+        with patch.object(LiveWorkspace, "_run_prepared", crash):
             with self.assertRaises(SystemExit):
                 self.walk(self.edit)
         (self.checkout / "extra.md").write_text("unmeasured\n")
@@ -1000,10 +1000,10 @@ class PublicationTest(PublicationFixture):
     def moving_check(self, move, exit_code=None):
         """The check command moves the checkout the first time it runs on the candidate, and may fail. A "switch" puts it on
         another branch; a "commit" commits the candidate on the delivery branch."""
-        real, ran, seen = LiveWorkspace.run, [], []
+        real, ran, seen = LiveWorkspace._run_prepared, [], []
 
-        def run(workspace, command, **kwargs):
-            code = real(workspace, command, **kwargs)
+        def run(workspace, command, seconds, log):
+            code = real(workspace, command, seconds, log)
             seen.extend([command] if command == CHECK else [])
             # Prepare's check at the base runs first, so the candidate's first check is the second.
             if len(seen) == 2 and command == CHECK and not ran:
@@ -1015,7 +1015,7 @@ class PublicationTest(PublicationFixture):
                     self.git("commit", "-q", "--allow-empty", "-m", "Check commit")
                 return code if exit_code is None else exit_code
             return code
-        return patch.object(LiveWorkspace, "run", run)
+        return patch.object(LiveWorkspace, "_run_prepared", run)
 
     def restore(self, move, attempt_head):
         """Undo the check's move: back to the delivery branch, or the committed candidate back to edits on the attempt parent."""
