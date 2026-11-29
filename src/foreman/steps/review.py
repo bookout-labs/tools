@@ -1,4 +1,4 @@
-"""Review: assess the full current pull request, post one exact-head report and route on its severity."""
+"""Review: assess the full current pull request, post one exact-head report and route on its evidence."""
 
 from typing import Literal
 
@@ -8,6 +8,7 @@ from pydantic import TypeAdapter
 
 from foreman.contracts import InvalidOutput
 from foreman.dispatch import DISPATCH
+from foreman.finding import Weight, blocks, describe_weight
 from foreman.github import CommandTimedOut, ForgeError, PullRequest, ReviewComment
 from foreman.outcomes import Halt, stopped
 from foreman.proof import is_test_file
@@ -92,7 +93,7 @@ def demonstrate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
 
     def demonstrated(finding: Finding) -> Finding:
         demonstration = finding.demonstration
-        if (finding.review_pass not in ("a", "b") or finding.ruling_id is not None or finding.severity not in ("P0", "P1")
+        if (finding.review_pass not in ("a", "b") or finding.ruling_id is not None or not blocks(finding.weight)
                 or (finding.review_pass == "b" and finding.cites is not None)):
             return finding
         if demonstration is None:
@@ -117,7 +118,9 @@ def demonstrate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     listed = {path for item in state["plan"].build_slices for path in item["files"]}
     if outside := sorted(path for path in context.head.changed | context.base.changed if path not in listed and not is_test_file(path)):
         side: Literal["head", "base"] = "head" if outside[0] in context.head.files else "base"
-        findings.append(Finding(id=OUTSIDE_PLAN, kind="scope", ruling_id=None, severity="P2",
+        findings.append(Finding(id=OUTSIDE_PLAN, kind="scope", ruling_id=None,
+                                weight=Weight(path="The current diff changes an unlisted file outside tests.",
+                                              likelihood="every run", cost="misleading text"),
                                 summary="The change touches files outside the plan's list.",
                                 location={"side": side, "path": outside[0], "line": None},
                                 impact="These files are not in the plan's file list.", evidence=", ".join(outside),
@@ -125,8 +128,8 @@ def demonstrate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     report = report.model_copy(update={"findings": findings})
     blockers = report.blockers
     return {"review": review.model_copy(update={
-        "review": "changes" if report.severity else "approve",
-        "detail": "\n".join(f"{finding.severity} {finding.summary}" for finding in blockers),
+        "review": "changes" if blockers else "approve",
+        "detail": "\n".join(finding.summary for finding in blockers),
         "review_findings": [*review.review_findings[:-1], report.model_dump(mode="json")],
         "findings": [finding.record() for finding in blockers]})}
 
@@ -143,7 +146,8 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     if report.reviewed_head != state["checks"].verified_head or (report.reviewed_head, report.base) != (target.headRefOid, target.baseRefOid):
         return {"stop": HEAD_MOVED, "checks": state["checks"].for_attempt()}
     scope = TypeAdapter(ReviewScope).validate_python(plan["scope"])
-    body = [f"Review route: {report.severity or 'none'}. Head: {report.reviewed_head}. Base ref: {report.base}."]
+    route = "blocking" if report.blockers else "none"
+    body = [f"Review route: {route}. Head: {report.reviewed_head}. Base ref: {report.base}."]
     for review_pass, provenance in report.provenance.items():
         reason = provenance.reason.replace("_", " ") if provenance.reason else "not needed"
         body.append(f"Pass ({review_pass}) reviewer {provenance.reviewer}; implemented by {', '.join(provenance.contributors)}; "
@@ -151,12 +155,12 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     if scope.inline is None:
         body.append("The review patch could not be parsed, so every finding is listed here instead of inline.")
     comments: list[ReviewComment] = []
-    for finding in sorted(report.findings, key=lambda item: item.severity):
+    for finding in sorted(report.findings, key=lambda item: not item.blocking):
         location = finding.location
         path, line = location["path"], location["line"]
-        label = (f"Advisory, settled by {finding.ruling_id}" if finding.ruling_id else finding.blocking_severity
-                 or f"Advisory {finding.severity}")
-        message = f"[{label}, pass ({finding.review_pass})] {finding.summary}\n\nImpact: {finding.impact}\n\nEvidence: {finding.evidence}"
+        label = (f"Note, settled by {finding.ruling_id}" if finding.ruling_id else "Blocking" if finding.blocking else "Note")
+        message = (f"[{label}, pass ({finding.review_pass})] {finding.summary}\n\n"
+                   f"{describe_weight(finding.weight)}\n\nImpact: {finding.impact}\n\nEvidence: {finding.evidence}")
         if location["side"] == "head" and line is not None and scope.inline is not None and (path, line) in scope.inline:
             comments.append({"path": path, "line": line, "side": "RIGHT", "body": message})
         else:
@@ -177,10 +181,10 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
 def route(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     review = state["review"]
     past = history({"rounds": review.review_findings})
-    severity = past.rounds[-1].severity if past.rounds else None
-    if severity and (blocking := past.blocking) >= run.max_rounds:
+    blocked = bool(past.rounds and past.rounds[-1].blockers)
+    if blocked and (blocking := past.blocking) >= run.max_rounds:
         return stopped(Halt.review_cap, f"Review requested changes after {blocking} rounds. Last review: {review.detail}", "review")
-    return {"stop": severity or "none"}
+    return {"stop": "blocking" if blocked else "none"}
 
 
 def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, StageInput, DeliveryState]:
@@ -204,5 +208,5 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
                                    {"demonstrated": "post", HEAD_MOVED: END, "halted": END})
             .add_conditional_edges("post", lambda state: ended(state) or "posted", {"posted": "route", HEAD_MOVED: END, "halted": END})
             .add_conditional_edges("route", lambda state: "halted" if state.get("halt") else state.get("stop", ""),
-                                   {"P0": END, "P1": END, "none": END, "halted": END})
+                                   {"blocking": END, "none": END, "halted": END})
             .compile().with_config({"metadata": {"contract_id": "review", "stage_declarations": declarations}}))

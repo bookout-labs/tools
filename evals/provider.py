@@ -83,7 +83,7 @@ def _review_fallback() -> str:
 def _review_converges() -> str:
     handler = ScriptHandler(reviews=["changes", "approve"])
     note = {
-        "id": "optional-record", "kind": "other", "severity": "P2", "ruling_id": None,
+        "id": "optional-record", "kind": "other", "weight": {"path": "A provider interruption exposes the optional record.", "likelihood": "only after a named unusual event", "cost": "misleading text"}, "ruling_id": None,
         "location": {"side": "head", "path": "items.txt", "line": 1},
         "summary": "Consider adding a diagnostic record.", "impact": "Easier troubleshooting.",
         "evidence": "The edit has no optional trace.", "demonstration": None, "cites": None,
@@ -91,7 +91,7 @@ def _review_converges() -> str:
 
     def review(node, model, state, instruction):
         reply = handler(node, model, state, instruction)
-        if node == "review":
+        if node == "review" and "findings" in reply.output:
             reply.output["findings"].append(note)
         return reply
 

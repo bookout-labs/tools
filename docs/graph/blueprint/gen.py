@@ -101,8 +101,8 @@ def mtext(value):
 
 def label(value):
     names = {
-        "P0": "Critical defect",
-        "P1": "Serious defect",
+        "blocking": "Blocking finding",
+        "followup_turn": "Repair or weigh",
         "none": "No blocking finding",
         "changes": "Blocking finding",
         "validated_single": "One slice clears both checks",

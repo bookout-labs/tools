@@ -531,6 +531,9 @@
             "title": "Summary",
             "type": "string"
           },
+          "weight": {
+            "$ref": "#/$defs/Weight"
+          },
           "ruling_id": {
             "anyOf": [
               {
@@ -573,6 +576,7 @@
           "id",
           "kind",
           "summary",
+          "weight",
           "ruling_id",
           "cites",
           "section"
@@ -603,6 +607,9 @@
             "pattern": "\\S",
             "title": "Summary",
             "type": "string"
+          },
+          "weight": {
+            "$ref": "#/$defs/Weight"
           },
           "ruling_id": {
             "anyOf": [
@@ -649,12 +656,58 @@
           "id",
           "kind",
           "summary",
+          "weight",
           "ruling_id",
           "cites",
           "section",
           "slice"
         ],
         "title": "SliceFinding",
+        "type": "object"
+      },
+      "Weight": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "anyOf": [
+              {
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Concrete inputs and state that reach the finding, or null if none. Name any unusual event here.",
+            "title": "Path"
+          },
+          "likelihood": {
+            "enum": [
+              "every run",
+              "some runs",
+              "only after a named unusual event"
+            ],
+            "title": "Likelihood",
+            "type": "string"
+          },
+          "cost": {
+            "enum": [
+              "wrong merge",
+              "lost work",
+              "halted run",
+              "wasted spend",
+              "misleading text"
+            ],
+            "title": "Cost",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "likelihood",
+          "cost"
+        ],
+        "title": "Weight",
         "type": "object"
       }
     },
@@ -674,7 +727,7 @@
         "title": "Human Question"
       },
       "findings": {
-        "description": "Candidate defects a revision could fix. A defect blocks only with a verified citation.",
+        "description": "Candidate defects and observations, with a citation where available.",
         "items": {
           "anyOf": [
             {
@@ -687,27 +740,11 @@
         },
         "title": "Findings",
         "type": "array"
-      },
-      "notes": {
-        "description": "Nonblocking observations, separate from requested fixes.",
-        "items": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SliceFinding"
-            },
-            {
-              "$ref": "#/$defs/PlanFinding"
-            }
-          ]
-        },
-        "title": "Notes",
-        "type": "array"
       }
     },
     "required": [
       "human_question",
-      "findings",
-      "notes"
+      "findings"
     ],
     "title": "SpecCheckOutput",
     "type": "object"
@@ -879,15 +916,72 @@
             "pattern": "\\S",
             "title": "Evidence",
             "type": "string"
+          },
+          "weight": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Weight"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The failure's path, likelihood and cost for a failed result, otherwise null."
           }
         },
         "required": [
           "criterion",
           "result",
           "observation",
-          "evidence"
+          "evidence",
+          "weight"
         ],
         "title": "VerifyCriterion",
+        "type": "object"
+      },
+      "Weight": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "anyOf": [
+              {
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Concrete inputs and state that reach the finding, or null if none. Name any unusual event here.",
+            "title": "Path"
+          },
+          "likelihood": {
+            "enum": [
+              "every run",
+              "some runs",
+              "only after a named unusual event"
+            ],
+            "title": "Likelihood",
+            "type": "string"
+          },
+          "cost": {
+            "enum": [
+              "wrong merge",
+              "lost work",
+              "halted run",
+              "wasted spend",
+              "misleading text"
+            ],
+            "title": "Cost",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "likelihood",
+          "cost"
+        ],
+        "title": "Weight",
         "type": "object"
       }
     },
@@ -1031,16 +1125,8 @@
             "description": "Give the applicable settled ruling ID, or null.",
             "title": "Ruling Id"
           },
-          "severity": {
-            "enum": [
-              "P0",
-              "P1",
-              "P2",
-              "P3",
-              "P4"
-            ],
-            "title": "Severity",
-            "type": "string"
+          "weight": {
+            "$ref": "#/$defs/Weight"
           },
           "summary": {
             "maxLength": 200,
@@ -1070,7 +1156,7 @@
                 "type": "null"
               }
             ],
-            "description": "A P0 or P1 finding from pass (a) or (b): the command that fails at the head because of the defect, run in the checkout, and the test file it runs, if any, which Foreman writes at its path under the demonstration directory. Otherwise null."
+            "description": "A finding from pass (a) or (b): the command that fails at the head because of the defect, run in the checkout, and the test file it runs, if any, which Foreman writes at its path under the demonstration directory. Otherwise null."
           },
           "cites": {
             "anyOf": [
@@ -1081,14 +1167,14 @@
                 "type": "null"
               }
             ],
-            "description": "A P0 or P1 finding from pass (c): the file:line of the existing code the change duplicates or works around. From pass (b): the file:line of a new test's mock of a boundary the plan's assumptions name. Otherwise null."
+            "description": "A finding from pass (c): the file:line of the existing code the change duplicates or works around. From pass (b): the file:line of a new test's mock of a boundary the plan's assumptions name. Otherwise null."
           }
         },
         "required": [
           "id",
           "kind",
           "ruling_id",
-          "severity",
+          "weight",
           "summary",
           "location",
           "impact",
@@ -1097,6 +1183,51 @@
           "cites"
         ],
         "title": "ReviewFinding",
+        "type": "object"
+      },
+      "Weight": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "anyOf": [
+              {
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Concrete inputs and state that reach the finding, or null if none. Name any unusual event here.",
+            "title": "Path"
+          },
+          "likelihood": {
+            "enum": [
+              "every run",
+              "some runs",
+              "only after a named unusual event"
+            ],
+            "title": "Likelihood",
+            "type": "string"
+          },
+          "cost": {
+            "enum": [
+              "wrong merge",
+              "lost work",
+              "halted run",
+              "wasted spend",
+              "misleading text"
+            ],
+            "title": "Cost",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "likelihood",
+          "cost"
+        ],
+        "title": "Weight",
         "type": "object"
       }
     },

@@ -1,7 +1,7 @@
 import tests
 
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 import json
 import os
@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 
 from foreman.config import load_config
 from foreman.delivery import LiveRun, compile_delivery, stage_text
-from foreman.dry_run import DryRun, ScriptHandler
+from foreman.dry_run import DryRun, SCRIPTED_SESSION_ID, SCRIPTED_TOTALS, ScriptHandler
 from foreman.dispatch import InvalidOutput
 from foreman.github import BOT_LOGIN, CommandTimedOut, ForgeError, IssueComment, PublishedPullRequest, status_body
 from foreman.readiness import Escape
@@ -30,7 +30,7 @@ from test_delivery import walk
 HEAD, MOVED = "b" * 40, "c" * 40
 SKILL = ".claude/skills/verify-web/SKILL.md"
 LOGIN = "fixture-owner"
-CRITERION = {"criterion": "The page lists items.", "result": "failed", "observation": "The list was empty.",
+CRITERION = {"criterion": "The page lists items.", "weight": {"path": "The user opens the list containing items.", "likelihood": "every run", "cost": "wrong merge"}, "result": "failed", "observation": "The list was empty.",
              "evidence": "captures/items.png"}
 DRIVEN = {"title": "List items", "stateful": False, "non_goals": [], "removed_tests": [], "files": [], "screen": "", "properties": [],
           "criteria": [{"text": "The page lists items.", "proof": {"kind": "drive", "not_drivable": None}}]}
@@ -254,19 +254,51 @@ class VerifyTest(unittest.TestCase):
         # The posted evidence keeps the link to its comment on the PR, which the final status comment carries.
         self.assertEqual(posted["verify"].evidence_url, "https://github.com/a/b/pull/7#issuecomment-91")
         body, = run.forge.posted
-        self.assertIn("- failed: The page lists items.\n  Observed: The list was empty.\n  Evidence: captures/items.png", body)
+        self.assertIn("- blocking: The page lists items.\n  Observed: The list was empty.\n  Evidence: captures/items.png", body)
         self.assertIn(f"Tested head: {HEAD}.", body)
         # Implement gets the failed criteria with their evidence, and the round counts once toward the failed-check cap.
         self.assertEqual((posted["verify"].criteria, posted["checks"].verify_failures), ([CRITERION], 1))
         self.assertNotIn("halt", posted)
 
+    def test_a_failed_criterion_weighed_as_a_note_is_posted_without_repair(self):
+        run = stage()
+        weight = {"path": None, "likelihood": "every run", "cost": "wrong merge"}
+        driven = VerifyState(outcome="driven", tested_head=HEAD, criteria=[{**CRITERION, "weight": weight}])
+        posted = verify.post(state(verify=driven), run)
+        self.assertEqual(posted["stop"], "posted")
+        self.assertNotIn("checks", posted)
+        self.assertIn("- note: The page lists items.", run.forge.posted[0])
+
+    def test_verify_weighs_a_failure_at_the_same_head_in_its_original_session(self):
+        script = ScriptHandler()
+        sessions = []
+
+        def handler(node, model, state, instruction):
+            outcome = script(node, model, state, instruction)
+            if node != "verify":
+                return outcome
+            sessions.append(state["dispatch_plan"].get("resume"))
+            if "weights" in outcome.output:
+                return replace(outcome, output={"weights": [{**CRITERION["weight"], "path": None}]})
+            criteria = [{**CRITERION, "criterion": item["criterion"]} for item in outcome.output["criteria"]]
+            return replace(outcome, output={**outcome.output, "criteria": criteria},
+                           session_id=SCRIPTED_SESSION_ID, totals=SCRIPTED_TOTALS)
+
+        result = walk(handler)
+        self.assertEqual(result["stop"], "merge_pending", result.get("halt_detail"))
+        initial, weighed = sessions
+        self.assertIsNone(initial)
+        self.assertEqual(weighed["id"], SCRIPTED_SESSION_ID)
+        self.assertEqual(result["path"].count("implement"), 1)
+        self.assertEqual(result["verify"].criteria[0]["evidence"], CRITERION["evidence"])
+
     def test_vf2_a_drivable_unverified_criterion_stops_and_a_not_drivable_one_does_not(self):
         reason = {"text": "The list survives a reload.", "proof": {"kind": "drive", "not_drivable": "The app has no persistence yet."}}
         plan = PlanState(slice={**DRIVEN, "criteria": [*DRIVEN["criteria"], reason]})
-        unverified = {**CRITERION, "result": "unverified", "observation": "The app did not start.", "evidence": "No database in the container."}
-        for criteria, halted in (([unverified, {**CRITERION, "criterion": reason["text"], "result": "unverified"}], True),
-                                 ([{**CRITERION, "result": "passed"}, {**CRITERION, "criterion": reason["text"], "result": "unverified"}], False),
-                                 ([{**CRITERION, "criterion": reason["text"], "result": "passed"}], True)):
+        unverified = {**CRITERION, "weight": None, "result": "unverified", "observation": "The app did not start.", "evidence": "No database in the container."}
+        for criteria, halted in (([unverified, {**CRITERION, "criterion": reason["text"], "weight": None, "result": "unverified"}], True),
+                                 ([{**CRITERION, "weight": None, "result": "passed"}, {**CRITERION, "criterion": reason["text"], "weight": None, "result": "unverified"}], False),
+                                 ([{**CRITERION, "criterion": reason["text"], "weight": None, "result": "passed"}], True)):
             with self.subTest(criteria=criteria):
                 run = stage()
                 posted = verify.post(state(plan=plan, verify=VerifyState(outcome="driven", tested_head=HEAD, criteria=criteria)), run)
@@ -284,7 +316,7 @@ class VerifyTest(unittest.TestCase):
                     self.assertIn("the verifier reported no result for it", posted["halt_detail"])
 
     def test_vf2_review_never_runs_on_a_head_with_an_unverified_drivable_criterion(self):
-        unverified = {**CRITERION, "result": "unverified"}
+        unverified = {**CRITERION, "weight": None, "result": "unverified"}
         script = ScriptHandler()
 
         def handler(node, model, state, instruction):
@@ -432,7 +464,7 @@ class VerifyTest(unittest.TestCase):
         prompt = assignment("verify", driving, "Drive.", None)
         delivered = json.loads(prompt.partition("\n\nDelivery state:\n")[2].partition("\n")[0])
         self.assertEqual((delivered["plan"]["assumptions"], delivered["plan"]["slice"]["criteria"]), ([assumption], [criterion]))
-        called = {"criterion": criterion["text"], "result": "failed", "evidence": "captures/engine-deal-call.har",
+        called = {"criterion": criterion["text"], "weight": {"path": "The user opens the list containing items.", "likelihood": "every run", "cost": "wrong merge"}, "result": "failed", "evidence": "captures/engine-deal-call.har",
                   "observation": "GET /api/deals/7 on the engine started from its pinned checkout returned 404."}
         run = stage(applied={"path": ["verify"], "verify": VerifyState(outcome="driven", tested_head=HEAD, criteria=[called])})
         with checkout(SKILL) as root, patch.object(verify, "DISPATCH"):
@@ -440,7 +472,7 @@ class VerifyTest(unittest.TestCase):
             driven = verify.drive(state(root), run)
             verify.post(state(root, verify=driven["verify"]), run)
         body, = run.forge.posted
-        self.assertIn(f"- failed: {criterion['text']}\n  Observed: {called['observation']}\n  Evidence: {called['evidence']}", body)
+        self.assertIn(f"- blocking: {criterion['text']}\n  Observed: {called['observation']}\n  Evidence: {called['evidence']}", body)
 
     def test_acceptance_binds_the_published_head_and_answers_reject_verify(self):
         output = VerifyOutput(tested_head=MOVED, criteria=[CRITERION])

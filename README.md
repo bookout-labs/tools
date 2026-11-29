@@ -39,7 +39,7 @@ graph TD;
 	merge -. &nbsp;reviewable_head&nbsp; .-> review;
 	research -. &nbsp;answered&nbsp; .-> __end__;
 	review -. &nbsp;cancelled&nbsp; .-> __end__;
-	review -. &nbsp;P0&nbsp; .-> implement;
+	review -. &nbsp;blocking&nbsp; .-> implement;
 	review -. &nbsp;none&nbsp; .-> merge;
 	spec -. &nbsp;cancelled&nbsp; .-> __end__;
 	spec -. &nbsp;validated_batch&nbsp; .-> implement;

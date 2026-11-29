@@ -39,8 +39,8 @@ docs/graph/blueprint/prompts/implement.md:
       null. A clean tree without that evidence is an invalid answer. On a repair,
       address the evidenced
 
-      findings, failed checks, failed criteria or surviving mutations on the existing
-      PR. For a surviving
+      findings, failed checks, blocking criterion failures or surviving mutations
+      on the existing PR. For a surviving
 
       mutation, add a test that notices it, or name it as equivalent with the reason
       no test can notice
@@ -136,34 +136,28 @@ docs/graph/blueprint/prompts/review.md:
 
       not name, duplicate existing code or ignore the repository''s pattern?
 
-      Give each finding a location, severity, impact and evidence. Reserve P0 and
-      P1 for concrete
+      Give each finding a location, impact, evidence and weight. State the concrete
+      path, how often it
 
-      correctness, security or scope defects, and for a pass (c) patch that cites
-      the code it duplicates
+      occurs, and what goes wrong. For pass (a) or (b), supply a demonstration that
+      fails at the head
 
-      or works around. A blocking finding from pass (a) or (b) carries a
+      when available. Give a command, or a test file''s path and content that Foreman
+      writes and runs.
 
-      demonstration that fails at the head: a command, or a test file''s path and
-      content that Foreman
+      For pass (c), cite the file:line of the existing code the change duplicates
+      or works around.
 
-      writes and runs. A blocking finding from pass (c) cites the file:line of the
-      existing code it
+      If a new test mocks a boundary named in the plan''s assumptions, cite the mock''s
+      file:line and
 
-      duplicates or works around. A new test that mocks a boundary named in the plan''s
-      assumptions is a
-
-      blocking pass (b) finding that cites the mock''s file:line and the assumption.
-      Report other
-
-      observations as advisory. Honor settled rulings while their evidence applies,
+      the assumption in pass (b). Honor settled rulings while their evidence applies,
       including any inherited from the parent issue. Verify evidence is
 
       context. In pass (b), rule on each mutation the builder named as equivalent.
       If the mutation can
 
-      change behavior, report a blocking finding that names it and the input it changes.
-      Foreman''s
+      change behavior, report a finding that names it and the input it changes. Foreman''s
 
       mutation run is its demonstration. Return a question about unresolved
 
@@ -287,8 +281,10 @@ docs/graph/blueprint/prompts/verify.md:
       commit, never a mock. Report every criterion as passed, failed or unverified,
       with what you did,
 
-      what you observed and where the evidence is saved. Missing proof is unverified,
-      never passed. If the
+      what you observed and where the evidence is saved. Give each failure a concrete
+      path, likelihood
+
+      and cost. Missing proof is unverified, never passed. If the
 
       app, the harness or capture is unavailable, report the blocker and the criteria
       it leaves
@@ -626,7 +622,7 @@ src/foreman/skills/review-quality.md:
   kind: skill
   description: Review quality
   summary:
-    Method steps: Cite evidence and assign severity. (whole file)
+    Method steps: Cite evidence and weigh findings. (whole file)
   repository: bookout-labs/tools
   revision: b96293d6e6403e854097cb8c2c3d94afe747e286
   url: https://github.com/bookout-labs/tools/blob/b96293d6e6403e854097cb8c2c3d94afe747e286/src/foreman/skills/review-quality.md

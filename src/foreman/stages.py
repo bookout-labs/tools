@@ -273,8 +273,8 @@ def accept_review(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
     blockers = accepted.blockers
     update: DeliveryUpdate = {
         "review": review_state.model_copy(update={
-            "review": "changes" if accepted.severity else "" if output.human_question else "approve",
-            "detail": "\n".join(f"{finding.severity} {finding.summary}" for finding in blockers),
+            "review": "changes" if blockers else "" if output.human_question else "approve",
+            "detail": "\n".join(finding.summary for finding in blockers),
             # Each pass extends its round, so the three passes post together as one report.
             "review_findings": [*review_state.review_findings[:-1 if replaces else None], accepted.model_dump(mode="json")],
             "reviewed_head": accepted.reviewed_head,

@@ -11,7 +11,7 @@ from foreman.spec_check import AcceptedSpecCheck, SpecHistory, SpecRound, accept
 from foreman.stage_output import PlanState, SpecAuthor, SpecCandidate, SpecCheckOutput, parse_output
 from foreman.delivery import run_delivery, stage_text
 from foreman.adapters import Outcome
-from foreman.dry_run import ScriptHandler, SCRIPTED_USAGE
+from foreman.dry_run import ScriptHandler, SCRIPTED_SESSION_ID, SCRIPTED_TOTALS, SCRIPTED_USAGE
 from foreman.skill_rules import git
 from foreman.stage_output import InvalidSlicePlan, Slice
 from foreman.stages import STAGES, clean_slices
@@ -22,11 +22,11 @@ from skill_fixture import skill_fixture
 from test_spec_candidate import SLICE, WORKER_SLICE
 
 
-FINDING = dict(id="f1", kind="contract", slice="Save", section="slice", summary="Keep IDs unique.", ruling_id=None, cites="Save with a unique ID.")
+FINDING = dict(weight={"path": "The draft omits the required ID rule.", "likelihood": "some runs", "cost": "wrong merge"}, id="f1", kind="contract", slice="Save", section="slice", summary="Keep IDs unique.", ruling_id=None, cites="Save with a unique ID.")
 
 
 def output(findings=(), notes=()):
-    return parse_output(SpecCheckOutput, dict(findings=list(findings), notes=list(notes), human_question=None))
+    return parse_output(SpecCheckOutput, dict(findings=[*findings, *({**note, "weight": {**note["weight"], "path": None}} for note in notes)], human_question=None))
 
 
 def candidate(**changes):
@@ -104,7 +104,7 @@ class SpecCheckTests(unittest.TestCase):
     def test_only_verified_citations_send_the_candidate_back_to_draft(self):
         """SC7: the delivery graph uses checkable evidence to decide whether to redraft or carry a note."""
         request = "Reject duplicate IDs without changing the public interface."
-        drafted = {**WORKER_SLICE, "criteria": [{"text": "save() returns ids.count(item) == 1.", "proof": {"kind": "test"}}]}
+        drafted = {**WORKER_SLICE, "criteria": [{"text": "save() returns ids.count(item) == 1.", "proof": {"kind": "drive", "not_drivable": None}}]}
         summary = "The criterion dictates the expression ids.count(item) == 1."
         cases = (
             (request, True),
@@ -127,13 +127,18 @@ class SpecCheckTests(unittest.TestCase):
                     script.spec = f"Draft {nodes.count('spec')}"
                     if node == "spec_check" and nodes.count("spec_check") == 1:
                         finding = {**FINDING, "slice": drafted["title"], "summary": summary, "cites": citation}
-                        return Outcome("ran", {"findings": [finding], "notes": [], "human_question": None}, usage=SCRIPTED_USAGE)
+                        return Outcome("ran", {"findings": [finding], "human_question": None}, usage=SCRIPTED_USAGE,
+                                       session_id=SCRIPTED_SESSION_ID, totals=SCRIPTED_TOTALS)
                     return script(node, model, state, instruction)
 
-                result = run_delivery(handler, repo="org/repo", request=request, config=config, scratch=scratch, checkout=root)
+                commands = []
+                result = run_delivery(handler, repo="org/repo", request=request, config=config, scratch=scratch,
+                                      checkout=root, commands=commands)
+                publish, = (command for command in commands if command[:3] == ["gh", "pr", "create"])
+                self.assertEqual(summary in publish[publish.index("--body") + 1], not blocks)
                 rounds = SpecHistory.model_validate(result["plan"].spec_history).rounds
-                expected = ["triage", "spec", "spec_check"] + (["spec", "spec_check"] if blocks else [])
-                self.assertEqual(nodes[:len(expected) + 1], [*expected, "implement_tests"])
+                expected = ["triage", "spec", "spec_check", "spec_check"] + (["spec", "spec_check"] if blocks else [])
+                self.assertEqual(nodes[:len(expected) + 1], [*expected, "implement"])
                 self.assertEqual([f.summary for f in rounds[0].findings], [summary] if blocks else [])
                 self.assertEqual([f.summary for f in rounds[0].notes], [] if blocks else [summary])
                 self.assertEqual(result["plan"].spec_failures, int(blocks))
@@ -278,7 +283,7 @@ class SpecCheckTests(unittest.TestCase):
 
     def test_a_plan_level_finding_names_no_slice(self):
         # App #1067 run b: a clear verdict whose one note concerns the plan's spec, not a slice.
-        plan_note = dict(id="N1", kind="proof-obligation", section="spec", summary="Name the proof for the whole plan.", ruling_id=None)
+        plan_note = dict(weight=FINDING["weight"], id="N1", kind="proof-obligation", section="spec", summary="Name the proof for the whole plan.", ruling_id=None)
         accepted = accept(SpecHistory(), output(notes=[plan_note]), candidate())
         self.assertEqual(accepted.verdict, "clear")
         self.assertTrue(accepted.approval.matches(candidate()))

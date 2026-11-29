@@ -87,7 +87,7 @@ APPROVE = {"findings": [], "human_question": None}
 # A parent issue's one-slice plan, as spec.draft returns it. Triage only classifies, so every plan is drafted.
 DRAFT = {"spec": "Plan", "spec_gate": "ready", "slices": [EMPTY_SLICE]}
 FINDING = {
-    "id": "f1", "kind": "correctness", "severity": "P1", "ruling_id": None,
+    "id": "f1", "kind": "correctness", "weight": {"path": "A real run reaches the affected code.", "likelihood": "some runs", "cost": "wrong merge"}, "ruling_id": None,
     "location": {"side": "head", "path": "items.txt", "line": 2},
     "summary": "Add a check.", "evidence": "A duplicate item bypasses validation.",
     "impact": "The duplicate is counted twice.", "demonstration": {"command": "exit 1", "file": None}, "cites": None,
@@ -265,7 +265,7 @@ def verify_reply(args):
     if not args[-1].startswith(stage_text("verify")):
         return None
     state = json.loads(args[-1].split("Delivery state:\n")[1])
-    return {"tested_head": state["work"]["published_head"], "criteria": [{"criterion": label, "result": "passed",
+    return {"tested_head": state["work"]["published_head"], "criteria": [{"criterion": label, "weight": None, "result": "passed",
             "observation": "The scripted drive used the change.", "evidence": "captures/scripted.txt"}
             for label, _ in PlanState.model_validate(state["plan"]).build_criteria()]}
 
@@ -1721,7 +1721,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
         """RV9: the reviewer's question is bound to the verified head and the round's findings, the status comment shows
         its reply marker, and the human's marked reply on the issue resumes review."""
         question = "Should the list include archived items?"
-        note = {**FINDING, "severity": "P2"}
+        note = {**FINDING, "weight": {"path": "A provider interruption exposes the optional record.", "likelihood": "only after a named unusual event", "cost": "misleading text"}}
         asked = self.walk([{"triage": "plan"}, {"implementation": "built"}, {"findings": [note], "human_question": question}])
         self.assertEqual(asked["stop"], "needs_human")
         marker = re.search(r"foreman answer [0-9a-f-]{71}", asked["halt_detail"])[0]
@@ -1739,7 +1739,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
 
     def test_a_review_reply_bound_to_other_findings_does_not_resume(self):
         question = "Should the list include archived items?"
-        first, other = {**FINDING, "severity": "P2"}, {**FINDING, "id": "f2", "severity": "P2", "location": {"side": "head", "path": "items.txt", "line": 1}}
+        first, other = {**FINDING, "weight": {"path": "A provider interruption exposes the optional record.", "likelihood": "only after a named unusual event", "cost": "misleading text"}}, {**FINDING, "id": "f2", "weight": {"path": "A provider interruption exposes the optional record.", "likelihood": "only after a named unusual event", "cost": "misleading text"}, "location": {"side": "head", "path": "items.txt", "line": 1}}
         asked = self.walk([{"triage": "plan"}, {"implementation": "built"}, {"findings": [first], "human_question": question}])
         answered = self.walk([{"findings": [other], "human_question": question}], answer="Active items only.")
         # The same question about other findings on the same head is a new question with its own marker.
@@ -1943,7 +1943,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
 
     def test_blocking_findings_reach_the_next_implement_prompt(self):
         built = {"implementation": "Built."}
-        advisory = {**FINDING, "id": "advice", "severity": "P2"}
+        advisory = {**FINDING, "id": "advice", "weight": {"path": "A provider interruption exposes the optional record.", "likelihood": "only after a named unusual event", "cost": "misleading text"}}
         self.walk([{"triage": "plan"}, built, {**APPROVE, "findings": [advisory, FINDING]}, built, APPROVE])
         # Implement, Verify and three Review passes follow the first review.
         state = json.loads(self.prompts[-5].split("Delivery state:\n")[1])
@@ -1962,8 +1962,8 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
         self.assertIn(f"review-{BASE}-{HEAD}.patch", self.prompts[4])
         _, _, head, body, comments = self.github.reviews[0]
         self.assertEqual(head, HEAD)
-        self.assertIn("head items.txt:1 [P1, pass (a)] Untouched context.", body)
-        self.assertIn("head README.md:1 [P1, pass (a)] Unchanged dependency.", body)
+        self.assertIn("head items.txt:1 [Blocking, pass (a)] Untouched context.", body)
+        self.assertIn("head README.md:1 [Blocking, pass (a)] Unchanged dependency.", body)
         self.assertEqual(len(comments), 1)
         self.assertEqual((comments[0]["path"], comments[0]["line"], comments[0]["side"]), ("items.txt", 2, "RIGHT"))
         self.assertIn(FINDING["evidence"], comments[0]["body"])
@@ -1975,7 +1975,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
         self.assertEqual(result["merge"].status, "merged")
         _, _, _, body, comments = self.github.reviews[0]
         self.assertIn("The review patch could not be parsed, so every finding is listed here instead of inline.", body)
-        self.assertIn(f"head items.txt:2 [P1, pass (a)] {FINDING['summary']}", body)
+        self.assertIn(f"head items.txt:2 [Blocking, pass (a)] {FINDING['summary']}", body)
         self.assertEqual(comments, [])
 
     def test_review_failures_halt_without_merging(self):
@@ -3228,7 +3228,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
 
     def test_an_unverified_criterion_stops_and_ready_after_the_fix_resumes_at_drive(self):
         """VF2's recovery: criterion_unverified names its blocker, and Ready added again after the fix drives the head again."""
-        blocked = {"tested_head": HEAD, "criteria": [{"criterion": EMPTY_SLICE["criteria"][0]["text"], "result": "unverified",
+        blocked = {"tested_head": HEAD, "criteria": [{"criterion": EMPTY_SLICE["criteria"][0]["text"], "weight": None, "result": "unverified",
                                                       "observation": "The app did not start.",
                                                       "evidence": "The verify skill names no start command."}]}
         halted = self.walk([{"triage": "plan"}, {"implementation": "built"}, blocked])
@@ -3245,7 +3245,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
 
     def test_a_moved_base_reviews_the_head_again_with_its_verify_evidence(self):
         # Merge returns a known checked head to Review. Verify doesn't drive it again, and Review keeps its evidence.
-        evidence = {"tested_head": HEAD, "criteria": [{"criterion": EMPTY_SLICE["criteria"][0]["text"], "result": "passed",
+        evidence = {"tested_head": HEAD, "criteria": [{"criterion": EMPTY_SLICE["criteria"][0]["text"], "weight": None, "result": "passed",
                                                        "observation": "The list showed items.", "evidence": "captures/items.png"}]}
         # Doctor admits only a base that tracks the verify skill, so every run drives Verify; S21 removes the no_skill route.
         self.github, self.prompts = FakeGitHub(), []
@@ -4861,7 +4861,7 @@ class HaltExitCodeTest(unittest.TestCase):
         self.assert_halt(self.live(
             [{"triage": "plan"}] + [{"implementation": "built"}, changes]
             + [{"implementation": "built"}, unresolved] * 2,
-        ), "review_cap", "Review requested changes after 3 rounds. Last review: " + "P1 Add a check.")
+        ), "review_cap", "Review requested changes after 3 rounds. Last review: " + "Add a check.")
 
     def test_missing_slice_stops_at_admit_before_any_worker(self):
         result = self.live(body="No JSON")

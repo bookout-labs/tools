@@ -270,7 +270,7 @@ class BudgetResumeTests(unittest.TestCase):
             output = {"triage": {"triage": "plan", "work_kind": "feature", "human_question": None},
                       "spec_check": CLEAR.model_dump(), "implement": {"implementation": "built", "no_change": None, "human_question": None, "equivalent_mutations": []},
                       "verify": {"tested_head": WorkState.model_validate(state.get("work") or {}).published_head, "criteria": [{
-                          "criterion": criterion["text"], "result": "passed", "observation": "The scripted drive used the change.",
+                          "criterion": criterion["text"], "weight": None, "result": "passed", "observation": "The scripted drive used the change.",
                           "evidence": "captures/scripted.txt"} for criterion in EMPTY_SLICE["criteria"]]},
                       "review": APPROVE}[node]
             spent = len([call for call in self.calls if call[0] == node]) - 1

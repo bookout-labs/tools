@@ -223,7 +223,7 @@ def compile_delivery(
     builder.add_conditional_edges("verify", lambda state: outcome(state, state.get("stop", "")),
         {"posted": "review", "failed": "implement", "head_moved": "implement", "cancelled": END, "halted": END})
     builder.add_conditional_edges("review", lambda state: outcome(state, state.get("stop", "")),
-        {"P0": "implement", "P1": "implement", "head_moved": "implement", "none": "merge", "cancelled": END, "halted": END})
+        {"blocking": "implement", "head_moved": "implement", "none": "merge", "cancelled": END, "halted": END})
     builder.add_conditional_edges("merge", lambda state: outcome(state, state.get("stop", "")),
         {"merged": END, "reverted": END, "closed": END, "reviewable_head": "review", "repair": "implement", "cancelled": END, "halted": END})
     # Each round visits at most all stages, each with one setup and every configured candidate, the checker and the

@@ -19,6 +19,7 @@ from foreman.adapters import Outcome, Session
 from foreman.budget import Remaining, budget_stop, cut_off, dollar_admission, dollar_detail, work_tokens
 from foreman.config import ModelDependencyMissing, ModelSpec
 from foreman.contracts import InvalidOutput as InvalidOutput
+from foreman.finding import apply_weights, reported_findings, weighing_prompt
 from foreman.github import ForgeError
 from foreman.outcomes import Halt
 from foreman.redaction import redact
@@ -39,11 +40,9 @@ class DispatchInput(TypedDict):
     stage: str
 
 
-class Repair(TypedDict):
-    """The one repair turn (item 1). The session is None once the repair call stopped on quota, so no call resumes it."""
-    model: str
+class Followup(TypedDict):
     session: Session | None
-    error: str
+    answer: str | dict[str, object]  # Validation error for repair, or the original output to weigh.
 
 
 class DispatchResult(TypedDict, total=False):
@@ -60,7 +59,7 @@ class DispatchResult(TypedDict, total=False):
 class DispatchState(DispatchInput, DispatchResult):
     index: NotRequired[int]
     reservation: NotRequired[Reservation | None]
-    repair: NotRequired[Repair | None]  # None once a cut-off repair turn gave the call back its own (reconcile).
+    followup: NotRequired[Followup | None]
 
 
 @dataclass(frozen=True)
@@ -102,17 +101,14 @@ class DispatchRun:
         return replace(outcome, output={key: scrub(value) for key, value in outcome.output.items()},
                        detail=str(scrub(outcome.detail)))
 
-    @staticmethod
-    def repairing(state: DispatchState, model: ModelSpec) -> Repair | None:
-        """The repair turn this model's call is, if any."""
-        return repair if (repair := state.get("repair")) and repair["model"] == model.name and repair["session"] else None
-
     def resume(self, state: DispatchState, reservation: Reservation, model: ModelSpec) -> DispatchPlanRecord:
-        """The session a call resumes: its repair turn's, or the builder's conversation when the checkout matches the one
-        it saved (D5), unless this dispatch charged a cut-off call, which drops it. Every other call starts fresh."""
-        if repair := self.repairing(state, model):
-            return {**self.plan, "resume": repair["session"], "repair": repair["error"]}
-        if (self.edits and state.get("repair") is None and all(attempt["outcome"] != "interrupted" for attempt in state.get("attempts", []))
+        """Resume a follow-up or the builder's conversation on its saved checkout (D5)."""
+        if (turn := state.get("followup")) and turn["session"]:
+            answer = turn["answer"]
+            plan: DispatchPlanRecord = {**self.plan, "resume": turn["session"]}
+            return ({**plan, "repair": answer} if isinstance(answer, str) else
+                    {**plan, "weigh": weighing_prompt(reported_findings(state["stage"], answer))})
+        if (self.edits and turn is None and all(attempt["outcome"] != "interrupted" for attempt in state.get("attempts", []))
                 and (saved := state["caller"].get("builder_session")) and (saved["model"], saved["fingerprint"]) == (model.name, reservation["fingerprint"])):
             return {**self.plan, "resume": saved["session"]}
         return {**self.plan}
@@ -134,7 +130,7 @@ class DispatchRun:
             return {"halt": Halt.git_failed, "detail": str(exc)}
         if self.journal is not None:
             self.journal.send(reservation["id"])
-        outcome = self.clean(self.handler(stage, model, worker_state, worker_plan["instruction"]))
+        outcome = self.clean(self.handler(stage, model, worker_state, worker_plan.get("weigh") or worker_plan["instruction"]))
         try:
             fingerprint: str | None = self.fingerprint()
         except WorkspaceError:
@@ -241,9 +237,9 @@ def reconcile(state: DispatchState, runtime: Runtime[DispatchRun]) -> dict[str, 
         return {**update, "halt": Halt.budget_exceeded, "detail": " ".join(part for part in parts if part)}
     if detail := budget_stop(caps.max_tokens, caps.max_budget_usd, attempts):
         return {**update, "halt": Halt.budget_exceeded, "detail": detail}
+    turn = state.get("followup")
     if not isinstance(evidence, WorkerResult) or outcome is None:
-        # Charged once and with room left, the cut-off call is made again here as a new call, never as its repair turn.
-        return {**update, "sessions": {}, **({"repair": None} if run.repairing(state, model) else {})}
+        return {**update, "sessions": {}, "followup": None if turn and turn["session"] else turn}
     try:
         if evidence.fingerprint is None:
             return {**update, "halt": Halt.git_failed, "detail": "Could not read the worker's resulting worktree."}
@@ -251,35 +247,39 @@ def reconcile(state: DispatchState, runtime: Runtime[DispatchRun]) -> dict[str, 
             return {**update, "halt": Halt.dirty_worktree, "detail": "The worktree differs from the saved result."}
         if outcome.kind in {"quota", "cli_missing"}:
             sessions = dict(held)
-            if repair := run.repairing(state, model):
-                # A stopped repair call is never resumed: the next call starts fresh from the original instruction.
-                return {**update, "index": state.get("index", 0) + 1, "sessions": sessions, "repair": {**repair, "session": None}}
-            if run.edits and outcome.session:
+            if run.edits and not (turn and turn["session"]) and outcome.session:
                 sessions[model.name] = outcome.session
-            return {**update, "index": state.get("index", 0) + 1, "sessions": sessions}
-        run.validate(plan, model.name, outcome.output)
+            # A stopped continuation never resumes. The next model receives the original instruction.
+            return {**update, "index": state.get("index", 0) + 1, "sessions": sessions,
+                    "followup": {**turn, "session": None} if turn and isinstance(turn["answer"], str) else None}
+        original = turn["answer"] if turn and turn["session"] else None
+        output = apply_weights(stage, original, outcome.output) if isinstance(original, dict) else outcome.output
+        run.validate(plan, model.name, output)
+        if not isinstance(original, dict) and reported_findings(stage, output):
+            if outcome.session is None:
+                raise InvalidOutput("Findings were returned without a session to weigh them.")
+            return {**update, "followup": Followup(session=outcome.session, answer=output)}
     except InvalidOutput as exc:
-        if state.get("repair") is not None or not outcome.session:
+        if turn is not None or not outcome.session:
             return {**update, "halt": Halt.invalid_output, "detail": f"{stage} output from {model.name}: {exc}"}
         sessions = {name: session for name, session in held.items() if name != model.name}
-        return {**update, "sessions": sessions, "repair": Repair(model=model.name, session=outcome.session, error=str(exc))}
+        return {**update, "sessions": sessions, "followup": Followup(session=outcome.session, answer=str(exc))}
     except WorkspaceError as exc:
         return {**update, "halt": Halt.git_failed, "detail": str(exc)}
-    return {**update, "output": outcome.output, **({"session": outcome.session} if run.edits else {})}
+    return {**update, "output": output, **({"session": outcome.session} if run.edits else {})}
 
 
 def compile_dispatch() -> CompiledStateGraph[DispatchState, DispatchRun, DispatchInput, DispatchResult]:
     def after_reconcile(state: DispatchState) -> str:
-        # Only the reconcile that grants the repair leaves a live repair session. Its call ends it.
-        repair = "repair_turn" if (granted := state.get("repair")) and granted["session"] else "eligible_fallback"
-        return "halted" if "halt" in state else "accepted" if "output" in state else repair
+        continuation = (turn := state.get("followup")) and turn["session"]
+        return "halted" if "halt" in state else "accepted" if "output" in state else "followup_turn" if continuation else "eligible_fallback"
 
     return (StateGraph(DispatchState, input_schema=DispatchInput, output_schema=DispatchResult, context_schema=DispatchRun)
             .add_node("reserve", reserve)
             .add_node("reconcile", reconcile)
             .add_edge(START, "reserve")
             .add_conditional_edges("reserve", lambda state: "halted" if "halt" in state else "admitted", {"admitted": "reconcile", "halted": END})
-            .add_conditional_edges("reconcile", after_reconcile, {"eligible_fallback": "reserve", "repair_turn": "reserve", "accepted": END, "halted": END})
+            .add_conditional_edges("reconcile", after_reconcile, {"eligible_fallback": "reserve", "followup_turn": "reserve", "accepted": END, "halted": END})
             .compile().with_config({"metadata": {"contract_id": "dispatch", "stage_declarations": DECLARATIONS}}))
 
 

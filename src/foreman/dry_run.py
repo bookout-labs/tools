@@ -4,10 +4,11 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
+import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from foreman.adapters import Outcome, Usage
+from foreman.adapters import NativeUsage, Outcome, Usage
 from foreman.check_output import CheckEvidence
 from foreman.config import ModelSpec
 from foreman.credentials import Subscription
@@ -30,7 +31,17 @@ if TYPE_CHECKING:
     from foreman.state import DeliveryState
 
 SCRIPTED_USAGE = Usage(cache_read_input_tokens=0, cache_creation_input_tokens=0, input_tokens=1, output_tokens=1, total_cost_usd=0.0)
-CLEAR = SpecCheckOutput(findings=[], notes=[], human_question=None)
+SCRIPTED_SESSION_ID = "01234567-89ab-cdef-0123-456789abcdef"
+SCRIPTED_TOTALS = NativeUsage(family="codex", aggregation="turn_total", entries={})
+CLEAR = SpecCheckOutput(findings=[], human_question=None)
+
+
+def scripted_weights(prompt: str) -> dict[str, object] | None:
+    if not prompt.startswith("Re-weigh the findings"):
+        return None
+    findings = json.loads(prompt.split("\n\nFindings to weigh:\n", 1)[1])
+    return {"weights": [finding["weight"] for finding in findings]}
+
 # A dry run reads no repository, so it walks with this contract text, parsed like a target repository's own.
 DRY_CONTRACT = (b"check: <check from .foreman/contract.yaml>\nverify_skill: .claude/skills/verify-web/SKILL.md\n"
                 b"test_report: <test_report from .foreman/contract.yaml>\n"
@@ -86,6 +97,8 @@ class ScriptHandler:
     def __call__(self, node: str, model: ModelSpec | None, state: Mapping[str, object], instruction: str) -> Outcome:
         self.calls.append({"node": node, "model": model.name if model else None, "instruction": instruction,
                            "budget_usd": DispatchPlan.model_validate(state["dispatch_plan"]).budget_usd if state.get("dispatch_plan") else None})
+        if (weights := scripted_weights(instruction)) is not None:
+            return Outcome("ran", weights, usage=SCRIPTED_USAGE)
         if node == "triage":
             return Outcome("ran", {
                 "triage": self.triage, "work_kind": self.work_kind,
@@ -112,21 +125,23 @@ class ScriptHandler:
         if node == "verify":
             return Outcome("ran", {"tested_head": WorkState.model_validate(state.get("work") or {}).published_head, "criteria": [{
                 "criterion": label, "result": "passed",
-                "observation": "The scripted drive used the change.", "evidence": "captures/scripted.txt"}
+                "observation": "The scripted drive used the change.", "evidence": "captures/scripted.txt", "weight": None}
                 for label in self.criteria(state)]}, usage=SCRIPTED_USAGE)
         if node == "review":
             if QUESTIONS["a"] not in instruction:
                 # The scripted verdict is the round's: pass (a) returns it, and passes (b) and (c) find nothing.
-                return Outcome("ran", {"findings": [], "human_question": None}, usage=SCRIPTED_USAGE)
+                return Outcome("ran", {"findings": [], "human_question": None}, usage=SCRIPTED_USAGE,
+                               session_id=SCRIPTED_SESSION_ID, totals=SCRIPTED_TOTALS)
             verdict = self.reviews.pop(0) if self.reviews else "changes"
             findings = [{
-                "id": "check", "kind": "correctness", "severity": "P1", "ruling_id": None,
+                "id": "check", "kind": "correctness", "weight": {"path": "The list renders its first item twice.", "likelihood": "every run", "cost": "wrong merge"}, "ruling_id": None,
                 "location": {"side": "head", "path": "items.txt", "line": 1},
                 "summary": "The first item is listed twice.",
                 "impact": "The item is counted twice.", "evidence": "The first two entries have the same ID.",
                 "demonstration": {"command": "exit 1", "file": None}, "cites": None,
             }] if verdict == "changes" else []
-            return Outcome("ran", {"findings": findings, "human_question": None}, usage=SCRIPTED_USAGE)
+            return Outcome("ran", {"findings": findings, "human_question": None}, usage=SCRIPTED_USAGE,
+                           session_id=SCRIPTED_SESSION_ID, totals=SCRIPTED_TOTALS)
         raise ValueError(f"no script for {node}")
 
 

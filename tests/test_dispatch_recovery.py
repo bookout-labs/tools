@@ -790,7 +790,7 @@ class RealAdapterResumeTests(unittest.TestCase):
         return outcome, argv
 
     def test_a_review_repair_resumes_its_session(self):
-        error = "findings.0.severity: Input should be 'P0', 'P1' or 'P2'"
+        error = "findings.0.weight.cost: Input should be a known cost"
         envelope = json.loads(fixture_process(["claude"], "success", 0).stdout)
         events = codex_events()
         events[-2]["item"]["text"] = json.dumps(APPROVE)

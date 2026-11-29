@@ -1,9 +1,9 @@
 flowchart TD
     n0(["Enter stage"]):::terminal
-    n1(["Reviewer · Run three fresh passes with another family preferred"]):::worker
+    n1(["Reviewer · Answer three fixed questions and weigh findings"]):::worker
     n2["Foreman · Run each blocking demonstration at the reviewed head"]:::step
     n3["Foreman · Post exact-head findings"]:::step
-    n4["Foreman · Route by finding severity"]:::step
+    n4["Foreman · Route on blocking findings"]:::step
     n5["Continue to Implement stage"]:::stage
     n6(["Cancelled<br/>Reported on the issue"]):::terminal
     n7(["Run stops<br/>Reported on the issue"]):::terminal
@@ -21,7 +21,7 @@ flowchart TD
     n3 --> n7
     n3 -->|"Posted"| n4
     n4 --> n7
-    n4 -->|"Critical defect / Serious defect"| n5
+    n4 -->|"Blocking finding"| n5
     n4 -->|"No blocking finding"| n8
     n1 -.->|"Unresolved choice"| n9
     n9 -.-> n1

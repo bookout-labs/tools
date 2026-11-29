@@ -51,7 +51,7 @@ tests:
     assert:
       - type: equals
         value: merge_pending
-  - description: A P1 needs one repair and the repeated advisory note permits merge
+  - description: A blocking finding needs one repair and the repeated advisory note permits merge
     vars:
       case: review-converges
     assert:

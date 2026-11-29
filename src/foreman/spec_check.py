@@ -6,6 +6,7 @@ from typing import Literal, Self
 from pydantic import Field, PositiveInt, model_validator
 
 from foreman.contracts import InvalidOutput
+from foreman.finding import blocks
 from foreman.stage_output import (
     Contract, PlanState, SettledRuling, SpecCandidate, SpecRound as SpecRound, SpecCheckOutput, SpecCitation, SpecFinding, SliceFinding,
 )
@@ -61,9 +62,9 @@ def accept(past: SpecHistory, output: SpecCheckOutput, candidate: SpecCandidate,
     """Record one check of the exact candidate. Earlier rounds constrain nothing but settled rulings."""
     candidate = SpecCandidate.from_record(candidate.record())
     slices = {s.title for s in candidate.slices}
-    reported = [*output.findings, *output.notes]
+    reported = output.findings
     if len({finding.id for finding in reported}) != len(reported):
-        raise InvalidOutput("findings: IDs must be unique within a round, including notes")
+        raise InvalidOutput("findings: IDs must be unique within a round")
     rulings = {ruling.id for ruling in past.settled}
     for finding in reported:
         if isinstance(finding, SliceFinding) and finding.slice not in slices:
@@ -71,9 +72,10 @@ def accept(past: SpecHistory, output: SpecCheckOutput, candidate: SpecCandidate,
         if finding.ruling_id is not None and finding.ruling_id not in rulings:
             raise InvalidOutput("findings.ruling_id: unknown settled ruling")
     findings: list[SpecFinding] = []
-    notes = list(output.notes)
-    for finding in output.findings:
-        destination = findings if finding.ruling_id is None and finding.cites is not None and cited(finding.cites) else notes
+    notes: list[SpecFinding] = []
+    for finding in reported:
+        blocking = blocks(finding.weight) and finding.ruling_id is None and finding.cites is not None and cited(finding.cites)
+        destination = findings if blocking else notes
         destination.append(finding)
     entry = SpecRound(candidate=candidate.record(), findings=findings, notes=notes)
     history = SpecHistory(rounds=[*past.rounds, entry], settled=past.settled)

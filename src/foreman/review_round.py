@@ -5,7 +5,7 @@ from typing import get_args
 from pydantic import Field
 
 from foreman.contracts import InvalidOutput
-from foreman.stage_output import (BlockingSeverity, Contract, Finding, ReviewOutput, ReviewPass, ReviewSelection, SettledRuling,
+from foreman.stage_output import (Contract, Finding, ReviewOutput, ReviewPass, ReviewSelection, SettledRuling,
                                   parse_output)
 
 PASSES: tuple[ReviewPass, ...] = get_args(ReviewPass)
@@ -31,12 +31,7 @@ class ReviewRound(Contract):
 
     @property
     def blockers(self) -> list[Finding]:
-        return sorted((finding for finding in self.findings if finding.blocking_severity), key=lambda finding: finding.severity)
-
-    @property
-    def severity(self) -> BlockingSeverity | None:
-        priorities = {finding.blocking_severity for finding in self.findings}
-        return "P0" if "P0" in priorities else "P1" if "P1" in priorities else None
+        return [finding for finding in self.findings if finding.blocking]
 
 
 class ReviewHistory(Contract):
@@ -46,7 +41,7 @@ class ReviewHistory(Contract):
     @property
     def blocking(self) -> int:
         """The completed blocking rounds, which review compares with max_review_rounds."""
-        return sum(round.severity is not None for round in self.rounds)
+        return sum(round.complete and bool(round.blockers) for round in self.rounds)
 
     def open_round(self, head: str, base: str) -> ReviewRound | None:
         """The round still answering its passes for this head and base, if any."""

@@ -420,7 +420,7 @@ stages:
     steps:
       draft: {actor: Spec worker, action: Draft behavior slices with a cited assumptions list, result: "Candidate with acceptance criteria, non-goals, a proof for each criterion and cited assumptions, grounded questions, or a stop that Foreman read before the call", owner: draft, check: SP1}
       validate: {actor: Foreman, action: "Read the issue for a stop, then validate repository, file list, proofs and assumption citations", result: "Ordered exact candidate, typed defect or a stop", owner: validate, check: SC1}
-      check: {actor: Independent checker, action: Answer three fixed questions about the plan, result: "Typed findings for the checked candidate. Foreman returns it to draft for blocking findings and carries advisory notes.", owner: check, check: SC2}
+      check: {actor: Independent checker, action: Answer three fixed questions about the plan, result: "Typed findings, weighed in the checker’s session. Blocking findings return the plan to draft. Notes go in the PR body.", owner: check, check: SC2}
       file_children: {actor: Foreman, action: File and link child issues, result: Observed children and dependency links, owner: file_children, check: FS1}
     transitions:
       - [__start__, validate, supplied_slice]
@@ -456,7 +456,7 @@ stages:
       - The candidate carries an assumptions list (item 7). Each fact the plan relies on outside target_checkout cites a Git-tracked file in a related repository checkout at its pinned commit, or becomes a grounded gate question. Validate rejects an uncited assumption as a typed defect and returns the candidate to draft. A contract criterion names the related repository and the assumption it proves. A child issue carries its parent plan's assumptions, and validate checks them on the child's run.
       - file_children carries the parent's settled rulings and saved human answers from triage, drafting and plan checking. Triage answers are bound to the parent issue. Draft answers keep their candidate and choice binding and travel as context through later revisions and into the child. Child workers apply rulings that still fit the choice and ask only what remains open.
       - "The independent check asks three fixed questions (#461). (a) Does the plan cover what the issue asks? (b) Does any slice dictate code in place of behavior? (c) Can each criterion be proven the way the plan says?"
-      - A finding blocks only if Foreman verifies its cites value as a verbatim excerpt of the issue text or a tracked regular file in the target or a related repository at its pin. Findings without such a citation, and findings covered by settled rulings, stay with the checked candidate as advisory notes. Only a blocking finding returns the plan to draft. ready is the drafter's claim of completeness.
+      - A finding blocks only if the finding table says blocking and Foreman verifies its cites value as a verbatim excerpt of the issue text or a tracked regular file in the target or a related repository at its pin. Findings without such a citation, and findings covered by settled rulings, stay with the checked candidate as advisory notes. Only a blocking finding returns the plan to draft. ready is the drafter's claim of completeness.
       - The plan proceeds when the validator and the model check clear it, without the human's review. The human may comment through their coordinator or personal agent. A foreman stop comment under the human's identity ends the run cancelled, at the next stage entry at the latest (item 8). Spec keeps no digest approval. A separate clarification gate only asks the human to resolve an open choice.
       - A plan that needs a change to a protected file of the target contract is a parent plan, even when it has one feature slice (item 20). The protected change is its own slice of kind protected, filed as a child issue, and the feature slice depends on it. A CI workflow slice is filed without Ready. Every other protected slice carries Ready. Check routes the plan validated_parent to file_children, and a protected child carrying Ready runs first through its own Foreman run.
       - File children from the cleared candidate only. Adoption verifies marker, repository, parent, body and links.
@@ -491,7 +491,7 @@ stages:
     title: Build and publish the change
     purpose: Publish exactly the tree that passed the repository check, the accepted tests and the mutation check.
     scope: Exclusive target_checkout inside the attempt container, the related repository checkouts read-only, candidate issue, attempt parent, owned branch and matching PR. No direct base-branch writes.
-    entry: Spec clears one slice, verify reports a failed criterion or a moved head, review reports a blocking finding or a moved head, or merge returns a verified repair route.
+    entry: Spec clears one slice, verify reports a blocking criterion failure or a moved head, review reports a blocking finding or a moved head, or merge returns a verified repair route.
     worker: builder
     model_policy: nodes.implement
     instructions:
@@ -619,9 +619,9 @@ stages:
       schema: foreman.stage_output.VerifyOutput
       fields: [tested_head, criteria]
       consumers: [review, implement, operator]
-      outcomes: {posted: Every drivable criterion passed, failed: A criterion failed, unverified: A drivable criterion is unverified, head_moved: The PR head moved after publication, cancelled: The human posted a stop, halted: Verify stopped}
+      outcomes: {posted: No blocking or unverified drivable criterion, failed: A criterion has a blocking failure, unverified: A drivable criterion is unverified, head_moved: The PR head moved after publication, cancelled: The human posted a stop, halted: Verify stopped}
     steps:
-      drive: {actor: Verifier, action: "Drive the changed flow at the published head with the contract's verify skill", result: "Each criterion passed, failed or unverified with evidence, or a stop that Foreman read before the call", owner: drive, check: VF1}
+      drive: {actor: Verifier, action: "Drive the changed flow at the published head with the contract's verify skill", result: "Each criterion has evidence. Failed criteria are weighed in the same session. A stop can end the drive before the call.", owner: drive, check: VF1}
       post: {actor: Foreman, action: Post the evidence comment and route on the verdict, result: Observed GitHub comment bound to the tested head and the typed verdict, owner: post, check: VF2}
     transitions:
       - [__start__, drive, null]
@@ -641,7 +641,7 @@ stages:
       - Drive the combined head once for a feature batch. Plain code requires a verdict for each drivable criterion of each child before Review. Test and Verify reports name batch criteria as "#<child issue number> criterion <1-based position>" so matching criterion text cannot stand in for another child's proof.
       - The verifier never edits, commits, pushes, approves or merges. It writes captures and scratch files to its attempt scratch. Foreman checks after the drive that the tracked and untracked non-ignored files are unchanged at the published head.
       - Every criterion gets an observed result. Missing proof is unverified, never passed. A blocked app, harness or capture is reported with the criteria it leaves unverified.
-      - The verdict routes (verify A, D11, item 14). A failed criterion goes to implement with its evidence and counts toward implement's failed-check cap. A drivable criterion that is unverified stops the run with criterion_unverified. A criterion the plan marked not drivable, with a reason, does not block. Review sees only a head whose drivable criteria all passed.
+      - A criterion failure goes to implement and counts toward the failed-check cap only when the finding table says blocking. Other failures stay as notes in the PR evidence. A drivable criterion that is unverified stops with criterion_unverified. A criterion the plan marked not drivable, with a reason, may remain unverified.
       - A contract criterion's test or drive uses the related repository's real service, started from the contract at the pinned commit, or its recorded contract at that commit (item 13). A mock of that boundary never proves it.
       - Doctor's quick check requires a verify skill, so every admitted repository has one.
       - The evidence names the tested head. If the head moved before posting, Foreman posts the evidence marked stale for the tested head, then exits head_moved.
@@ -666,7 +666,7 @@ stages:
 
   review:
     title: Review the full pull request
-    purpose: Answer three fixed questions about the current head and route on typed severity.
+    purpose: Answer three fixed questions about the current head and route on weighed findings.
     scope: Full PR diff at current head and recorded diff base, read through one diff command, the issue text, the related repository checkouts, and the contract's check command in the attempt container. The reviewer edits nothing.
     entry: Verify hands over the published checked head whose drivable criteria all passed. Merge can return a known checked head for fresh review, which keeps the evidence already posted for that head.
     worker: reviewer
@@ -676,7 +676,7 @@ stages:
       runtime_prompt: src/foreman/stages/review.md
       context: ["Issue text, and the parent issue's text for a child", exact full diff and base, related repository checkouts, slice acceptance, file list and assumptions, verify evidence for the head, equivalent mutations the builder named, prior settled rulings]
     skills:
-      - {ref: src/foreman/skills/review-quality.md, when: always, kind: repository_skill, heading: Review quality, lines: null, method: Cite evidence and assign severity.}
+      - {ref: src/foreman/skills/review-quality.md, when: always, kind: repository_skill, heading: Review quality, lines: null, method: Cite evidence and weigh findings.}
       - {ref: blast-radius/SKILL.md, when: always, kind: skill, lines: null, method: Find the one fact the change is safe because of and what it breaks beyond the diff.}
     inputs:
       run: Intake supplies origin issue identity and issue text, required.
@@ -689,12 +689,12 @@ stages:
       schema: foreman.stage_output.ReviewOutput
       fields: [findings, human_question]
       consumers: [implement, merge, operator]
-      outcomes: {P0: Repair critical evidenced defect, P1: Repair serious evidenced defect, none: Hand off exact current head with advisory comments, head_moved: Re-establish checked evidence, cancelled: The human cancelled, halted: Review stopped}
+      outcomes: {blocking: Repair blocking evidenced findings, none: Hand off exact current head with advisory comments, head_moved: Re-establish checked evidence, cancelled: The human cancelled, halted: Review stopped}
     steps:
-      inspect: {actor: Reviewer, action: Run three fresh passes with another family preferred, result: "Typed findings pinned to head and base, each blocking one with a demonstration or a cited file:line, or a stop that Foreman read before the call", owner: inspect, check: RV1}
+      inspect: {actor: Reviewer, action: Answer three fixed questions and weigh findings, result: "Typed findings pinned to head and base, weighed in their own sessions, or a stop that Foreman read before the call", owner: inspect, check: RV1}
       demonstrate: {actor: Foreman, action: Run each blocking demonstration at the reviewed head, result: "Blocking findings whose demonstration fails, the rest advisory, plus Foreman's finding for files outside the plan's list", owner: demonstrate, check: RV7}
-      post: {actor: Foreman, action: Post exact-head findings, result: Observed GitHub report and typed severity, owner: post, check: RV2}
-      route: {actor: Foreman, action: Route by finding severity, result: Repair or merge or named stop, owner: route, check: RV3}
+      post: {actor: Foreman, action: Post exact-head findings, result: Observed GitHub report and typed route, owner: post, check: RV2}
+      route: {actor: Foreman, action: Route on blocking findings, result: Repair or merge or named stop, owner: route, check: RV3}
     transitions:
       - [__start__, inspect, null]
       - [inspect, __end__, head_moved]
@@ -708,26 +708,32 @@ stages:
       - [post, __end__, halted]
       - [post, route, posted]
       - [route, __end__, halted]
-      - [route, __end__, P0]
-      - [route, __end__, P1]
+      - [route, __end__, blocking]
       - [route, __end__, none]
-    exits: {P0: implement, P1: implement, head_moved: implement, none: merge, cancelled: __end__, halted: __end__}
+    exits: {blocking: implement, head_moved: implement, none: merge, cancelled: __end__, halted: __end__}
     gates:
       - {answerer: Human, question: Decide a disputed scope or product rule for the reviewed head, accepted: scoped ruling or cancel, saved: "Ruling bound to finding and head. The question posts its reply marker on the issue, so the human's reply resumes review.", resume: inspect, bullets: [Resolve scope or rule, Decide or cancel, Resume review]}
     effects: [Foreman grants one diff command, runs each demonstration and posts one COMMENT review for each exact report., Foreman records the head and typed route.]
     invariants:
       - A feature batch gets one review round of the full parent PR per reviewed head, with all the children's proof in the Verify report. Review can still return blocking findings to the parent build.
       - "Every round runs three passes over the full current PR, each in a fresh session (item 17). Pass (a), against the issue text and not the plan, asks whether the change delivers the issue, and only the issue. Foreman wrote a child issue's text from the plan, so for a child pass (a) also gets the parent issue's text. Pass (b) asks what the change breaks beyond the diff in callers, data and security. Pass (c) asks whether it is a fix or a patch: does it remove the cause, or add a guard, retry, wrapper or flag the plan did not name, duplicate existing code or ignore the repository's pattern? The three passes post together as one report."
+      - >-
+        After each review, spec-check or verify pass returns findings, Foreman sends the same session one weighing turn with the rules and table.
+        For each finding the session restates the concrete inputs and state that reach it, the likelihood and the cost.
+        A missing path always makes it a note. When the path requires an unusual event, name that event in the path.
+        Foreman applies this fixed table, then checks the evidence required by that pass. Only blocking findings can start a fix round. The rest travel with the PR.
+      - >-
+        Wrong merge and lost work block at every likelihood. A halted run blocks when it can occur on every run or some runs.
+        Wasted spend blocks when it occurs on every run. Misleading text is always a note. All remaining combinations are notes.
       - A blocking finding from pass (a) or (b) carries a failing demonstration. The reviewer edits nothing, so it returns the demonstration in the finding as a command, or as a test file's path and content. Foreman writes that file to an attempt scratch it makes for the demonstration, runs it at the head in the attempt container and never commits it. If the demonstration does not fail, the finding is advisory. A blocking finding from pass (c) cites the file:line of the existing code it duplicates or works around.
       - Foreman adds one advisory finding itself that names each changed file outside the plan's file list and the tests.
-      - A new test that mocks a boundary named in the plan's assumptions list is a blocking finding from pass (b) (item 13). It cites the file:line of the mock and the assumption it replaces, as a pass (c) finding does, and needs no demonstration, because a test that mocks the boundary passes whatever the real service does.
+      - A new test that mocks a boundary named in the plan's assumptions list is a finding from pass (b) (item 13). It cites the file:line of the mock and the assumption it replaces, as a pass (c) finding does, and needs no demonstration, because a test that mocks the boundary passes whatever the real service does.
       - The reviewer reads the diff through the one granted diff command and may run the contract's check command (item 16). Foreman keeps no per-file read list and parses no proof of reading.
       - Review's shell commands run in the run's attempt container through Workspace, which rebuilds it when the run has none, as Verify does. A container that does not build or a setup command that fails stops with env_unavailable.
       - Prior diffs or rulings are context and cannot carry review authority across heads.
       - Prefer a qualified model from a different family from the builders when their families are known. If none is available, use the next available qualified model in configured order, including the builder's family. Review has no availability rule of its own.
-      - Severity is an enum with P0 then P1 then none. Only concrete correctness, security or scope defects, or a pass (c) patch that cites the code it duplicates or works around, qualify. P2 and lower remain comments.
       - The missing optional tool record alone cannot be classified as a defect. A reviewer cannot approve or merge.
-      - Verify evidence is context. Review runs only on a head whose drivable criteria all passed.
+      - Verify evidence is context. Review runs on a head with no blocking criterion failure or unverified drivable criterion.
       - A review question is bound to the head and finding and posts its reply marker like every other gate (item 18).
     failure_and_resume:
       halts: [review_cap, review_not_posted, env_unavailable, git_failed, publication_unreconciled]
@@ -738,11 +744,11 @@ stages:
     scenarios:
       RV1: {given: A later revision retains a defective unchanged hunk, expect: Detect it in the full pinned diff and discard earlier clearance.}
       RV2: {given: A correct change lacks an optional tool record, expect: Post an advisory note and route none with zero repair calls for that note.}
-      RV3: {given: A repairable P1 and an advisory note both exist, expect: Record P1 ahead of none and repair the same PR below cap.}
+      RV3: {given: A blocking finding and a note both exist, expect: Post both and repair the same PR below cap for the blocker.}
       RV4: {given: A legitimate repair completes and a previous optional evidence note reappears, expect: No second repair for that note and fresh full review at the current head.}
       RV5: {given: "A different reviewer family is absent from the configuration, or the preferred reviewers run out of quota or have no installed CLI", expect: "Start a fresh session with the next available qualified model, including the builder's model. Only if all qualified models are unavailable, dispatch stops with worker_unavailable, and Ready makes the call again, choosing among the qualified models from the start of their order. Review has no availability halt of its own."}
       RV6: {given: Posting a review times out, expect: Adopt only the exact saved report marker or report publication_unreconciled when the write cannot be reconciled.}
-      RV7: {given: A pass (a) finding marked P1 whose demonstration passes at the head, expect: Post it as advisory and route none for it.}
+      RV7: {given: A pass (a) finding with a blocking weight whose demonstration passes at the head, expect: Post it as advisory and route none for it.}
       RV8: {given: A change that touches a file outside the plan's file list and its tests, expect: Foreman's advisory finding names the file. A pass (c) finding without a cited file:line is advisory.}
       RV11: {given: A new test that mocks the engine route named in the plan's assumptions, expect: "A blocking pass (b) finding cites the mock's file:line and the assumption, with no demonstration, and routes to implement."}
       RV9: {given: The reviewer asks about a disputed rule and the human replies on the issue, expect: "The question is bound to head and finding, posts its reply marker, and the reply resumes review."}
@@ -858,13 +864,13 @@ dispatch:
   implementation: {module: src/foreman/dispatch.py, entry: compile_dispatch, max_lines: 290, shared: [runner, worker, budget], never_does: [choose workflow routes, publish artifacts, guess usage]}
   steps:
     reserve: {actor: Foreman, action: Save the paid-call reservation, result: Durable authorized attempt identity, owner: reserve, check: DP4}
-    reconcile: {actor: Foreman, action: Reconcile or run the worker call, result: "Typed output and usage record, a repair turn, or a halt", owner: reconcile, check: DP2}
+    reconcile: {actor: Foreman, action: Reconcile or run the worker call, result: "Typed output and usage record, a same-session repair or weighing turn, or a halt", owner: reconcile, check: DP2}
   transitions:
     - [__start__, reserve, null]
     - [reserve, reconcile, admitted]
     - [reserve, __end__, halted]
     - [reconcile, reserve, eligible_fallback]
-    - [reconcile, reserve, repair_turn]
+    - [reconcile, reserve, followup_turn]
     - [reconcile, __end__, accepted]
     - [reconcile, __end__, halted]
   halts: [budget_exceeded, worker_unavailable, invalid_output, git_failed, model_dependency_missing, dirty_worktree]
@@ -875,7 +881,7 @@ dispatch:
     - Resolve worker model and CLI configuration independently of the stage procedure. At admission, FOREMAN_MODELS can supply one ordered list for all worker assignments. When unset, use the per-node orders in models.toml. The checkpoint's run state saves the ordered model names by node in model_orders. Every resume and wake uses those saved orders. The procedure owns instructions and typed outputs.
     - 'Resume at the interrupted step and reconcile before any repeat. A call is sent once dispatch has saved that it is starting the CLI, and it saves that before the CLI starts. A reservation with no such record was never sent: it is charged nothing, and the call is made under that same reservation, as the same attempt. Charge each attempt once. Usage is ambiguous when a call was sent and a figure that dispatch counts did not come back, because the call left no result or because its answer did not report it. Each figure is judged by itself: one that was reported is charged as reported, and one that is missing is charged the worst case, with usage unknown logged. Where a CLI reports a conversation''s running total, a resumed call is charged that total less the total the conversation reported at the answer it resumed, taken model by model as the CLI reports them. A model the earlier answer did not report subtracts nothing. A figure that cannot be found that way is missing, as when the earlier answer reported a model the later one lacks or a total is lower than it was. The worst case is the allowance saved on the call''s reservation: the whole token remainder, and for a call whose dollars dispatch counts the whole dollar remainder. It is the most the call was allowed, and any smaller figure is a guess. It is not a proof of what the call spent, because the one response that crosses a dollar cap still finishes and is billed (DP8). Under the caps the reservation was made with, nothing remains after that charge, so the run stops with budget_exceeded and makes no call. An answer whose charge reaches a cap, by a reported figure or a missing one, is not adopted: the step stops, as in DP8, and the call is made again when the run resumes. A start that read a higher cap has the difference left, and the call is made within it. A call that was sent and left no result, because its process died before one was saved, is a cut-off call. When it was a builder''s, the edits it left in the checkout are that attempt''s own. The tree then differs from the worktree identity saved on the reservation, and that difference is taken as the cut-off call''s work. When the checkout is still on the owned branch at the attempt''s parent, the call made again continues on those edits. Otherwise the run stops dirty_worktree and preserves the tree. Foreman has no fingerprint of the edited tree, because the cut-off call saved none, so the branch and the parent are all it asks. The call made again starts a fresh session whether or not the cut-off call left edits: when dispatch charges a builder''s cut-off call it drops the builder''s saved session, because that session may hold part of the cut-off call. Where the reservation was never sent, no worker of this run wrote after it was saved, so a checkout that differs from the identity saved on it holds edits that are not the run''s, and the run stops dirty_worktree. The status comment says that the call''s spend is unknown and was charged in full, names each cap that the charge reached by its variable, FOREMAN_MAX_TOKENS or FOREMAN_MAX_BUDGET_USD, and says that Ready makes the call again once each is raised.'
     - 'An answer that fails output validation, its schema or the stage''s own checks of it (dispatch.py:208, delivery.py:141), gets one repair turn (item 1). Dispatch reserves a charged call that resumes the same session with the exact validation error. A second invalid answer to the call stops with invalid_output, whichever model gave it. The repair turn is made only in the session that gave the invalid answer. When quota ends it, it is not made again and its session is not kept: the next qualified model gets the original call in a fresh session. A repair turn that was sent and left no result is not made again either, because the session it was sent into may hold part of it: the call is made again from its original instructions in a fresh session, with its own repair turn. When no model is available the run stops worker_unavailable, and the call that Ready makes again is a new call from its original instructions, with its own repair turn.'
-    - Only the builder keeps a conversation (D5, item 2). For implement.edit, save the native session in run state on every accepted answer as well as on quota. A session is saved only together with the totals its CLI reported for it. An answer that reported none leaves no saved session, and the next call starts fresh. A later implement.edit call for the same PR resumes it only when the checkout fingerprint matches the saved one. Otherwise it starts fresh. Every other procedure starts a fresh session for each call, the call that Ready makes again after worker_unavailable included. The one exception is a repair turn, which stays in the session of the answer it repairs.
+    - Only the builder keeps a conversation (D5, item 2). For implement.edit, save the native session in run state on every accepted answer as well as on quota. A session is saved only together with the totals its CLI reported for it. An answer that reported none leaves no saved session, and the next call starts fresh. A later implement.edit call for the same PR resumes it only when the checkout fingerprint matches the saved one. Otherwise it starts fresh. Every other procedure starts a fresh session for each call, the call that Ready makes again after worker_unavailable included. Repair and weighing turns stay in the session of the answer they follow.
     - The allowance is the caps saved on the run at its last start, minus what the run has spent. Dispatch reads no repository variable.
     - Admit a call whenever the remaining dollar allowance is positive. Dispatch counts dollars only for a CLI that reports what each call cost and takes a spending cap, which today is the Claude CLI alone, and it passes that CLI the remainder as its spending cap. A call through any other CLI spends no counted dollars and is bounded by the token cap. Foreman never guesses a minimum cost for a call. A CLI checks its cap only after a response arrives, so the one response that crosses the cap still finishes and is billed. Dispatch charges the actual spend and then stops with budget_exceeded.
     - budget_exceeded is resumable (item 19). After the operator raises the cap and adds Ready to the issue again, the run resumes at the interrupted step within the new allowance.
@@ -912,7 +918,7 @@ procedures:
       runtime_prompt: src/foreman/stages/spec_check.md
       context: [Candidate digest, Scope and Intent, assumptions and citations, pinned target repository and base, related repository checkouts, settled rulings]
     skills: []
-    output: {schema: foreman.stage_output.SpecCheckOutput, fields: [findings, notes, human_question]}
+    output: {schema: foreman.stage_output.SpecCheckOutput, fields: [findings, human_question]}
   implement_tests:
     step: implement.tests
     role: verifier

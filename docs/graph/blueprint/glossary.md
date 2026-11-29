@@ -60,7 +60,7 @@
 | Receipt | Saved evidence of one observed GitHub, Git or worker result. |
 | Arm | Ask GitHub to queue or auto-merge the exact reviewed commit when eligible. |
 | Production confirmation | The contract's read-only production check, run once by Foreman against the merge commit after a merge. The check command itself waits for the deploy. A failure files a revert issue and a regression issue. |
-| P0 / P1 | Typed priorities for critical or serious evidenced correctness, security or scope defects, or a fix-or-patch finding that cites the code it duplicates or works around. |
+| Finding weight | The concrete path, likelihood and cost that Foreman uses to classify a finding as blocking or a note. |
 | Demonstration | A test or command attached to a blocking review finding that Foreman runs at the reviewed head. A finding whose demonstration does not fail is advisory. |
 | Advisory | A finding that the run carries without requesting another draft or implementation. |
 | Waiver | An exact, temporary structural difference with a migration issue and a condition for removal. |
