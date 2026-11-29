@@ -101,7 +101,7 @@ review.route
 merge.arm
 merge.observe
 check npm run check
-merge skipped (dry run): gh pr merge '<number>' --repo DoctorCRE/doctorcre-engine --auto --squash --match-head-commit '<sha>'
+merge skipped (dry run): gh api graphql -f 'query=mutation($id:ID!, $head:GitObjectID!) { enablePullRequestAutoMerge(input:{pullRequestId:$id, expectedHeadOid:$head}) { clientMutationId } }' -f 'id=<node-id>' -f 'head=<sha>'
 done merge_pending
 PR #1 at <sha>: dry run, so Foreman did not arm it. Waiting for GitHub to report the merge.
 """)

@@ -15,7 +15,7 @@ from urllib.parse import quote
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, PositiveInt, RootModel, ValidationError, with_config
 
 from foreman.readiness import BranchPolicy, CheckEvidence, CheckPages, Commit, Observation, PullSnapshot, Outcome, Rules, StatusPages, QueueSnapshot, QueueEntry, MergeReceipt, QueuePolicy, AutoMergeRequest, PullRequestState
-from foreman.credentials import CredentialFailure, NotInstalled, Subscription, Unanswered, credentials, failure, COMMAND_TIMEOUT
+from foreman.credentials import CredentialFailure, NotInstalled, Subscription, Unanswered, credentials, failure, html_error, COMMAND_TIMEOUT
 from foreman.redaction import redact
 if TYPE_CHECKING:
     from foreman.stage_output import StoredSlice
@@ -116,7 +116,22 @@ class CommandTimedOut(ForgeError):
 
 NO_RESPONSE = re.compile(r"\b(?:timeout|timed out|connection (?:reset|refused)|could not resolve host|"
                          r"network is unreachable|unexpected eof|no such host|eof|"
-                         r"invalid character '<' looking for beginning of value)\b", re.I)
+                         r"unexpected HTML response|invalid character '<' looking for beginning of value)\b", re.I)
+
+
+def _github_operation(command: list[str]) -> str:
+    if command[1] != "api":
+        return " ".join(command[:3])
+    endpoint_index = 4 if command[2:3] == ["--method"] else 2
+    endpoint = command[endpoint_index] if len(command) > endpoint_index else ""
+    if endpoint == "graphql":
+        query = next((arg.removeprefix("query=") for arg in command if arg.startswith("query=")), "")
+        name = re.match(r"(?:query\s+|mutation\s*\([^)]*\)\s*\{\s*)(\w+)", query)
+        if name:
+            return f"GraphQL {name[1]}"
+        projection = command[command.index("--jq") + 1].removeprefix(".data.") if "--jq" in command else ""
+        return f"GraphQL {projection}" if projection else "gh api graphql"
+    return f"gh api {endpoint.partition('?')[0]}" if endpoint else "gh api"
 
 
 class GitHubRead(Protocol):
@@ -504,8 +519,10 @@ def pull_request_command(repo: str, head: str, base: str, title: str, body: str)
             "--title", redact(" ".join(title.split())), "--body", redact(body)]
 
 
-def merge_command(repo: str, pull_request: str, sha: str) -> list[str]:
-    return ["gh", "pr", "merge", pull_request, "--repo", repo, "--auto", "--squash", "--match-head-commit", sha]
+def merge_command(pull_request_id: str, head: str) -> list[str]:
+    query = ("mutation($id:ID!, $head:GitObjectID!) { "
+             "enablePullRequestAutoMerge(input:{pullRequestId:$id, expectedHeadOid:$head}) { clientMutationId } }")
+    return ["gh", "api", "graphql", "-f", f"query={query}", "-f", f"id={pull_request_id}", "-f", f"head={head}"]
 
 
 def redact_slice(child: StoredSlice) -> StoredSlice:
@@ -874,7 +891,7 @@ class LiveForge:
         try:
             return self._read(repo, LinkedIssue, ["gh", "api", f"repos/{repo}/issues/{number}/parent"])
         except CommandFailed as exc:
-            if str(exc) == "gh: No parent issue found (HTTP 404)":
+            if exc.status == 404 and str(exc).endswith(". gh: No parent issue found (HTTP 404)"):
                 return None
             raise
 
@@ -1146,9 +1163,9 @@ class LiveForge:
 
     def _queue_snapshot(self, repo: str, number: int) -> QueueSnapshot:
         owner, name = repo.split("/", 1)
-        query = """query($owner:String!, $name:String!, $number:Int!) {
+        query = """query mergeQueueSnapshot($owner:String!, $name:String!, $number:Int!) {
           repository(owner:$owner, name:$name) { pullRequest(number:$number) {
-            number state headRefOid baseRefOid baseRefName isDraft
+            id number state headRefOid baseRefOid baseRefName isDraft
             autoMergeRequest { enabledAt mergeMethod }
             mergeQueueEntry { id state }
           } }
@@ -1178,20 +1195,26 @@ class LiveForge:
         policy, pr = observation.queue_policy, observation.pr
         if policy is None or observation.outcome != "ready" or observation.repo != repo or pr.head.sha.lower() != head or pr.head.ref != branch or not branch.startswith(f"{issue}-"):
             raise MergeNotArmed("Merge requires a ready observation for this PR and head.")
-        def observe() -> MergeReceipt | None:
-            return queue_receipt(self._queue_snapshot(repo, pr.number), repo, pr.number, head, pr.base.sha, pr.base.ref, policy)
+        def read() -> QueueSnapshot:
+            return self._queue_snapshot(repo, pr.number)
 
-        existing = reread(observe)
-        if existing is not None:
+        def receipt(snapshot: QueueSnapshot) -> MergeReceipt | None:
+            return queue_receipt(snapshot, repo, pr.number, head, pr.base.sha, pr.base.ref, policy)
+
+        snapshot = reread(read)
+        if (existing := receipt(snapshot)) is not None:
             return existing
-        timeout: CommandTimedOut | None = None
+        unanswered: ForgeError | None = None
         try:
-            self._run_command(repo, merge_command(redact(repo), str(pr.number), head))
-        except CommandTimedOut as exc:
-            timeout = exc
-        confirmed = reread(observe, lagging=lambda receipt: receipt is None)
+            self._run_command(repo, merge_command(snapshot.id, head))
+        except ForgeError as exc:
+            if not exc.unanswered:
+                raise
+            unanswered = exc
+        confirmed = reread(lambda: receipt(read()), lagging=lambda found: found is None)
         if confirmed is None:
-            raise MergeNotArmed("Merge handoff was not confirmed. Inspect queue admission and resume.") from timeout
+            detail = f"{unanswered} " if unanswered is not None else ""
+            raise MergeNotArmed(f"{detail}Merge handoff was not confirmed. Inspect queue admission and resume.") from unanswered
         return confirmed
 
     def _view_pr(self, repo: str, selector: str) -> PullRequest:
@@ -1202,7 +1225,7 @@ class LiveForge:
         return self._read(repo, PullRequest, command)
 
     def _run_command(self, repo: str, command: list[str], *, timeout: float | None = COMMAND_TIMEOUT, body: str | None = None) -> str:
-        operation = " ".join(command[:2] if command[1] == "api" else command[:3])
+        operation = _github_operation(command)
         try:
             env = credentials.environment(repo)
             if env is not None:
@@ -1221,18 +1244,21 @@ class LiveForge:
         except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
             raise CommandFailed(redact(f"{operation} failed ({exc}).", credentials_only=True)) from None
         if result.returncode:
-            match = re.search(r"HTTP (\d{3})", result.stderr)
+            status_text = re.split(r"<!doctype\s+html\b|<html\b", result.stderr, maxsplit=1, flags=re.I)[0]
+            match = re.search(r"(?:HTTP |non-200 OK status code: )(\d{3})\b", status_text)
             status = int(match[1]) if match else None
-            rate_limited = "rate limit" in result.stderr.lower()
+            rate_limited = "rate limit" in status_text.lower()
             # GitHub answers an installation that can't see the repository with its bare Not Found. A 404 that names what is
             # missing is its answer about that resource.
             names_missing = status == 404 and "Not Found (HTTP 404)" not in result.stderr
-            if env is not None and status and not names_missing:
+            detail = html_error(result.stderr) or html_error(result.stdout)
+            if env is not None and status is not None and 400 <= status < 500 and not names_missing:
                 if status == 401:
                     credentials.invalidate()
-                raise CommandFailed(failure(status, rate_limited), status, rate_limited=rate_limited)
-            raise CommandFailed(redact(result.stderr.strip(), credentials_only=True) or f"{operation} exited with code {result.returncode}.",
-                                status, rate_limited=rate_limited)
+                detail = detail or failure(status, rate_limited)
+            detail = detail or result.stderr.strip() or f"Exited with code {result.returncode}."
+            response = f"HTTP {status}" if status is not None else "HTTP status unavailable"
+            raise CommandFailed(redact(f"{operation} ({response}). {detail}", credentials_only=True), status, rate_limited=rate_limited)
         return result.stdout
 
     def _read(self, repo: str, model: type[Model], command: list[str], *, timeout: float | None = COMMAND_TIMEOUT, body: str | None = None) -> Model:
@@ -1240,4 +1266,7 @@ class LiveForge:
         try:
             return model.model_validate_json(output)
         except ValidationError as exc:
-            raise ForgeError(f"Invalid {model.__name__} response ({exc}).") from exc
+            operation = _github_operation(command)
+            if detail := html_error(output):
+                raise CommandFailed(redact(f"{operation} (HTTP status unavailable). {detail}", credentials_only=True)) from None
+            raise ForgeError(f"{operation}. Invalid {model.__name__} response ({exc}).") from exc

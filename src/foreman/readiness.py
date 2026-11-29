@@ -156,6 +156,7 @@ class QueueEntry(StrictModel):
 
 
 class QueueSnapshot(StrictModel):
+    id: str
     number: int
     state: PullRequestState
     headRefOid: str

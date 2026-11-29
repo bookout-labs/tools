@@ -198,8 +198,8 @@ class RedactionTest(unittest.TestCase):
                           subprocess.CompletedProcess([], 0, "", ""),
                           subprocess.CompletedProcess([], 0, json.dumps(after), "")]
         LiveForge().arm_auto_merge(REPO, 82, BRANCH, SYNTHETIC_SHA, observation)
-        live = next(call.args[0] for call in gh.call_args_list if call.args[0][1:3] == ["pr", "merge"])
-        self.assertEqual(live[-2:], ["--match-head-commit", SYNTHETIC_SHA])
+        live = next(call.args[0] for call in gh.call_args_list if "enablePullRequestAutoMerge" in call.args[0][4])
+        self.assertEqual(live[-2:], ["-f", f"head={SYNTHETIC_SHA}"])
         gh.side_effect = None
         gh.return_value = subprocess.CompletedProcess([], 0, '{"number":42}', "")
         LiveForge().create_issue("Example/Target", "Synthetic fixture", SYNTHETIC_SHA, [], marker="")
@@ -251,6 +251,7 @@ class RedactionTest(unittest.TestCase):
 
             visit(tree)
         self.assertEqual(references, {
+            ("credentials.py", "_answered"): 1,
             ("check_output.py", "CheckOutput.__call__"): 1,
             ("dispatch.py", "DispatchRun.clean.scrub"): 1,
             ("cli.py", "_write_run_log"): 1,
@@ -261,7 +262,7 @@ class RedactionTest(unittest.TestCase):
             ("worker_auth.py", "validate_config"): 1,
             ("github.py", "LiveForge._run_command"): 2,
             ("workspace.py", "LiveWorkspace._git"): 2,
-            ("github.py", "LiveForge._arm_auto_merge"): 1,
+            ("github.py", "LiveForge._read"): 1,
             ("github.py", "redact_slice"): 9,
             ("github.py", "status_body"): 2,
             ("github.py", "LiveForge.ensure_label"): 1,

@@ -1293,11 +1293,11 @@ class Forge(FakeGitHub):
         return value
     def _queue_snapshot(self, repo, number):
         written = Path("merges.log").exists()
-        return QueueSnapshot(number=12, state="MERGED" if written and sys.argv[3] == "merged" else "OPEN",
+        return QueueSnapshot(id="PR_12", number=12, state="MERGED" if written and sys.argv[3] == "merged" else "OPEN",
             headRefOid=HEAD, baseRefOid=BASE, baseRefName="main", isDraft=False, autoMergeRequest=None,
             mergeQueueEntry={"id": "queue-crash", "state": "QUEUED"} if written else None)
     def _run_command(self, repo, command):
-        assert command[1:3] == ["pr", "merge"]
+        assert command[1:3] == ["api", "graphql"] and "enablePullRequestAutoMerge" in command[4]
         with Path("merges.log").open("a") as log:
             log.write("merge\n")
         os._exit(17)
@@ -3315,9 +3315,8 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.assertEqual(held["stop"], "merge_held")
         self.assertEqual(held["merge"].status, "not_armed")
         self.assertEqual(held["halt_detail"], f"could not read FOREMAN_MERGE_HOLD: {reason}")
-        self.assertEqual(held["merge"].command, [
-            "gh", "pr", "merge", "<number>", "--repo", "Example/Engine", "--auto", "--squash", "--match-head-commit", HEAD,
-        ])
+        self.assertIn("enablePullRequestAutoMerge", held["merge"].command[4])
+        self.assertEqual(held["merge"].command[-4:], ["-f", "id=<node-id>", "-f", f"head={HEAD}"])
         self.assertEqual(self.github.merge_calls, [])
         released = self.walk([])
         self.assertEqual(released["stop"], "merged")
@@ -3421,7 +3420,9 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                         worker_runner=worker, live_run=LiveRun(self.github, FakeWorkspace(self.cwd)))
         self.assertEqual(code, 0)
         self.assertIn(
-            "merge skipped (dry run): gh pr merge '<number>' --repo Example/Target --auto --squash --match-head-commit '<sha>'\n"
+            "merge skipped (dry run): gh api graphql -f 'query=mutation($id:ID!, $head:GitObjectID!) { "
+            "enablePullRequestAutoMerge(input:{pullRequestId:$id, expectedHeadOid:$head}) { clientMutationId } }' "
+            "-f 'id=<node-id>' -f 'head=<sha>'\n"
             "done merge_pending\nPR #1 at <sha>: dry run, so Foreman did not arm it.",
             transcript(stdout.getvalue()),
         )

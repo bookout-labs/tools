@@ -31,7 +31,6 @@ VIEW_FIELDS = [
 ]
 VIEW = [*VIEW_FIELDS, BRANCH]
 CONFIRM = [*VIEW_FIELDS, "12"]
-MERGE = ["gh", "pr", "merge", "12", "--repo", REPO, "--auto", "--squash", "--match-head-commit", HEAD]
 
 
 def gh_result(stdout):
@@ -161,7 +160,7 @@ class LiveForgeTest(unittest.TestCase):
         ]
         with self.assertRaises(VariablesUnreadable) as error:
             LiveForge().variables("Example/Missing")
-        self.assertEqual(str(error.exception), reason)
+        self.assertEqual(str(error.exception), f"gh variable list (HTTP 404). {reason}")
         self.assertIsInstance(error.exception.__cause__, CommandFailed)
         with self.assertRaisesRegex(VariablesUnreadable, "Invalid ActionsVariables response"):
             LiveForge().variables(REPO)
@@ -606,5 +605,6 @@ class LiveForgeTest(unittest.TestCase):
                 ]
                 with self.assertRaises(ForgeError) as exc:
                     LiveForge().review_target(REPO, 8, branch, HEAD)
-                self.assertEqual(str(exc.exception), reason)
+                self.assertTrue(str(exc.exception).startswith("gh pr view (HTTP "))
+                self.assertIn(reason, str(exc.exception))
                 self.assertEqual([invocation.args[0] for invocation in run.call_args_list], [view])

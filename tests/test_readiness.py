@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from foreman.readiness import Observation, Outcome, PullSnapshot
+from foreman.readiness import MergeReceipt, MergeState, Observation, Outcome, PullSnapshot
 from publication_fixture import contract_text
 from foreman.github import CLOSE_MARKER, CommandFailed, ForgeError, IssueComment, LiveForge, MergeNotArmed, PublishedPullRequest, PullRequest
 from foreman.state import ChecksState, PlanState, ReviewState, RunState, StartSettings, WorkState, checkpoint_serializer
@@ -412,7 +412,7 @@ class MergeWaitTest(WakeTest):
     def test_queue_removal_before_merge_waits_for_merge_delivery(self):
         self.github.queue_merges = False
         live = LiveForge()
-        snapshot = dict(number=12, state="OPEN", headRefOid=HEAD, baseRefOid=BASE, baseRefName="main",
+        snapshot = dict(id="PR_12", number=12, state="OPEN", headRefOid=HEAD, baseRefOid=BASE, baseRefName="main",
                         isDraft=False, autoMergeRequest=None, mergeQueueEntry=None)
         with (patch.object(self.github, "reconcile_merge", live.reconcile_merge),
               patch.object(live, "_run_command", side_effect=[json.dumps(snapshot),
@@ -431,6 +431,26 @@ class MergeWaitTest(WakeTest):
             self.assertEqual((code, merged["stop"], merged["merge"].merge_commit_sha), (0, "merged", test_runner.MERGE_COMMIT))
         self.assertEqual(read.call_count, 2)
         self.assertEqual(len(self.github.merge_calls), 1)
+
+    def test_unanswered_queue_snapshot_halts_after_two_reads(self):
+        self.github.queue_merges = False
+        live = LiveForge()
+        page = "<!DOCTYPE html><html><title>Gateway &amp; Timeout</title><body>Omit this body.</body></html>"
+        failure = test_runner.subprocess.CompletedProcess([], 1, "", f"non-200 OK status code: 504 Gateway Timeout.\n{page}")
+        receipt = MergeReceipt(repo=REPO, pr=12, source_head=HEAD, base=BASE, base_ref="main", method="SQUASH",
+                               queue_policy={"merge_method": "SQUASH"}, identity="queue-12", status="QUEUED")
+        state = {**REVIEWED, "merge": MergeState(status="armed", receipt=receipt.model_dump(mode="json"))}
+        observation = Observation(repo=REPO, pr=PullSnapshot.model_validate(READINESS), checks=[], outcome="ready", recovery="Eligible")
+        forge = Mock(**{"readiness.return_value": observation, "reconcile_merge": live.reconcile_merge})
+        with (patch("foreman.github.credentials.environment", return_value={"GH_TOKEN": "synthetic"}),
+              patch("foreman.github.subprocess.run", return_value=failure) as read,
+              patch("foreman.github.sleep") as wait):
+            halted = merge.observe(state, stage_run(forge))
+        self.assertEqual(halted["stop"], "readiness_unavailable")
+        self.assertEqual(read.call_count, 2)
+        wait.assert_called_once_with(30)
+        self.assertIn("GraphQL mergeQueueSnapshot (HTTP 504). Unexpected HTML response (Gateway & Timeout).", halted["halt_detail"])
+        self.assertNotIn("Omit this body", halted["halt_detail"])
 
 
 class MergeStopWakeTest(WakeTest):

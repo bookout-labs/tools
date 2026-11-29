@@ -84,16 +84,15 @@ class MergeReadbackForge(FakeGitHub, LiveForge):
     arm_auto_merge = LiveForge.arm_auto_merge
 
     def _run_command(self, repo, command, **kwargs):
-        if command[1:3] == ["pr", "merge"]:
-            number = int(command[3])
-            head = command[command.index("--match-head-commit") + 1]
-            if (number, head) != (self.target.number, self.target.headRefOid):
+        if command[1:3] == ["api", "graphql"] and "enablePullRequestAutoMerge" in command[4]:
+            head = self.target.headRefOid
+            if command[5:] != ["-f", f"id=PR_{self.target.number}", "-f", f"head={head}"]:
                 raise AssertionError("Merge command did not bind the published PR head")
             self.merge_calls.append((repo, int(self.target.headRefName.split("-")[0]), self.target.headRefName, head))
             return ""
         if command[1:3] == ["api", "graphql"] and f"number={self.target.number}" in command:
             return json.dumps({
-                "number": self.target.number, "headRefOid": self.target.headRefOid,
+                "id": f"PR_{self.target.number}", "number": self.target.number, "headRefOid": self.target.headRefOid,
                 "baseRefOid": self.base, "baseRefName": self.target.baseRefName, "isDraft": False,
                 "state": "MERGED" if self.merge_calls else "OPEN",
                 "autoMergeRequest": None, "mergeQueueEntry": None,
