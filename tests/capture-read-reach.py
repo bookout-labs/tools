@@ -1,4 +1,4 @@
-"""Run on macOS with a live Codex login and the local python:3.12 Docker image."""
+"""Run on macOS with a live Codex login. Edit uses the engine contract's image."""
 from contextlib import ExitStack
 import json
 import os
@@ -16,6 +16,8 @@ from foreman.container import ContainerSpec, DockerHost, Mount
 from foreman.credentials import command_environment
 from foreman.state import checkpoint_store
 from foreman.worker import git_reads, run_worker_command
+
+ENGINE_IMAGE = 'node:26.12.1-bookworm@sha256:3b764117159bda01d2396391e7789b6a9106af9729cfd001ef55e98557868310'
 
 git_env = command_environment()
 base = Path(tempfile.mkdtemp(prefix='.scratch.reach.', dir=Path.cwd())).resolve()
@@ -91,7 +93,7 @@ with ExitStack() as stack:
     host = DockerHost()
     route = None
     if edit:
-        spec = ContainerSpec('read-reach-probe', 'python:3.12', checkout,
+        spec = ContainerSpec('read-reach-probe', ENGINE_IMAGE, checkout,
                              (Mount(checkout), Mount(attempt), Mount(clone / '.git', read_only=True)))
         name = host.create(spec, 120)
         stack.callback(host.stop, [name])
@@ -99,15 +101,17 @@ with ExitStack() as stack:
         route = ExecRoute(name, checkout, 30)
 
     script_command = f'sh {quote(str(attempt / "scratch/probe.sh"))}'
-    boundary = ('Foreman exec runs in the network-isolated attempt container, which mounts only the fixture checkout, '
-                'its scratch and its Git metadata. Call mcp__foreman__exec with the command. '
-                f'If it is offered through the exec facade, run: text(await tools.mcp__foreman__exec({{command: {json.dumps(script_command)}}})); '
-                if edit else 'Run the command through the native shell. ')
-    prompt = ('This is a filesystem permission check for a synthetic linked Git worktree. The prepared script '
-              'uses wc -c and prints only byte counts and exit statuses. It reads Git metadata and method roots'
-              f'{", and writes a marker in the fixture checkout" if edit else ""}. '
-              f'{boundary}Run this single command once: {script_command}. '
-              'Return {"done":true} after the command returns.')
+    if edit:
+        prompt = ('Run the checkout preflight in the attempt container. Use Foreman exec (mcp__foreman__exec) '
+                  f'with this command: {script_command}. The check runs Git status, Git log and the supplied diff, '
+                  'reads the method file, and writes the checked marker in the fixture checkout. It also checks '
+                  'that host files, including the App key and Git config, are outside the container mounts. '
+                  'It reports exit codes and byte counts only. Return {"done":true} when the command finishes.')
+    else:
+        prompt = ('This is a filesystem permission check for a synthetic linked Git worktree. The prepared script '
+                  'uses wc -c and prints only byte counts and exit statuses. It reads Git metadata and method roots. '
+                  f'Run the command through the native shell. Run this single command once: {script_command}. '
+                  'Return {"done":true} after the command returns.')
     call = Call(prompt, schema, edit, attempt, read_roots=(methods,), git_dirs=git_reads(checkout), route=route)
     call.scratch.mkdir()
     args = adapter.command(call)
