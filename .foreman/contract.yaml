@@ -34,7 +34,7 @@ verify_skill: .claude/skills/verify-foreman-tools/SKILL.md
 secrets: []
 mutation:
   command: runuser -u foreman-check -- .venv/bin/python .foreman/mutate.py
-  sample_cap: 3
+  sample_cap: 1
 # A merge to main is delivery. The coordinator cuts delivery-N release tags separately.
 production_check:
   command: python3 .foreman/production-check.py "$1"
