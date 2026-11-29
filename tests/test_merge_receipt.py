@@ -38,20 +38,24 @@ def interpret(snapshot):
 
 
 class MergeReceiptTest(unittest.TestCase):
-    def arm(self, before=SNAPSHOT, after=QUEUED, error=None):
+    def arm(self, before=SNAPSHOT, after=(QUEUED,), error=None):
         self.commands = []
-        snapshots = iter([before, after])
+        snapshots = iter([before, *after])
         def command(repo, argv, **kwargs):
             self.assertEqual(repo, REPO)
             self.commands.append(argv)
             if argv[1:3] == ["api", "graphql"]:
-                return json.dumps(next(snapshots))
+                result = next(snapshots)
+                if isinstance(result, Exception):
+                    raise result
+                return json.dumps(result)
             if argv[1:3] == ["pr", "merge"]:
                 if error:
                     raise error
                 return ""
             self.fail(f"Unexpected second policy read: {argv}")
-        with patch.object(LiveForge, "_run_command", side_effect=command):
+        with (patch.object(LiveForge, "_run_command", side_effect=command),
+              patch("foreman.github.sleep") as self.lag_wait):
             return LiveForge().arm_auto_merge(REPO, 82, BRANCH, HEAD, OBSERVATION)
 
     def writes(self):
@@ -75,7 +79,17 @@ class MergeReceiptTest(unittest.TestCase):
         self.assertEqual(self.writes(), [["gh", "pr", "merge", str(NUMBER), "--repo", REPO, "--auto", "--squash", "--match-head-commit", HEAD]])
         self.assertEqual(interpret(AUTO).status, "AUTO_MERGE_ENABLED")
         with self.assertRaisesRegex(MergeNotArmed, "not confirmed"):
-            self.arm(after=SNAPSHOT)
+            self.arm(after=(SNAPSHOT, SNAPSHOT))
+        self.lag_wait.assert_called_once_with(30)
+
+    def test_queue_readback_waits_for_receipt_and_honors_definitive_refusal(self):
+        self.assertEqual(self.arm(after=(SNAPSHOT, QUEUED)).status, "QUEUED")
+        self.lag_wait.assert_called_once_with(30)
+        self.assertEqual(len(self.writes()), 1)
+        with self.assertRaisesRegex(MergeNotArmed, "Forbidden"):
+            self.arm(after=(ForgeError("Forbidden", 403),))
+        self.lag_wait.assert_not_called()
+        self.assertEqual(len(self.writes()), 1)
 
     def test_replay_existing_admission_or_merged_never_writes(self):
         for snapshot in (QUEUED, AUTO, {**SNAPSHOT, "state": "MERGED"}):
@@ -85,7 +99,7 @@ class MergeReceiptTest(unittest.TestCase):
     def test_timeout_confirmation_and_rejected_write_stderr(self):
         self.assertEqual(self.arm(error=CommandTimedOut("gh pr merge")).status, "QUEUED")
         with self.assertRaisesRegex(MergeNotArmed, "not confirmed"):
-            self.arm(after=SNAPSHOT, error=CommandTimedOut("gh pr merge"))
+            self.arm(after=(SNAPSHOT, SNAPSHOT), error=CommandTimedOut("gh pr merge"))
         with self.assertRaisesRegex(MergeNotArmed, "GraphQL: admission rejected") as error:
             self.arm(error=CommandFailed("GraphQL: admission rejected"))
         self.assertIsInstance(error.exception.__cause__, CommandFailed)
@@ -103,7 +117,7 @@ class MergeReceiptTest(unittest.TestCase):
                 self.arm(before=state)
             self.assertEqual(self.writes(), [])
         with self.assertRaises(HandoffChanged):
-            self.arm(after={**moved, "state": "MERGED"})
+            self.arm(after=({**moved, "state": "MERGED"},))
         self.assertEqual(len(self.writes()), 1)
 
         saved = interpret(QUEUED)

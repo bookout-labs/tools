@@ -16,7 +16,7 @@ from foreman.doctor import EVENTS
 from foreman.stage_output import PlanState, DispatchPlan, SpecCheckOutput, StoredSlice, WorkKind
 from foreman.github import (
     BOT_LOGIN, AppInstallation, Permission, PullRequest, PublishedPullRequest, Issue, IssueComment, LinkedIssue, IssueBlocker, ReviewComment, ReviewReceipt,
-    marked, pull_request_command, render_slice_body, status_body,
+    GitHubRead, marked, pull_request_command, render_slice_body, status_body,
 )
 from foreman.readiness import MergeReceipt, Observation, PullSnapshot, QueuePolicy, Ref
 from foreman.review_context import ReviewContext, SCRIPTED_REVIEW_CONTEXT
@@ -247,7 +247,7 @@ class DryRun:
     def pull_request_for(self, repo: str, branch: str) -> PublishedPullRequest | None:
         return self.pull_request
 
-    def close_pull_request(self, repo: str, number: int, comment: str) -> None:
+    def close_pull_request(self, repo: str, number: int, comment: str, *, observe: GitHubRead | None = None) -> None:
         self.commands.append(["gh", "pr", "close", str(number), "--repo", repo, "--comment", comment])
         if self.pull_request is not None:
             self.pull_request = self.pull_request.model_copy(update={"state": "CLOSED"})
@@ -409,7 +409,7 @@ class DryRun:
     def foreign_commits(self, repo: str, ancestor: str, head: str) -> list[tuple[str, str]]:
         raise NotImplementedError("Not used by dry delivery")
 
-    def ensure_label(self, repo: str, name: str, color: str) -> None:
+    def ensure_label(self, repo: str, name: str, color: str, *, observe: GitHubRead | None = None) -> None:
         pass  # The dry run's issues carry any label.
 
     def edit_labels(self, repo: str, number: int, add: list[str], remove: list[str]) -> None:

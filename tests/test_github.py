@@ -521,15 +521,23 @@ class LiveForgeTest(unittest.TestCase):
     def test_review_timeout_reconciles_receipt_without_duplicate_post(self, run):
         posted = {"id": 42, "state": "COMMENTED", "commit_id": PR["headRefOid"],
                   "body": "Graph verdict: changes.\n\n<!-- foreman-review:run:2:head -->"}
-        run.side_effect = [pr_result(), pr_result(), gh_result("[[]]"),
-            subprocess.TimeoutExpired(["gh", "api"], 30), pr_result(), gh_result(json.dumps([[posted]]))]
-        forge = LiveForge()
-        target = forge.review_target(REPO, 8, BRANCH, HEAD)
-        with self.assertRaises(CommandTimedOut):
-            forge.post_review(REPO, target, "Graph verdict: changes.", [], marker="run:2:head")
-        receipt = forge.post_review(REPO, target, "Graph verdict: changes.", [], marker="run:2:head")
-        self.assertEqual(receipt, {k: posted[k] for k in ("id", "state", "commit_id")})
-        self.assertEqual(sum("POST" in c.args[0] for c in run.call_args_list), 1)
+        for visible in (True, False):
+            with self.subTest(visible=visible), patch("foreman.github.sleep") as sleep:
+                run.reset_mock()
+                run.side_effect = [pr_result(), pr_result(), gh_result("[[]]"),
+                    subprocess.TimeoutExpired(["gh", "api"], 30), gh_result("[[]]"),
+                    gh_result(json.dumps([[posted]] if visible else [[]]))]
+                forge = LiveForge()
+                target = forge.review_target(REPO, 8, BRANCH, HEAD)
+                if visible:
+                    receipt = forge.post_review(REPO, target, "Graph verdict: changes.", [], marker="run:2:head")
+                    self.assertEqual(receipt, {k: posted[k] for k in ("id", "state", "commit_id")})
+                else:
+                    with self.assertRaises(CommandTimedOut):
+                        forge.post_review(REPO, target, "Graph verdict: changes.", [], marker="run:2:head")
+                sleep.assert_called_once_with(30)
+                self.assertEqual(run.call_count, 6)
+                self.assertEqual(sum("POST" in c.args[0] for c in run.call_args_list), 1)
 
     @patch("foreman.github.subprocess.run")
     def test_marked_review_with_null_commit_is_rejected(self, run):

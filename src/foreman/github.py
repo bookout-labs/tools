@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+from time import sleep
 from typing import TYPE_CHECKING, Generic, Iterator, Literal, Protocol, TypeVar
 from typing_extensions import TypedDict, NotRequired
 from urllib.parse import quote
@@ -18,7 +19,7 @@ from foreman.credentials import CredentialFailure, NotInstalled, Subscription, U
 from foreman.redaction import redact
 if TYPE_CHECKING:
     from foreman.stage_output import StoredSlice
-from foreman.workspace import commit_sha
+from foreman.workspace import WorkspaceError, WorktreeInspectionFailed, commit_sha
 
 BOT_LOGIN = "bookout-labs-foreman[bot]"
 MERGE_HOLD_VARIABLE = "FOREMAN_MERGE_HOLD"
@@ -35,6 +36,7 @@ def run_label(name: str) -> str | None:
     """The run label a live label name is. GitHub matches label names case-insensitively and keeps an existing label's case."""
     return next((label for label in RUN_LABELS if label.casefold() == name.casefold()), None)
 Model = TypeVar("Model", bound=BaseModel)
+ReadResult = TypeVar("ReadResult")
 
 
 # Whether the App is installed on a repository, or this host has no App to act as.
@@ -56,6 +58,24 @@ class ForgeError(RuntimeError):
         if self.status is None:
             return "answered with its rate limit" if self.rate_limited else "gave no answer"
         return f"answered HTTP {self.status}" + (" for its rate limit" if self.rate_limited else "")
+
+    @property
+    def unanswered(self) -> bool:
+        if self.rate_limited:
+            return False
+        if self.status is not None:
+            return self.status >= 500
+        return isinstance(self, CommandTimedOut) or isinstance(self.__cause__, Unanswered) or (
+            isinstance(self, CommandFailed) and NO_RESPONSE.search(str(self)) is not None) or (
+            isinstance(self.__cause__, ForgeError) and self.__cause__.unanswered)
+
+    @property
+    def rejected(self) -> bool:
+        if self.rate_limited:
+            return False
+        if self.status is not None:
+            return 400 <= self.status < 500
+        return isinstance(self, CommandFailed) and not self.unanswered
 
 
 class MergeNotArmed(ForgeError):
@@ -82,6 +102,39 @@ class CommandTimedOut(ForgeError):
     def __init__(self, operation: str):
         self.operation = operation
         super().__init__(f"{operation} timed out.")
+
+
+NO_RESPONSE = re.compile(r"\b(?:timeout|timed out|connection (?:reset|refused)|could not resolve host|"
+                         r"network is unreachable|unexpected eof|no such host|eof)\b", re.I)
+
+
+class GitHubRead(Protocol):
+    def __call__(self, read: Callable[[], ReadResult], /, *,
+                 lagging: Callable[[ReadResult], bool] | None = None) -> ReadResult: ...
+
+
+def reread(read: Callable[[], ReadResult], *, lagging: Callable[[ReadResult], bool] | None = None,
+           wait: Callable[[float], None] | None = None) -> ReadResult:
+    """Read once more before a halt caused by no answer or by an expected write that is not visible yet."""
+    first = None
+    try:
+        first = read()
+    except ForgeError as exc:
+        if not exc.unanswered:
+            raise
+    except WorkspaceError as exc:
+        if isinstance(exc, WorktreeInspectionFailed) and exc.status is not None:
+            if exc.status < 500 or exc.rate_limited:
+                raise
+        elif not isinstance(exc.__cause__, subprocess.TimeoutExpired) and NO_RESPONSE.search(str(exc)) is None:
+            raise
+    else:
+        if lagging is None or not lagging(first):
+            return first
+    (wait or sleep)(30)
+    second = read()
+    # An empty readback cannot erase evidence that a PR already exists.
+    return first if second is None and first is not None else second
 
 
 class PullRequestStatus(BaseModel, strict=True):
@@ -370,7 +423,7 @@ class Forge(Protocol):
     def default_branch(self, repo: str) -> str: ...
     def open_pull_request(self, repo: str, head: str, base: str, title: str, body: str) -> None: ...
     def pull_request_for(self, repo: str, branch: str) -> PublishedPullRequest | None: ...
-    def close_pull_request(self, repo: str, number: int, comment: str) -> None: ...
+    def close_pull_request(self, repo: str, number: int, comment: str, *, observe: GitHubRead | None = None) -> None: ...
     def load_issue(self, repo: str, number: int) -> Issue: ...
     def marked_issues(self, repo: str, marker: str) -> list[int]: ...
     def sub_issues(self, repo: str, number: int) -> list[LinkedIssue]: ...
@@ -390,7 +443,7 @@ class Forge(Protocol):
     def blocking(self, repo: str, number: int) -> list[IssueBlocker]: ...
     def descends(self, repo: str, ancestor: str, head: str) -> bool: ...
     def foreign_commits(self, repo: str, ancestor: str, head: str) -> list[tuple[str, str]]: ...
-    def ensure_label(self, repo: str, name: str, color: str) -> None: ...
+    def ensure_label(self, repo: str, name: str, color: str, *, observe: GitHubRead | None = None) -> None: ...
     def edit_labels(self, repo: str, number: int, add: list[str], remove: list[str]) -> None: ...
     def review_target(self, repo: str, issue: int, branch: str, sha: str) -> PullRequest: ...
     def post_review(self, repo: str, target: PullRequest, body: str, comments: list[ReviewComment], *, marker: str) -> ReviewReceipt: ...
@@ -413,13 +466,18 @@ def owned_comments(forge: Forge, repo: str, number: int, marker: str) -> list[Is
 def find_or_create_issue(
     forge: Forge, repo: str, title: str, body: str, labels: list[str], *, marker: str, child: StoredSlice | None = None,
 ) -> list[int]:
-    if found := forge.marked_issues(repo, marker):
+    def observe() -> list[int]:
+        return forge.marked_issues(repo, marker)
+
+    if found := reread(observe):
         return found
     try:
         # The list can lag creation. The caller can confirm the returned issue by number.
         return [forge.create_issue(repo, title, body, labels, marker=marker, child=child)]
-    except ForgeError:
-        return forge.marked_issues(repo, marker)
+    except ForgeError as exc:
+        if exc.rejected:
+            raise
+        return reread(observe, lagging=(lambda found: not found) if exc.unanswered else None)
 
 
 def merge_queue_policy(rules: Rules) -> QueuePolicy | None:
@@ -476,9 +534,9 @@ def unmet_prerequisites(forge: "Forge", repo: str, blockers: list[IssueBlocker],
     for blocker in blockers:
         confirmed = production_confirmation(blocker.repo, blocker.number, None)
         if confirmed is None:
-            prerequisite = forge.load_issue(blocker.repo, blocker.number)
+            prerequisite = reread(lambda: forge.load_issue(blocker.repo, blocker.number))
             if is_batch_child(prerequisite["author"], prerequisite["body"]):
-                parent = forge.parent_issue(blocker.repo, blocker.number)
+                parent = reread(lambda: forge.parent_issue(blocker.repo, blocker.number))
                 confirmed = parent is not None and parent.in_repo(blocker.repo) and production_confirmation(
                     blocker.repo, parent.number, blocker.number) is True
         if confirmed is False:
@@ -708,10 +766,10 @@ class LiveForge:
                 raise
             return False
 
-    def ensure_label(self, repo: str, name: str, color: str) -> None:
+    def ensure_label(self, repo: str, name: str, color: str, *, observe: GitHubRead | None = None) -> None:
         """Create the label only when it is missing, so an existing label keeps its color."""
         repo, name = (redact(value) for value in (repo, name))
-        if self.has_label(repo, name):
+        if (observe(lambda: self.has_label(repo, name)) if observe else self.has_label(repo, name)):
             return
         try:
             self._run_command(repo, ["gh", "api", f"repos/{repo}/labels", "--method", "POST", "-f", f"name={name}", "-f", f"color={color}"])
@@ -722,7 +780,7 @@ class LiveForge:
     def close_issue(self, repo: str, number: int) -> None:
         self._close_item(repo, f"repos/{repo}/issues/{number}")
 
-    def close_pull_request(self, repo: str, number: int, comment: str) -> None:
+    def close_pull_request(self, repo: str, number: int, comment: str, *, observe: GitHubRead | None = None) -> None:
         """Take the pull request out of the merge queue when it is queued, comment and close it. The branch stays in place.
 
         A PR that GitHub merged or closed first is left alone, and a merge that beats the dequeue wins (DQ1)."""
@@ -735,7 +793,7 @@ class LiveForge:
             return self._read(repo, QueuedPullRequest, ["gh", "api", "graphql", "-f", f"query={query}", "-f", f"owner={owner}",
                               "-f", f"name={name}", "-F", f"number={number}", "--jq", ".data.repository.pullRequest"])
 
-        queued = read()
+        queued = observe(read) if observe is not None else read()
         if queued.state != "OPEN":
             return
         if queued.mergeQueueEntry is not None:
@@ -744,20 +802,28 @@ class LiveForge:
                                          "query=mutation($id:ID!) { dequeuePullRequest(input:{id:$id}) { clientMutationId } }",
                                          "-f", f"id={queued.id}"])
             except CommandFailed:
-                if read().state != "OPEN":
+                if (observe(read) if observe is not None else read()).state != "OPEN":
                     return
                 raise
-        self.upsert_comment(repo, number, comment, [], marker=CLOSE_MARKER)
-        self._close_item(repo, f"repos/{repo}/pulls/{number}")
+        if observe is None:
+            self.upsert_comment(repo, number, comment, [], marker=CLOSE_MARKER)
+        else:
+            owned = observe(lambda: owned_comments(self, repo, number, CLOSE_MARKER))
+            self.comment_issue(repo, number, comment, marker=CLOSE_MARKER, existing=next(iter(owned), None))
+        self._close_item(repo, f"repos/{repo}/pulls/{number}", observe=observe)
 
-    def _close_item(self, repo: str, endpoint: str) -> None:
+    def _close_item(self, repo: str, endpoint: str, *, observe: GitHubRead | None = None) -> None:
+        def read() -> ItemState:
+            return self._read(repo, ItemState, ["gh", "api", endpoint])
+
         try:
             item = self._read(repo, ItemState, ["gh", "api", endpoint, "--method", "PATCH", "-f", "state=closed"])
         except (CommandFailed, CommandTimedOut) as original:
             if isinstance(original, CommandFailed) and original.status not in {404, 422}:
                 raise
             try:
-                item = self._read(repo, ItemState, ["gh", "api", endpoint])
+                item = (observe(read, lagging=(lambda result: result.state != "closed") if original.unanswered else None)
+                        if observe is not None else read())
             except CommandFailed as exc:
                 if exc.status == 404:
                     try:
@@ -810,7 +876,7 @@ class LiveForge:
 
     def add_sub_issue(self, repo: str, number: int, child: int) -> None:
         repo = redact(repo)
-        identity = self._read(repo, IssueIdentity, ["gh", "api", f"repos/{repo}/issues/{child}"])
+        identity = reread(lambda: self._read(repo, IssueIdentity, ["gh", "api", f"repos/{repo}/issues/{child}"]))
         self._run_command(repo, [
             "gh", "api", f"repos/{repo}/issues/{number}/sub_issues",
             "--method", "POST", "-F", f"sub_issue_id={identity.id}",
@@ -853,7 +919,7 @@ class LiveForge:
 
     def add_blocker(self, repo: str, number: int, blocker: int) -> None:
         repo = redact(repo)
-        identity = self._read(repo, IssueIdentity, ["gh", "api", f"repos/{repo}/issues/{blocker}"])
+        identity = reread(lambda: self._read(repo, IssueIdentity, ["gh", "api", f"repos/{repo}/issues/{blocker}"]))
         self._run_command(repo, [
             "gh", "api", f"repos/{repo}/issues/{number}/dependencies/blocked_by",
             "--method", "POST", "-F", f"issue_id={identity.id}",
@@ -891,30 +957,44 @@ class LiveForge:
         self._run_command(repo, command)
 
     def post_review(self, repo: str, target: PullRequest, body: str, comments: list[ReviewComment], *, marker: str) -> ReviewReceipt:
-        current = self._view_pr(repo, str(target.number))
+        current = reread(lambda: self._view_pr(repo, str(target.number)))
         if (current.state != "OPEN" or current.baseRefName != target.baseRefName
                 or current.baseRefOid != target.baseRefOid or current.headRefOid != target.headRefOid):
             raise ForgeError("The pull request changed during review.")
         endpoint = f"repos/{redact(repo)}/pulls/{target.number}/reviews"
         tag = f"<!-- foreman-review:{marker} -->"
-        pages = self._read(repo, ReviewPages, ["gh", "api", endpoint, "--paginate", "--slurp"])
-        for page in pages.root:
-            for review in page:
-                if tag in review.body:
-                    try:
-                        posted = PostedReview.model_validate(review.model_dump())
-                    except ValidationError as exc:
-                        raise ForgeError("Marked review has an invalid receipt.") from exc
-                    return posted.receipt(target.headRefOid)
+        def observe() -> ReviewReceipt | None:
+            pages = self._read(repo, ReviewPages, ["gh", "api", endpoint, "--paginate", "--slurp"])
+            for page in pages.root:
+                for review in page:
+                    if tag in review.body:
+                        try:
+                            posted = PostedReview.model_validate(review.model_dump())
+                        except ValidationError as exc:
+                            raise ForgeError("Marked review has an invalid receipt.") from exc
+                        return posted.receipt(target.headRefOid)
+            return None
+
+        if receipt := reread(observe):
+            return receipt
         payload = {
             "commit_id": target.headRefOid, "event": "COMMENT", "body": redact(body) + "\n\n" + tag,
             "comments": [{**comment, "body": redact(comment["body"]), "path": redact(comment["path"])} for comment in comments],
         }
-        posted = self._read(repo, PostedReview,
-            ["gh", "api", endpoint, "--method", "POST",
-             "-H", "X-GitHub-Api-Version: 2022-11-28", "--input", "-"],
-            body=json.dumps(payload),
-        )
+        try:
+            posted = self._read(repo, PostedReview,
+                ["gh", "api", endpoint, "--method", "POST",
+                 "-H", "X-GitHub-Api-Version: 2022-11-28", "--input", "-"],
+                body=json.dumps(payload),
+            )
+        except ForgeError as exc:
+            if exc.unanswered:
+                try:
+                    if receipt := reread(observe, lagging=lambda found: found is None):
+                        return receipt
+                except ForgeError:
+                    pass
+            raise
         return posted.receipt(target.headRefOid)
 
     def variables(self, repo: str) -> dict[str, str]:
@@ -1084,7 +1164,10 @@ class LiveForge:
         policy, pr = observation.queue_policy, observation.pr
         if policy is None or observation.outcome != "ready" or observation.repo != repo or pr.head.sha.lower() != head or pr.head.ref != branch or not branch.startswith(f"{issue}-"):
             raise MergeNotArmed("Merge requires a ready observation for this PR and head.")
-        existing = queue_receipt(self._queue_snapshot(repo, pr.number), repo, pr.number, head, pr.base.sha, pr.base.ref, policy)
+        def observe() -> MergeReceipt | None:
+            return queue_receipt(self._queue_snapshot(repo, pr.number), repo, pr.number, head, pr.base.sha, pr.base.ref, policy)
+
+        existing = reread(observe)
         if existing is not None:
             return existing
         timeout: CommandTimedOut | None = None
@@ -1092,7 +1175,7 @@ class LiveForge:
             self._run_command(repo, merge_command(redact(repo), str(pr.number), head))
         except CommandTimedOut as exc:
             timeout = exc
-        confirmed = queue_receipt(self._queue_snapshot(repo, pr.number), repo, pr.number, head, pr.base.sha, pr.base.ref, policy)
+        confirmed = reread(observe, lagging=lambda receipt: receipt is None)
         if confirmed is None:
             raise MergeNotArmed("Merge handoff was not confirmed. Inspect queue admission and resume.") from timeout
         return confirmed
@@ -1110,6 +1193,8 @@ class LiveForge:
             env = credentials.environment(repo)
             if env is not None:
                 timeout = min(timeout or COMMAND_TIMEOUT, COMMAND_TIMEOUT)
+        except Unanswered as exc:
+            raise CommandFailed(str(exc), exc.status, rate_limited=exc.rate_limited) from exc
         except CredentialFailure as exc:
             raise CommandFailed(str(exc), exc.status, rate_limited=exc.rate_limited) from None
         try:

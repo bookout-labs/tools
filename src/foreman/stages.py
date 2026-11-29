@@ -21,7 +21,7 @@ from foreman.check_output import canonical_test_id
 from foreman.contracts import InvalidOutput
 from foreman.review_round import QUESTIONS, history, accept
 from foreman.workspace import RelatedCheckout, Workspace, ReviewScope, WorktreeInspectionFailed, related_path
-from foreman.github import Forge, PullRequest
+from foreman.github import Forge, PullRequest, reread
 from foreman.review_context import ReviewContext
 
 if TYPE_CHECKING:
@@ -327,13 +327,14 @@ def review_preparation(state: "DeliveryState", workspace: Workspace, forge: Forg
     worktree = workspace.inspect()
     if not (repo and issue is not None and head and worktree.clean and worktree.branch and worktree.head == head):
         raise WorktreeInspectionFailed("Review requires a clean branch at the verified HEAD.")
-    target = forge.review_target(repo, issue, worktree.branch, head)
-    diff = workspace.review_scope(target.baseRefOid, head)
+    branch = worktree.branch
+    target = reread(lambda: forge.review_target(repo, issue, branch, head))
+    diff = reread(lambda: workspace.review_scope(target.baseRefOid, head))
     review_pass = history({"rounds": review_state.review_findings}).next_pass(target.headRefOid, target.baseRefOid)
     instruction = f"\n\n{QUESTIONS[review_pass]}"
-    if review_pass == "a" and (parent := forge.parent_issue(repo, issue)) is not None and parent.in_repo(repo):
+    if review_pass == "a" and (parent := reread(lambda: forge.parent_issue(repo, issue))) is not None and parent.in_repo(repo):
         # Foreman wrote a child issue's text from the plan, so pass (a) also reads the parent issue's text (review's invariants).
-        asked = forge.load_issue(repo, parent.number)
+        asked = reread(lambda: forge.load_issue(repo, parent.number))
         instruction += f"\n\nParent issue #{parent.number} text:\n{asked['title']}\n\n{asked['body']}"
     instruction += f"\n\nForeman captured the full PR diff on the host. Read it with this one granted command:\n{diff.command}"
     if workspace.demonstrations is not None:

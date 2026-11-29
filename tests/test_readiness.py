@@ -72,6 +72,23 @@ def stage_run(forge, workspace=None):
 
 
 class ReadinessTest(unittest.TestCase):
+    def test_unanswered_merge_read_waits_once_and_a_definitive_answer_does_not_wait(self):
+        merged = Observation(repo=REPO, pr=PullSnapshot.model_validate(
+            {**READINESS, "state": "closed", "merged": True}), checks=[], outcome="ready", recovery="Merged.")
+        unavailable = ForgeError("Bad gateway", 502)
+        for readings, stop, waits in (
+            ([unavailable, merged], "merged", 1),
+            ([unavailable, unavailable], "readiness_unavailable", 1),
+            ([ForgeError("Missing PR", 404)], "readiness_unavailable", 0),
+            ([ForgeError("Forbidden", 403)], "readiness_unavailable", 0),
+            ([ForgeError("Rate limited", 403, rate_limited=True)], "readiness_unavailable", 0),
+        ):
+            with self.subTest(readings=readings), patch("foreman.github.sleep") as sleep:
+                forge = Mock(**{"readiness.side_effect": readings})
+                self.assertEqual(merge.observe(REVIEWED, stage_run(forge))["stop"], stop)
+                self.assertEqual(forge.readiness.call_count, len(readings))
+                self.assertEqual([call.args for call in sleep.call_args_list], [(30,)] * waits)
+
     def test_every_outcome_has_one_typed_arm_route(self):
         """ME1: stale or failing evidence never arms, and each GitHub outcome is a drawn arm route, a wait or a named halt."""
         expected = {"ready": "armed", "pending": "wait", "uncomputed": "readiness_unavailable", "red": "repair", "conflict": "repair", "queue_rejected": "repair",
@@ -185,8 +202,8 @@ class ReadinessTest(unittest.TestCase):
                     ended = merge.compile_stage(stage_run(forge)).invoke(REVIEWED)
                 self.assertEqual((ended["stop"], ended.get("halt"), ended["path"]), (result, None, ["merge"]))
                 self.assertEqual(ended.get("halt_detail"), TOO_LATE if result == "merged" else None)
-                self.assertEqual(forge.close_pull_request.call_args_list,
-                                 [] if reads == ["MERGED"] else [((REPO, 12, CANCELLATION),)])
+                self.assertEqual([call.args for call in forge.close_pull_request.call_args_list],
+                                 [] if reads == ["MERGED"] else [(REPO, 12, CANCELLATION)])
                 forge.arm_auto_merge.assert_not_called()
 
     def test_a_cancel_answer_after_github_merged_is_recorded_on_the_merge(self):

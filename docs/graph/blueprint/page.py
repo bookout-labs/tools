@@ -223,6 +223,7 @@ def page(directory, target, files, sections):
 {diagram("target", "Foreman workflow")}
 <p class="legend"><span>▰ Stage</span><span>▱ Step</span><span>◉ Worker call</span><span>◇ Question gate</span><span>○ Result</span></p>
 <p class="legend">{text(gate_rule)}</p>
+<p class="legend">{text(target["rules"]["github_read_before_halt"])}</p>
 <div class="stage-grid">{"".join(f'<a href="#{key}"><strong>{text(stage["title"])}</strong><span>{text(stage["purpose"])}</span></a>' for key, stage in stages.items())}</div>
 <p class="baseline">{text(target["status"].capitalize())} blueprint · Baseline <a href="https://github.com/{text(target["repositories"]["foreman_repository"])}/commit/{text(target["baseline"])}"><code>{text(target["baseline"][:8])}</code></a></p>
 </section>

@@ -125,7 +125,9 @@ class RelatedCheckout(BaseModel, frozen=True, extra="forbid"):
 
 
 class WorktreeInspectionFailed(WorkspaceError):
-    pass
+    def __init__(self, message: str, *, status: int | None = None, rate_limited: bool = False):
+        super().__init__(message)
+        self.status, self.rate_limited = status, rate_limited or status == 429
 
 
 class RelatedServiceFailed(ContainerUnavailable):
@@ -971,7 +973,7 @@ class LiveWorkspace:
             try:
                 app_env = credentials.environment(self.repo)
             except CredentialFailure as exc:
-                raise WorktreeInspectionFailed(str(exc)) from None
+                raise WorktreeInspectionFailed(str(exc), status=exc.status, rate_limited=exc.rate_limited) from None
             if app_env is not None:
                 timeout = min(timeout, COMMAND_TIMEOUT)
                 auth = git_auth(self._urls)
@@ -994,16 +996,18 @@ class LiveWorkspace:
         except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
             raise WorktreeInspectionFailed(redact(f"{operation} failed ({exc}).", credentials_only=True)) from None
         if result.returncode not in allowed_returncodes:
+            detail = os.fsdecode(result.stderr)
+            status = re.search(r"(?:HTTP |error: )(\d{3})", detail) if command in NETWORK_TIMEOUTS else None
+            code = 401 if auth and "Authentication failed" in detail else int(status[1]) if status else None
+            limited = "rate limit" in detail.lower()
             if auth:
-                detail = os.fsdecode(result.stderr)
-                status = re.search(r"(?:HTTP |error: )(\d{3})", detail)
-                code = 401 if "Authentication failed" in detail else int(status[1]) if status else None
                 if code == 401:
                     credentials.invalidate()
                 if code is not None:
-                    raise WorktreeInspectionFailed(failure(code, "rate limit" in detail.lower()))
+                    raise WorktreeInspectionFailed(failure(code, limited), status=code, rate_limited=limited)
             raise WorktreeInspectionFailed(
-                redact(os.fsdecode(result.stderr).strip(), credentials_only=True) or f"{operation} exited with code {result.returncode}.",
+                redact(detail.strip(), credentials_only=True) or f"{operation} exited with code {result.returncode}.",
+                status=code, rate_limited=limited,
             )
         return result.stdout
 

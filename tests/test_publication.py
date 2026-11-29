@@ -18,7 +18,7 @@ from foreman.config import load_config
 from foreman.contract import CONTRACT_PATH
 from foreman.dry_run import ScriptHandler, SCRIPTED_USAGE
 from foreman.redaction import redact
-from foreman.github import BOT_LOGIN, CLOSE_MARKER, LiveForge
+from foreman.github import BOT_LOGIN, CLOSE_MARKER, ForgeError, LiveForge
 from foreman.delivery import LiveRun
 from foreman.stage_output import Slice, merge_marker
 from foreman.state import ChecksState
@@ -708,6 +708,56 @@ class PublicationTest(PublicationFixture):
         mutation.assert_called_once()
         self.assertEqual(result.get("merge", MergeState()).status, "merged")
         self.assertEqual(self.created, [failed.get("work", WorkState()).head_sha])
+
+    def test_publication_waits_for_a_pr_or_its_checked_head_without_opening_again(self):
+        for readings, stop, waits in (
+            ([None, "confirmed"], "merged", 1),
+            ([None, None], "publication_unreconciled", 1),
+            (["stale", "confirmed"], "merged", 1),
+            (["stale", None], "publication_unreconciled", 1),
+            ([ForgeError("Missing PR", 404)], "publication_unreconciled", 0),
+        ):
+            with self.subTest(readings=readings):
+                self.reset_fixture()
+                real = LiveForge.pull_request_for
+                remaining = iter(readings)
+
+                def view(forge, repo, branch):
+                    if not self.created:
+                        return real(forge, repo, branch)
+                    reading = next(remaining, "confirmed")
+                    if isinstance(reading, ForgeError):
+                        raise reading
+                    if reading is None:
+                        return None
+                    pr = real(forge, repo, branch)
+                    return pr.model_copy(update={"headRefOid": "a" * 40}) if reading == "stale" else pr
+
+                with patch.object(LiveForge, "pull_request_for", view):
+                    result = self.walk()
+                self.assertEqual(result["stop"], stop, result.get("halt_detail"))
+                self.assertEqual(len(self.created), 1)
+                self.assertEqual([call.args for call in self.lag_wait.call_args_list], [(30,)] * waits)
+                self.assertEqual(list(remaining), [])
+
+    def test_publication_distinguishes_a_remote_read_failure_from_a_refusal(self):
+        for failures, stop, waits in (([502], "merged", 1),
+                                      ([502, 502], "publication_unreconciled", 1),
+                                      ([403], "publication_unreconciled", 0)):
+            with self.subTest(failures=failures):
+                self.reset_fixture()
+                remaining = iter(failures)
+
+                def run(command, **kwargs):
+                    if command[:2] == ["git", "ls-remote"] and "--get-url" not in command and (status := next(remaining, None)):
+                        return subprocess.CompletedProcess(command, 128, b"", f"fatal: HTTP {status}".encode())
+                    return self.subprocess(command, **kwargs)
+
+                with patch("foreman.workspace.subprocess.run", side_effect=run):
+                    result = self.walk()
+                self.assertEqual(result["stop"], stop, result.get("halt_detail"))
+                self.assertEqual([call.args for call in self.lag_wait.call_args_list], [(30,)] * waits)
+                self.assertEqual(list(remaining), [])
 
     def test_crash_windows_resume_without_duplicate_completed_work(self):
         cases = (

@@ -3,8 +3,10 @@
 import tests
 
 import unittest
+from unittest.mock import patch
 
 from foreman.contract import CONTRACT_PATH
+from foreman.github import ForgeError, owned_comments
 from foreman.stage_output import spec_digest
 import test_runner
 from test_runner import BUILDER, CONSUMER, FakeGitHub
@@ -82,6 +84,91 @@ class StageRecoveryTest(unittest.TestCase):
                 answers = [record.body for record in self.github.issue_comment_records(REPO, 8) if "<!-- foreman answer " in (record.body or "")]
                 self.assertEqual(len(answers), 1)
                 self.assertTrue(answers[0].startswith("Only open items.\n\n<!-- foreman answer "))
+
+    def test_answer_comment_is_re_read_once_when_github_has_not_listed_it_yet(self):
+        for case, hidden, stop, waits in (
+            ("confirms", 1, "answered", 1),
+            ("still hidden", 2, "publication_unreconciled", 1),
+            ("refusal", 0, "publication_unreconciled", 0),
+        ):
+            with self.subTest(case=case):
+                self.checkpoint = self.cwd.parent / f"answer-{case}.sqlite3"
+                github = self.github = FakeGitHub(["Ready"])
+                original = github.issue_comment_records
+                readbacks = []
+
+                def read(repo, number):
+                    records = original(repo, number)
+                    answer = [comment for comment in records if "<!-- foreman answer " in (comment.body or "")]
+                    if not answer:
+                        return records
+                    readbacks.append(number)
+                    if case == "refusal":
+                        raise ForgeError("Forbidden", 403)
+                    return [record for record in records if record not in answer] if len(readbacks) <= hidden else records
+
+                with patch.object(github, "issue_comment_records", side_effect=read), patch("foreman.github.sleep") as sleep:
+                    self.assertEqual(self.walk(QUESTION)["stop"], stop)
+                self.assertEqual(readbacks, [8] * (1 + waits))
+                self.assertEqual([call.args for call in sleep.call_args_list], [(30,)] * waits)
+                self.assertEqual(len(github.comments[REPO, 8]), 1)
+
+    def test_parent_link_is_re_read_once_when_github_has_not_listed_it_yet(self):
+        for case, hidden, stop, waits in (
+            ("confirms", 1, "children_filed", 1),
+            ("still hidden", 2, "publication_unreconciled", 1),
+            ("refusal", 0, "publication_unreconciled", 0),
+        ):
+            with self.subTest(case=case):
+                self.checkpoint = self.cwd.parent / f"child-{case}.sqlite3"
+                github = self.github = FakeGitHub(["Ready"])
+                original = github.parent_issue
+                readbacks = []
+
+                def read(repo, number):
+                    parent = original(repo, number)
+                    if parent is None or number != 101:
+                        return parent
+                    readbacks.append(number)
+                    if case == "refusal":
+                        raise ForgeError("Forbidden", 403)
+                    return None if len(readbacks) <= hidden else parent
+
+                with (patch.object(github, "parent_issue", side_effect=read), patch("foreman.github.sleep") as sleep,
+                      patch.object(github, "add_sub_issue", wraps=github.add_sub_issue) as writes):
+                    self.assertEqual(self.walk(PLAN)["stop"], stop)
+                self.assertEqual(readbacks, [101] * (1 + waits))
+                self.assertEqual([call.args for call in sleep.call_args_list], [(30,)] * waits)
+                self.assertEqual(sum(call.args[-1] == 101 for call in writes.call_args_list), 1)
+                if stop == "children_filed":
+                    self.assert_children_filed()
+
+    def test_an_unanswered_github_read_that_would_halt_git_failed_is_re_read_once(self):
+        down = ForgeError("Bad gateway", 502)
+        for responses, stop, waits in (
+            ([down, []], "answered", 1),
+            ([down, down], "git_failed", 1),
+            ([ForgeError("Issue missing", 404)], "git_failed", 0),
+            ([ForgeError("Rate limited", 403, rate_limited=True)], "git_failed", 0),
+        ):
+            with self.subTest(responses=responses):
+                self.checkpoint = self.cwd.parent / f"lookup-{responses[0].answer}-{stop}.sqlite3"
+                self.github = FakeGitHub(["Ready"])
+                pending = iter(responses)
+                reads = []
+
+                def lookup(forge, repo, issue, marker):
+                    answer = next(pending, None)
+                    reads.append(marker)
+                    if isinstance(answer, ForgeError):
+                        raise answer
+                    return owned_comments(forge, repo, issue, marker) if answer is None else answer
+
+                with (patch("foreman.steps.research.owned_comments", side_effect=lookup),
+                      patch("foreman.github.sleep") as sleep):
+                    self.assertEqual(self.walk(QUESTION)["stop"], stop)
+                self.assertEqual(len(reads), len(responses) + (stop == "answered"))
+                self.assertEqual([call.args for call in sleep.call_args_list], [(30,)] * waits)
 
     def test_unconfirmed_child_evidence_halts_without_release(self):
         marker = f"<!-- foreman slice {spec_digest([REPO.lower(), 8, BUILDER['title']])} -->"

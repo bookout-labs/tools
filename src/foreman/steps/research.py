@@ -4,7 +4,7 @@ from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from foreman.dispatch import DISPATCH
-from foreman.github import ForgeError, owned_comments
+from foreman.github import ForgeError, owned_comments, reread
 from foreman.outcomes import Halt, stopped
 from foreman.stage_output import spec_digest
 from foreman.state import DeliveryState, DeliveryUpdate
@@ -29,18 +29,25 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     assert issue is not None
     marker = f"<!-- foreman answer {spec_digest([repo.lower(), issue, target.base_sha, text])} -->"
 
+    def observe():
+        return owned_comments(run.forge, repo, issue, marker)
+
     try:
-        found = owned_comments(run.forge, repo, issue, marker)
+        found = reread(observe)
     except ForgeError as exc:
         return stopped(Halt.git_failed, f"The issue comments could not be read ({exc}).", "post")
     detail = ""
     if not found:
+        error = None
         try:
             run.forge.comment_issue(repo, issue, text, marker=marker)
         except ForgeError as exc:
+            if exc.rejected:
+                return stopped(Halt.publication_unreconciled, f"GitHub shows 0 comments with the App's answer marker. The write failed ({exc}).", "post")
+            error = exc
             detail = f" The write failed ({exc})."
         try:
-            found = owned_comments(run.forge, repo, issue, marker)
+            found = reread(observe, lagging=(lambda comments: not comments) if error is None or error.unanswered else None)
         except ForgeError as exc:
             return stopped(Halt.publication_unreconciled, f"The answer could not be confirmed ({exc}).", "post")
     if len(found) == 1:
