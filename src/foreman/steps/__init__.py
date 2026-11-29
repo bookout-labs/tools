@@ -8,6 +8,7 @@ from langgraph.graph import START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import interrupt
 
+from foreman.budget import cut_off
 from foreman.doctor import GreenChecks
 from foreman.dispatch import DispatchInput, DispatchResult, DispatchRun, DispatchState
 from foreman.report import Rewrite, no_rewrite
@@ -16,7 +17,7 @@ from foreman.outcomes import Halt, stopped
 from foreman.readiness import Escape, MergeState
 from foreman.stage_output import AttemptRecord, DispatchStage, GateReply, GateStage, HumanAnswer, HumanPrompt, PlanState, ReviewState, spec_digest
 from foreman.state import ChecksState, DeliveryFields, DeliveryState, DeliveryUpdate, RunState, StartSettings
-from foreman.workspace import CheckLog, WorkState, Workspace
+from foreman.workspace import CheckLog, UnrecognizedCheckout, WorkState, Workspace, WorkspaceError
 
 DispatchGraph = CompiledStateGraph[DispatchState, DispatchRun, DispatchInput, DispatchResult]
 STOP, ESCAPE = "foreman stop", "foreman escape"
@@ -95,8 +96,24 @@ class StageRun:
             graph.add_edge(START, entries["entry"])
         return graph.compile().with_config({"metadata": {"contract_id": stage, "stage_declarations": declarations}})
 
+    def reconcile_attempt(self, state: DeliveryState) -> DeliveryUpdate:
+        work, workspace = state.get("work", WorkState()), self.workspace
+        # A rejected reconciliation or cut-off call leaves the edits for Edit and Dispatch to reconcile.
+        if (work.built and work.candidate is None) or cut_off(state.get("attempts", []), "implement"):
+            return {}
+        try:
+            tree = workspace.inspect()
+            descends = tree.head == work.attempt_head or workspace.contains_commit(tree.head, work.attempt_head)
+            if tree.branch == work.branch and descends and (
+                    tree.clean or self.dispatch("implement", state, work.owned).fingerprint() == work.owned):
+                return {}
+        except (WorkspaceError, ForgeError) as exc:
+            code = Halt.dirty_worktree if isinstance(exc, UnrecognizedCheckout) else Halt.git_failed
+            return stopped(code, str(exc), "prepare")
+        return stopped(Halt.dirty_worktree, f"The checkout differs from the saved attempt on {work.branch}. It is preserved.", "prepare")
+
     def bind(self, step: Callable[[DeliveryState, "StageRun"], DeliveryUpdate], *,
-             reconcile: Callable[[DeliveryState, "StageRun"], DeliveryUpdate] | None = None) -> Callable[[DeliveryState], DeliveryUpdate]:
+             reconcile: Callable[[DeliveryState], DeliveryUpdate] | None = None) -> Callable[[DeliveryState], DeliveryUpdate]:
         """The step as a graph node. The node keeps the step's identity, so introspection names the step as its owner.
 
         The node records the drawn step it starts and rewrites the run report then. A step that reads the human's stop
@@ -111,7 +128,7 @@ class StageRun:
             steps = state.get("steps", [])
             if resumed(name, steps):
                 return step(state, replace(self, rewrite=no_rewrite))
-            if reconcile is not None and self.resumed_step == (name, tuple(steps)) and (halt := reconcile(state, self)):
+            if reconcile is not None and self.resumed_step == (name, tuple(steps)) and (halt := reconcile(state)):
                 return halt
             state = {**state, "steps": [*steps, name]}
             if not reads_stop:
