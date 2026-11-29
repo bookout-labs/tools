@@ -1,0 +1,150 @@
+"""Local processes and Git history used by Studio releases."""
+
+from dataclasses import dataclass
+import http.client
+import os
+from pathlib import Path
+import subprocess
+from tempfile import NamedTemporaryFile
+from threading import Event, Thread
+
+from pydantic import BaseModel
+
+from foreman.studio import TOOLS
+from foreman.studio.journal import Envelope
+
+LOCAL = "127.0.0.1"
+ACTIVE_PORT = 8788
+CANDIDATE_PORT = 8789
+START_TIMEOUT = 180
+
+
+class Health(BaseModel):
+    sha: str
+    schema_version: int
+
+
+def health(port: int) -> Health:
+    connection = http.client.HTTPConnection(LOCAL, port, timeout=5)
+    try:
+        connection.request("GET", "/health")
+        response = connection.getresponse()
+        if response.status != 200:
+            raise OSError(f"Receiver health returned HTTP {response.status}.")
+        return Health.model_validate_json(response.read())
+    finally:
+        connection.close()
+
+
+def handoff(port: int, envelope: Envelope) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
+    connection = http.client.HTTPConnection(LOCAL, port, timeout=30)
+    try:
+        connection.request("POST", "/", body=envelope.body, headers={
+            "X-GitHub-Delivery": envelope.id,
+            "X-GitHub-Event": envelope.event,
+            "X-Hub-Signature-256": envelope.signature,
+        })
+        if connection.sock is not None:
+            connection.sock.settimeout(None)
+        return connection, connection.getresponse()
+    except BaseException:
+        connection.close()
+        raise
+
+
+@dataclass(frozen=True)
+class Worker:
+    port: int
+    process: subprocess.Popen[str]
+    health: Health
+
+    def stop(self) -> None:
+        if self.process.poll() is None:
+            self.process.terminate()
+        self.process.wait(timeout=START_TIMEOUT)
+
+
+class Host:
+    def __init__(self, root: Path, source: Path):
+        self.root = root
+        self.source = source
+        self.changed = Event()
+
+    @property
+    def pin(self) -> Path:
+        return self.root / "active-pin"
+
+    def write_pin(self, sha: str) -> None:
+        with NamedTemporaryFile(mode="w", dir=self.root, prefix="pin-", delete=False) as temporary:
+            temporary.write(sha + "\n")
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        Path(temporary.name).replace(self.pin)
+
+    def start(self, sha: str, port: int) -> Worker:
+        command = ["uvx", "--from", f"git+https://github.com/{TOOLS}@{sha}", "foreman",
+                   "receive", "--managed", "--port", str(port)]
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+        ready = Event()
+        installed = Event()
+
+        def log() -> None:
+            assert process.stdout is not None
+            with process.stdout:
+                for line in process.stdout:
+                    print(line, end="", flush=True)
+                    if line.rstrip() == f"receiving on {LOCAL}:{port}":
+                        ready.set()
+            ready.set()
+            if installed.is_set():
+                self.changed.set()
+
+        Thread(target=log, daemon=True).start()
+        try:
+            if not ready.wait(START_TIMEOUT) or process.poll() is not None:
+                raise OSError(f"Receiver {sha} did not start on port {port}.")
+            running = health(port)
+            if running.sha != sha:
+                raise OSError(f"Receiver on port {port} runs {running.sha}, expected {sha}.")
+            installed.set()
+            if process.poll() is not None:
+                raise OSError(f"Receiver {sha} exited during startup.")
+            return Worker(port, process, running)
+        except (OSError, ValueError, http.client.HTTPException):
+            if process.poll() is None:
+                process.terminate()
+            process.wait(timeout=START_TIMEOUT)
+            raise
+
+    def fetch(self, sha: str) -> None:
+        subprocess.run(["git", "fetch", "--no-tags", f"https://github.com/{TOOLS}.git",
+                        "refs/heads/main:refs/remotes/studio/main"], cwd=self.source, stdin=subprocess.DEVNULL, check=True)
+        if not self.ancestor(sha, "refs/remotes/studio/main"):
+            raise OSError(f"Tools main no longer contains {sha}.")
+
+    def verify_initial(self, tag: str, sha: str) -> None:
+        ref = f"refs/tags/{tag}"
+        kind = subprocess.check_output(["git", "cat-file", "-t", ref], cwd=self.source, text=True).strip()
+        target = subprocess.check_output(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"], cwd=self.source, text=True).strip()
+        if kind != "tag" or target != sha:
+            raise ValueError(f"The annotated initial tag {tag} does not point to {sha}.")
+
+    def ancestor(self, ancestor: str, sha: str) -> bool:
+        if ancestor == sha:
+            return True
+        answer = subprocess.run(["git", "merge-base", "--is-ancestor", ancestor, sha], cwd=self.source,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        return answer.returncode == 0
+
+    def smoke(self, sha: str) -> tuple[int, str]:
+        checkout = self.root / f"smoke-{sha}"
+        subprocess.run(["git", "worktree", "add", "--detach", str(checkout), sha], cwd=self.source, check=True)
+        try:
+            result = subprocess.run(
+                ["uv", "run", "--locked", "foreman", "smoke"], cwd=checkout, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False,
+                env={**os.environ, "FOREMAN_STUDIO_RELEASE_SMOKE": "1"},
+            )
+            return result.returncode, result.stdout
+        finally:
+            subprocess.run(["git", "worktree", "remove", str(checkout)], cwd=self.source, check=True)

@@ -82,3 +82,16 @@ Fix implementation when the approved blueprint already expresses the right behav
 For each changed stage, give three independent readers the glossary, rendered views and linked contracts. Ask twelve questions about admission, ownership, roots, input identity, worker method, outcome, priority, unknown route, gate authority, caps, allowed effects and an adversarial trace. Withhold code and the key. Record exact input revisions, models and answers. Require all twelve correct for each reader, including the two-repository regression. Have a person check diagram legibility at reading size. Rerun the changed stage with fresh readers after a contract fix.
 
 Use GitHub, the CARR record layer and T3 Code for authorized shared context (see the glossary). Git versions the blueprint. Pin its revision, instruction sources and compatible runtime release on admission. Resume the pinned version for open checkpoints. Keep that release available or use an explicitly approved migration that proves continuation identity and effect recovery. [Warp Blueprint revisions](https://docs.warp.dev/factories/blueprints/)
+
+## Studio release traces
+
+| Replay | Expected trace |
+| --- | --- |
+| Two tools PRs merge. The final entry is dequeued. | The dequeue wakes a fresh queue and main read. One smoke and one tag cover the batch. A nonempty queue at the post-drain read defers the switch. |
+| Ready, stop and merge deliveries arrive during smoke and during the switch. | Scratch deliveries reach the candidate during smoke. Other deliveries reach the active receiver until the pass starts the hold. Each delivery is durable before its 202. The switch waits for lock waiters and dependents, then replays held deliveries in arrival order. |
+| A merge wake arrives before promotion. A second merge wake arrives after promotion. | The first parks in observe and returns, then the durable completion wakes it. The second reads the settled receipt when it first observes the merge. An ancestor of the active SHA confirms. |
+| Smoke returns 0, a qualifying 78, a 78 missing evidence, or 1. | Only 0 and the T1 exceptions publish an annotated tag with the candidate schema. Other outcomes leave or restore the prior receiver and produce one report per failed SHA. |
+| The process exits during smoke or after the tag ref is created. | Startup treats the interrupted smoke as failed. A recorded pass can adopt the exact existing annotated tag without smoking again. Intake stays held if the prior receiver cannot recover. |
+| Replay finds an unreadable checkpoint. | The original delivery follows the existing saving-release route. A fresh start uses the newly active receiver. |
+
+Warp updates a factory from its connected production branch and retains the last valid definition if validation fails. Foreman adds an intake drain and live smoke because it replaces the running receiver. [Warp factory definition as code](https://docs.warp.dev/factories/factory-as-code/#validate-a-definition)

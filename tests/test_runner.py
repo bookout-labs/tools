@@ -58,6 +58,7 @@ from foreman.status import STATUS_MARKER, Status, running, shows, write_status
 from foreman.steps import CANCELLATION, TOO_LATE, StageRun, implement, review, verify
 
 from foreman.receiver import listener, run_foreman
+from foreman.studio import PRODUCTION_COMMAND
 from foreman.readiness import MergeReceipt, Observation, PullSnapshot, QueuePolicy
 from foreman.accept import MergeRun
 from foreman.check_output import CheckEvidence
@@ -4217,6 +4218,27 @@ class MergeStageTest(WakeTest):
     record has under way or paused in, or for a halted run the stage the halt came from. A run that ended is in no stage."""
 
     REPLIES = [{"triage": "plan"}, {"implementation": "built"}, APPROVE]
+
+    def test_studio_release_completion_resumes_observe_without_running_the_check_early(self):
+        original = FakeWorkspace.tracked_file
+        production = json.dumps({"command": PRODUCTION_COMMAND, "not_deployed_exit": 3, "timeout_seconds": 60})
+
+        def files(workspace, base, path):
+            return contract_text(production=production) if path == CONTRACT_PATH else original(workspace, base, path)
+
+        with (patch.object(FakeWorkspace, "tracked_file", files),
+              patch("foreman.steps.merge.TOOLS", "example/engine"),
+              patch("foreman.steps.merge.pending", side_effect=[True, False]) as deployment,
+              patch("foreman.steps.merge.run_production_check", return_value=(0, "")) as confirm):
+            parked = self.walk(self.REPLIES)
+            self.assertEqual(parked["stop"], "merge_pending")
+            confirm.assert_not_called()
+            completion = {"repository": {"full_name": "Example/Engine"}}
+            self.assertEqual(self.deliver("status", completion), "wake Example/Engine#8")
+            self.assertEqual(self.wake()[2]["stop"], "merged")
+            self.assertEqual(deployment.call_count, 2)
+            confirm.assert_called_once()
+            self.assertEqual(confirm.call_args.args[1], MERGE_COMMIT)
 
     def in_merge_during_read(self, replies):
         """Walk the run and return what accept reads while merge's step reads GitHub, with the run's lock held."""
