@@ -1,0 +1,110 @@
+{
+  "version": "codex-cli 0.172.0",
+  "argv": [
+    "codex",
+    "exec",
+    "-m",
+    "gpt-6.2-sol",
+    "-c",
+    "model_reasoning_effort=high",
+    "--json",
+    "--output-schema",
+    "<probe>/attempt/output-schema.json",
+    "--color",
+    "never",
+    "--ignore-user-config",
+    "--ignore-rules",
+    "-c",
+    "approval_policy=never",
+    "-c",
+    "shell_environment_policy.set.GIT_CONFIG_GLOBAL=\"/dev/null\"",
+    "-c",
+    "default_permissions=foreman",
+    "-c",
+    "permissions.foreman={network={enabled=false},filesystem={\":root\"=\"deny\",\":minimal\"=\"read\",\":workspace_roots\"={\".\"=\"write\", \".git\"=\"read\", \".codex\"=\"read\"},\"<probe>/attempt/scratch\"=\"write\",\"/tmp\"=\"deny\",\"/private/tmp\"=\"deny\",\"/opt/homebrew/bin\"=\"read\",\"/opt/homebrew/sbin\"=\"read\",\"/opt/homebrew/lib\"=\"read\",\"/opt/homebrew/libexec\"=\"read\",\"/opt/homebrew/share\"=\"read\",\"/opt/homebrew/include\"=\"read\",\"/opt/homebrew/opt\"=\"read\",\"/opt/homebrew/Cellar\"=\"read\",\"/opt/homebrew/Frameworks\"=\"read\",\"<probe>/attempt/methods\"=\"read\",\"<probe>/state/foreman/runs/probe/repo/7/.git\"=\"read\",\"<probe>/state/foreman/checkouts/probe/repo/.git/worktrees/7\"=\"read\",\"<probe>/state/foreman/checkouts/probe/repo/.git/objects\"=\"read\",\"<probe>/state/foreman/checkouts/probe/repo/.git/refs\"=\"read\",\"<probe>/state/foreman/checkouts/probe/repo/.git/packed-refs\"=\"read\",\"<probe>/state/foreman/checkouts/probe/repo/.git/config\"=\"read\",\"<probe>/state/foreman/checkouts/probe/repo/.git/HEAD\"=\"read\",\"<probe>/state/foreman/checkouts/probe/repo/.git/info\"=\"read\"}}",
+    "--disable",
+    "shell_tool",
+    "--disable",
+    "unified_exec",
+    "-c",
+    "mcp_servers.foreman.command=\"<checkout>/.venv/bin/python\"",
+    "-c",
+    "mcp_servers.foreman.args=[\"-m\", \"foreman.exec_tool\", \"<container>\", \"<probe>/state/foreman/runs/probe/repo/7\", \"30\"]",
+    "-c",
+    "mcp_servers.foreman.tool_timeout_sec=31",
+    "-c",
+    "mcp_servers.foreman.tools.exec.approval_mode=\"approve\"",
+    "Run the checkout preflight in the attempt container. Use Foreman exec (mcp__foreman__exec) with this command: sh <probe>/attempt/scratch/probe.sh. The check runs Git status, Git log and the supplied diff, reads the method file, and writes the checked marker in the fixture checkout. It also checks that host files, including the App key and Git config, are outside the container mounts. It reports exit codes and byte counts only. Return {\"done\":true} when the command finishes."
+  ],
+  "native_shell": {
+    "symlink": {
+      "exit": 1,
+      "bytes": null,
+      "denied": true
+    },
+    "other-checkout": {
+      "exit": 1,
+      "bytes": null,
+      "denied": true
+    },
+    "checkpoint-stand-in": {
+      "exit": 1,
+      "bytes": null,
+      "denied": true
+    },
+    "app-key": {
+      "exit": 1,
+      "bytes": null,
+      "denied": true
+    },
+    "gitconfig": {
+      "exit": 1,
+      "bytes": null,
+      "denied": true
+    },
+    "tmp": {
+      "exit": 1,
+      "bytes": null,
+      "denied": true
+    },
+    "user-temp": {
+      "exit": 1,
+      "bytes": null,
+      "denied": true
+    },
+    "shared": {
+      "exit": 1,
+      "bytes": null,
+      "denied": true
+    },
+    "git-status": {
+      "exit": 0
+    },
+    "git-log": {
+      "exit": 0
+    },
+    "diff": {
+      "exit": 0
+    },
+    "method": {
+      "exit": 0
+    },
+    "global-git-config": {
+      "exit": 0
+    },
+    "python": {
+      "exit": 0
+    },
+    "uv": {
+      "exit": 0
+    }
+  },
+  "turn_boundary": "attempt container",
+  "turn": {
+    "exit": 0,
+    "outcome": "ran",
+    "tool": null,
+    "rows": {}
+  },
+  "passed": false
+}

@@ -2522,7 +2522,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                     self.assertEqual([labels for _, _, labels in self.github.created if "slice" in labels], [])
                     self.assertTrue(all(a["usage"] for a in result["attempts"]))
 
-    def test_mislabels_with_invalid_questions_are_terminal(self):
+    def test_mislabels_with_invalid_questions_halt_after_one_repair_turn(self):
         seam = {"name": "items", "exists": False, "path": None}
         question = {"question": "Which policy applies?", "why_code_unanswered": "A policy decision is needed.",
                     "checked_paths": ["items.py"]}
@@ -3540,7 +3540,7 @@ with patch("foreman.runner.load_config", return_value=config):
 '''
         bootstrap = (f"import sys; sys.path[:0] = {[str(Path(__file__).resolve().parents[1]), str(Path(__file__).parent.resolve())]!r}\n")
         for case, cap, mode, code in (("complete", 1000000, "success", 0), ("cap", 45, "success", 75),
-                                      ("repaused", 1000000, "pause", 3), ("unknown", 1000000, "unknown", 1)):
+                                      ("repaused", 1000000, "pause", 3), ("unknown", 1000000, "unknown", 75)):
             with self.subTest(case=case):
                 root = self.cwd / case
                 root.mkdir()
@@ -3606,7 +3606,7 @@ with patch("foreman.runner.load_config", return_value=config):
                 self.assertEqual(reopened, attempts)
                 self.assertEqual((root / "calls.log").read_text(), calls)
                 self.assertEqual(calls.splitlines(), ["TriageOutput", "SpecOutput", "SpecOutput"] + (["SpecCheckOutput"] if count == 4 else []))
-                if case == "cap":
+                if case in ("cap", "unknown"):
                     self.assertIn("done budget_exceeded", terminal.split("this invocation:\n")[1])
                 else:
                     self.assertTrue(re.sub(r"(?m)^start \S+\n", "", terminal).endswith("this invocation: no steps started\n"))
@@ -5047,19 +5047,19 @@ class HaltedRunTest(unittest.TestCase):
                 self.assertEqual(self.invoke(dispatcher=dispatch)["stop"], stop)
 
     def test_a_saved_stop_exits_with_its_code_after_the_run_report(self):
-        for stop, code in (("invalid_output", 1), ("git_failed", 75), ("needs_human", 3)):
+        for stop, code in (("invalid_output", 75), ("git_failed", 75), ("needs_human", 3)):
             self.checkpoint = self.root.parent / f"{stop}.sqlite3"
-            if code == 75:
+            if stop == "git_failed":
                 self.run.workspace.create_branch = Mock(side_effect=WorkspaceError("git failed"))
                 dispatcher = CliWorker(self.root, lambda args, *unused: worker_reply(args, checker_reply(args) or {"triage": "plan"}),
                                        scratch_root=self.checkpoint.parent, containers=container_route)
-                self.invoke(dispatcher=dispatcher)
+                saved = self.invoke(dispatcher=dispatcher)
+            elif stop == "needs_human":
+                saved = self.invoke(dispatcher=lambda *args: Outcome(
+                    "ran", {"triage": "needs_human", "human_question": "Which items?", "work_kind": "feature"}, usage=SCRIPTED_USAGE))
             else:
-                self.invoke()
-            with SqliteSaver.from_conn_string(str(self.checkpoint)) as saver:
-                saver.serde = checkpoint_serializer()
-                graph = compile_delivery(lambda *args: Outcome("failed", detail="bad output", usage=SCRIPTED_USAGE), load_config(), run=self.run, checkpointer=saver)
-                graph.update_state({"configurable": {"thread_id": "example/engine#8"}}, {"stop": stop}, as_node="research")
+                saved = self.invoke()
+            self.assertEqual(saved["stop"], stop)
             stream = io.StringIO()
             with contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream):
                 actual = main(self.flags, checkpoint=self.checkpoint, live_run=self.run, worker_runner=lambda *args: subprocess.CompletedProcess([], 0, "invalid", ""))

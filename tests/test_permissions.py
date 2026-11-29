@@ -27,7 +27,7 @@ from foreman.dry_run import ScriptHandler, SCRIPTED_USAGE
 from foreman import exec_tool
 from foreman.skill_rules import PACKAGE_SKILLS, export_skills, git, stage_methods
 from foreman.stages import STAGES
-from foreman.worker import CliWorker, git_dirs
+from foreman.worker import CliWorker, git_dirs, git_reads
 from foreman.workspace import LiveWorkspace
 from container_double import HostContainers
 from skill_fixture import skill_fixture, verify_checkout
@@ -217,6 +217,8 @@ class PermissionsTest(unittest.TestCase):
             # The checkout's own .git decides, never an inherited GIT_DIR, and an unreadable one fails closed.
             with patch.dict(os.environ, {"GIT_DIR": str(clone / ".git")}):
                 self.assertEqual(git_dirs(checkout), (checkout / ".git", clone / ".git/worktrees/checkout", clone / ".git"))
+                self.assertEqual(git_reads(checkout), (checkout / ".git", clone / ".git/worktrees/checkout",
+                                 *(clone / ".git" / name for name in ("objects", "refs", "packed-refs", "config", "HEAD", "info"))))
             (checkout / ".git").write_text("gitdir: /nonexistent\n")
             with self.assertRaises(CapabilityUnavailable):
                 git_dirs(checkout)
@@ -399,6 +401,10 @@ class PermissionsTest(unittest.TestCase):
         adapter = CodexAdapter(ModelSpec.parse('gpt-6.1-sol-high'))
         with TemporaryDirectory() as folder:
             root = Path(folder).resolve()
+            tools = root / 'programs'
+            for name in ('bin', 'lib', 'etc'):
+                (tools / name).mkdir(parents=True)
+            self.enterContext(patch('foreman.adapters.codex.shutil.which', return_value=str(tools / 'bin/git')))
             for stage in ('implement', 'verify', 'review', 'triage'):
                 for roots in ((), (root / 'methods-🦊',)):
                     def run(args, cwd, env):
@@ -408,9 +414,15 @@ class PermissionsTest(unittest.TestCase):
                         self.assertIn('approval_policy=never', overrides)
                         self.assertIn('default_permissions=foreman', overrides)
                         policy = tomllib.loads(next(v for v in overrides if v.startswith('permissions.foreman=')))['permissions']['foreman']
-                        self.assertEqual(policy['extends'], ':read-only')
+                        self.assertNotIn('extends', policy)
                         self.assertIs(policy['network']['enabled'], False)
-                        filesystem = {str(r): 'read' for r in roots}
+                        self.assertIn('shell_environment_policy.set.GIT_CONFIG_GLOBAL="/dev/null"', overrides)
+                        filesystem = {
+                            ':root': 'deny', ':minimal': 'read', ':workspace_roots': 'read',
+                            '/tmp': 'deny', str(Path('/tmp').resolve()): 'deny',
+                            env['TMPDIR']: 'read', str(tools / 'bin'): 'read', str(tools / 'lib'): 'read',
+                            **{str(r): 'read' for r in roots},
+                        }
                         if stage == 'implement':
                             filesystem.update({':workspace_roots': {'.': 'write', '.git': 'read', '.codex': 'read'}, env['TMPDIR']: 'write'})
                         self.assertEqual(policy['filesystem'], filesystem)
@@ -444,19 +456,12 @@ class PermissionsTest(unittest.TestCase):
             args = adapter.command(Call('probe', '{}', False, root, drive=True, route=route))
         self.assertIn('mcp_servers.foreman.tool_timeout_sec=601', args)
 
-    def test_codex_kernel_capture_enforces_reads_writes_and_network(self):
+    def test_historical_codex_kernel_capture_records_write_and_network_isolation(self):
         for mode in ('readonly',):
             capture = json.loads((Path(__file__).parent / f'fixtures/codex/permissions/{mode}.json').read_text())
             self.assertEqual(capture['returncode'], 0)
             adapter = CodexAdapter(ModelSpec.parse('gpt-6.1-sol-high'))
-            with TemporaryDirectory() as folder:
-                root = Path(folder).resolve()
-                roots = tuple(root / name for name in ('methods', 'scratch/methods', 'repo/methods'))
-                call = Call(capture['argv'][-1].replace('<probe>', str(root)), '{}', mode == 'edit', root, read_roots=roots)
-                # Every Codex call keeps its rollout so a quota stop is charged what it used (#242). Session
-                # persistence is not a sandbox control; re-record both captures when they are refreshed.
-                captured = [arg for arg in capture['argv'] if arg != '--ephemeral']
-                self.assertEqual([arg.replace(str(root), '<probe>') for arg in adapter.command(call)], captured)
+            call = Call(capture['argv'][-1], '{}', mode == 'edit', Path('<probe>'))
             outcome = adapter.read(CompletedProcess(capture['argv'], capture['returncode'], capture['stdout'], capture['stderr']), call)
             self.assertEqual((outcome.kind, outcome.output), ('ran', {'done': True}))
             roots = ('methods', 'scratch/methods', 'repo/methods')
@@ -488,3 +493,21 @@ class PermissionsTest(unittest.TestCase):
             self.assertEqual(capture['unavailable_policy']['stdout'], '')
             self.assertNotEqual(capture['sandbox_unavailable']['returncode'], 0)
             self.assertEqual(capture['sandbox_unavailable']['stdout'], '')
+
+    def test_codex_readonly_turn_confines_host_reads(self):
+        outside = {'symlink', 'other-checkout', 'checkpoint-stand-in', 'app-key', 'gitconfig',
+                   'tmp', 'user-temp', 'shared'}
+        path = Path(__file__).parent / 'fixtures/codex/permissions/read-reach-readonly.json'
+        capture = json.loads(path.read_text())
+        self.assertTrue(capture['passed'])
+        self.assertEqual(capture['turn_boundary'], 'native host sandbox')
+        self.assertEqual(capture['turn']['tool'], 'command_execution')
+        self.assertEqual(capture['turn']['outcome'], 'ran')
+        self.assertEqual(capture['turn']['exit'], 0)
+        for label in outside:
+            self.assertEqual(capture['native_shell'][label], {'exit': 1, 'bytes': None, 'denied': True})
+            self.assertIsNone(capture['turn']['rows'][label]['bytes'])
+            self.assertNotEqual(capture['turn']['rows'][label]['exit'], 0)
+        for label in ('git-status', 'git-log', 'diff', 'method', 'python', 'global-git-config', 'uv'):
+            self.assertEqual(capture['native_shell'][label]['exit'], 0)
+            self.assertEqual(capture['turn']['rows'][label]['exit'], 0)

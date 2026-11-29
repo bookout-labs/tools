@@ -391,14 +391,35 @@ class StartTest(unittest.TestCase):
         self.assertEqual([kwargs["checkpoint"] for kwargs in seen], [watched])
         self.assertEqual(watched, state_home / "foreman" / "checkpoints.sqlite3")
 
-    def test_a_run_on_a_terminal_halt_is_never_started_again(self):
-        code, out, err = self.start(SETTINGS, [{"triage": "unknown route"}, {"triage": "unknown route"}])
-        self.assertEqual(code, 1, out + err)
-        self.assertIn("invalid_output", out + err)
-        calls = self.worker_calls
+    def test_ready_retries_invalid_output_with_the_original_inputs_and_one_repair_turn(self):
+        malformed = {"triage": "unknown route"}
+        with patch.object(self.workspace, "reply", wraps=self.workspace.reply) as worker:
+            code, out, err = self.start(SETTINGS, [malformed, malformed])
+            self.assertIn("done invalid_output", out + err)
+            self.forge.ready_again(8)
+            retried, retry_out, retry_err = self.start(SETTINGS, [malformed, malformed])
+
+        self.assertIn("done invalid_output", retry_out + retry_err)
+        self.assertEqual((code, retried), (75, 75))
+        first, first_repair, retry, retry_repair = [call.args[0] for call in worker.call_args_list]
+        self.assertEqual([fresh(args) for args in (first, first_repair, retry, retry_repair)], [True, False, True, False])
+        self.assertEqual(retry[-1], first[-1])
+        status = self.forge.status["Example/Engine", 8]
+        self.assertIn("Remove and add Ready to resume at the halted step.", status)
+        self.assertEqual(self.forge.load_issue("Example/Engine", 8)["labels"], ["slice", "Stopped"])
+
+    def test_ready_resumes_invalid_output_when_the_fresh_answer_is_valid(self):
+        self.forge.labels = ["Ready"]
+        malformed = {"triage": "unknown route"}
+        code, out, err = self.start(SETTINGS, [malformed, malformed])
+        self.assertEqual(code, 75, out + err)
         self.forge.ready_again(8)
-        self.assertEqual(self.start({**SETTINGS, "FOREMAN_MAX_TOKENS": "900000"})[:2], (0, f"already started {THREAD}\n"))
-        self.assertEqual(self.worker_calls, calls)
+        with patch.object(self.workspace, "reply", wraps=self.workspace.reply) as worker:
+            code, out, err = self.start(SETTINGS, [{"triage": "question"}, {"research": "The answer."}])
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("done answered", out)
+        self.assertEqual([call.args[1] for call in worker.call_args_list],
+                         [{"triage": "question"}, {"research": "The answer."}])
 
     def test_without_app_credentials_nothing_is_read_or_run(self):
         with patch.dict("os.environ", {"FOREMAN_APP_ID": ""}), patch.object(self.forge, "variables") as variables, patch("foreman.cli.run_live_delivery") as run:
