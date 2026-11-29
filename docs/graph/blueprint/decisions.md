@@ -72,7 +72,7 @@ Agreed by the owner 2026-11-23: "2. Warp does it that way for a reason. It's the
 - Foreman posts one evidence comment for the tested head. If the head moved, Foreman posts the evidence marked stale and returns to Implement, which reconciles the moved head as it does after Review. Warp's publication step ends instead. Foreman diverges because nothing may verify or review a head until Foreman has reconciled it.
 - A known checked head that Merge returns for fresh review keeps the evidence already posted for it. Its code is unchanged, so Verify doesn't run again.
 - The verifier prefers a qualified model from a different family from the builders, as the reviewer does.
-- Revised by the owner 2026-11-24, verify A (decision 67c6553f): a failed criterion goes back to Implement and counts toward the failed-check cap when its weight blocks (#478). Other failures stay on the PR as notes. An unverified criterion blocks the merge unless the plan marked it not drivable with a reason. This reverses the earlier line "a failed criterion never routes straight to Implement".
+- Revised by the owner 2026-11-24, verify A (decision 67c6553f): a failed criterion goes back to Implement and counts toward the failed-check cap. An unverified criterion blocks the merge unless the plan marked it not drivable with a reason. This reverses the earlier line "a failed criterion never routes straight to Implement".
 - `verify-<app>` moves from Implement to the Verify worker, so the builder runs only the repository checks.
 - The worker that reviews is called `reviewer`, and the new worker is called `verifier`, matching Warp's terms.
 

@@ -139,7 +139,7 @@ class DeliveryTest(unittest.TestCase):
     def test_batch_evidence_cannot_skip_the_second_child(self):
         for stage, field, omitted, expected in (
             ("implement_tests", "tests", [{"path": "accept.t", "criterion": "#1 criterion 1", "test_id": '["", [""], "batch", "first"]'}], "invalid_output"),
-            ("verify", "criteria", [{"criterion": "#1 criterion 1", "weight": None, "result": "passed",
+            ("verify", "criteria", [{"criterion": "#1 criterion 1", "result": "passed",
                                      "observation": "First child passed.", "evidence": "captures/first.txt"}], "criterion_unverified"),
         ):
             with self.subTest(stage=stage):

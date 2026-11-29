@@ -61,16 +61,8 @@ def weighing_prompt(findings: list[dict[str, object]]) -> str:
     )
 
 
-def finding_entries(stage: str, output: dict[str, object]) -> tuple[str, list[dict[str, object]]]:
-    field = "criteria" if stage == "verify" else "findings"
-    return field, cast(list[dict[str, object]], output[field])
-
-
 def reported_findings(stage: str, output: dict[str, object]) -> list[dict[str, object]]:
-    if stage not in ("review", "spec_check", "verify"):
-        return []
-    _, entries = finding_entries(stage, output)
-    return [entry for entry in entries if entry["weight"] is not None]
+    return cast(list[dict[str, object]], output["findings"]) if stage in ("review", "spec_check") else []
 
 
 def apply_weights(stage: str, original: dict[str, object], answer: dict[str, object]) -> dict[str, object]:
@@ -78,8 +70,7 @@ def apply_weights(stage: str, original: dict[str, object], answer: dict[str, obj
         weighed = WeighedFindings.model_validate(answer)
     except ValidationError as exc:
         raise InvalidOutput(f"Invalid finding weights: {exc.errors(include_input=False)[0]['msg']}") from exc
-    if len(weighed.weights) != len(reported_findings(stage, original)):
+    findings = reported_findings(stage, original)
+    if len(weighed.weights) != len(findings):
         raise InvalidOutput("Return one weight per finding.")
-    field, entries = finding_entries(stage, original)
-    weights = iter(weighed.weights)
-    return {**original, field: [{**entry, "weight": next(weights)} if entry["weight"] is not None else entry for entry in entries]}
+    return {**original, "findings": [{**finding, "weight": weight} for finding, weight in zip(findings, weighed.weights)]}

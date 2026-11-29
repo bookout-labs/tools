@@ -39,8 +39,8 @@ docs/graph/blueprint/prompts/implement.md:
       null. A clean tree without that evidence is an invalid answer. On a repair,
       address the evidenced
 
-      findings, failed checks, blocking criterion failures or surviving mutations
-      on the existing PR. For a surviving
+      findings, failed checks, failed criteria or surviving mutations on the existing
+      PR. For a surviving
 
       mutation, add a test that notices it, or name it as equivalent with the reason
       no test can notice
@@ -281,10 +281,8 @@ docs/graph/blueprint/prompts/verify.md:
       commit, never a mock. Report every criterion as passed, failed or unverified,
       with what you did,
 
-      what you observed and where the evidence is saved. Give each failure a concrete
-      path, likelihood
-
-      and cost. Missing proof is unverified, never passed. If the
+      what you observed and where the evidence is saved. Missing proof is unverified,
+      never passed. If the
 
       app, the harness or capture is unavailable, report the blocker and the criteria
       it leaves
