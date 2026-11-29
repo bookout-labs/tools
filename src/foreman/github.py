@@ -1212,12 +1212,11 @@ class LiveForge:
 
     def _send(self, repo: str, method: str, path: str, *, payload: object = None,
               operation: str | None = None) -> httpx.Response:
-        try:
-            token = credentials.token(repo)
-        except CredentialFailure as exc:
-            raise self._credential_error(exc) from None
-
         def send() -> httpx.Response:
+            try:
+                token = credentials.token(repo)
+            except CredentialFailure as exc:
+                raise self._credential_error(exc) from None
             try:
                 return request(method, path, token=token, payload=payload, operation=operation)
             except CommandFailed as exc:
@@ -1235,7 +1234,8 @@ class LiveForge:
         try:
             return model.model_validate_json(response.content if data is None else data)
         except ValidationError:
-            raise response_error(response, f"{operation}: invalid {model.__name__} response") from None
+            detail = response_error(response, f"{operation}: invalid {model.__name__} response")
+            raise ForgeError(str(detail), detail.status) from None
 
     def _rest(self, repo: str, model: type[Model], path: str, *, method: str = "GET", payload: object = None) -> Model:
         response = self._send(repo, method, path, payload=payload)

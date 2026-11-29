@@ -256,9 +256,10 @@ class LiveForgeTest(unittest.TestCase):
             "-f", "body=@draft", "-f", "labels[]=slice", "-f", "labels[]=Ready",
         ])
         self.assertEqual(run.call_args.kwargs["timeout"], 30)
-        with self.assertRaises(ForgeError):
+        with self.assertRaises(ForgeError) as malformed:
             forge.create_issue(REPO, "Plan", "", [], marker="")
         self.assertEqual(run.call_args.kwargs["timeout"], 30)
+        self.assertFalse(malformed.exception.rejected)
 
     @patch_github()
     def test_sub_issues_flattens_pages_preserving_global_ids(self, run):

@@ -98,6 +98,20 @@ class CredentialsTest(CredentialFixture):
                 forge.has_label("org/repo", "Ready")
             self.assertEqual(self.owner.known_values(), ())
 
+    def test_a_retry_after_wait_refreshes_an_expired_app_token(self):
+        self.owner.token("org/repo")
+        self.clock.return_value = 4600 - TOKEN_MARGIN - 1
+
+        def wait(seconds):
+            self.clock.return_value += seconds
+
+        unavailable = CommandFailed("server error", 503, retry_after=TOKEN_MARGIN + 2)
+        with (patch("foreman.github.credentials", self.owner),
+              patch("foreman.github.request", side_effect=[unavailable, httpx.Response(200)]),
+              patch("foreman.github_http.sleep", side_effect=wait)):
+            self.assertTrue(LiveForge().has_label("org/repo", "Ready"))
+        self.assertEqual(self.http.call_count, 4)
+
     def test_app_token_error_names_the_failed_rest_call_and_keeps_the_html_title(self):
         page = b"<!DOCTYPE html><html><title>Gateway Timeout</title><body>Omit this body.</body></html>"
         with patch("foreman.credentials.request", wraps=http_request), \
