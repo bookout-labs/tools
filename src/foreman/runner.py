@@ -141,9 +141,11 @@ class AnswerError(RuntimeError):
 
 def halted_step(graph: Graph, saved: StateSnapshot, stage: str, thread: str) -> str:
     """Locate the saved input of the step that halted, along this run's checkpoint history."""
-    before = saved
-    while before.parent_config is not None:
-        before = graph.get_state(before.parent_config)
+    # Pin the first read to its checkpoint ID so pending writes do not hide the stage that produced them.
+    config: RunnableConfig | None = saved.config
+    while config is not None:
+        before = graph.get_state(config)
+        config = before.parent_config
         if before.next == (stage,) and isinstance(nested := before.tasks[0].state, dict):
             require_schema_version(before.values, thread)
             earlier = before.values.get("attempts", [])
@@ -813,7 +815,7 @@ def run_live_delivery(
                     update.update(halt=None, halt_detail=stop.get("halt_detail", ""), stop="")
                 if not interrupted:
                     # Save the scheduled stage before invoking it so a process killed mid-step can continue.
-                    restart = (saved.config, Command(goto=stage), stage)
+                    restart = (saved.config, Command(update=saved_values, goto=stage), stage)
             if not stop.get("stop") and (restart is not None or interrupted):
                 # The interrupted step and any answer it took already live on the checkpoint.
                 if interrupted:
