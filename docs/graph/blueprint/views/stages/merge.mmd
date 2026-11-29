@@ -13,7 +13,7 @@ flowchart TD
     n11["Continue to Implement stage"]:::stage
     n12(["Cancelled<br/>Reported on the issue"]):::terminal
     n13(["Run stops<br/>Reported on the issue"]):::terminal
-    n14{{"Human<br/>• Confirm revision ownership<br/>• Supply evidence or cancel<br/>• Recheck PR revision"}}:::gate
+    n14{{"Human<br/>• Confirm ownership or authorize queueing<br/>• Reply or cancel<br/>• Recheck PR revision"}}:::gate
     n15["Wait for GitHub checks or approval"]:::step
     n16["Wait for GitHub to report a merge result"]:::step
     n0 --> n1

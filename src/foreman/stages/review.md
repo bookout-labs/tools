@@ -21,3 +21,5 @@ change behavior, report a finding that names it and the input it changes. Forema
 mutation run is its demonstration. Return a question about unresolved
 intent that changes the verdict for the coordinator or personal agent to relay. Foreman runs the
 demonstrations, posts the report and routes.
+
+For a large plan, use the approved drawing and checked trace to review the integrated change by stage. Attribute each logged failure and cite the drawing for code findings. At the fixed head, check the listed fixes, the effects of their diff and the clean rerun.

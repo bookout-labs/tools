@@ -27,6 +27,8 @@ Agreed by the owner 2026-11-22. “I'm good with the trust ladder”. Foreman qu
 
 Agreed by the owner 2026-11-22. Revised by the 2026-11-24 brief (#299, item 8). The checking model can approve the plan once Foreman validates the repository, the file list and the assumption citations. The plan proceeds when the independent check clears it, without the human's review. The human may comment through their coordinator or personal agent. A `foreman stop` comment posted on the issue under the human's identity ends the run cancelled, at the next stage entry at the latest. Revised by Fable's T19 ruling Q5 (2026-11-24): a stop counts only when its comment was created after Ready was last added to the issue, so adding Ready again asks for the run again and an older stop no longer applies. The digest approval is deleted, because nobody was shown the digest and no step waited on it. Ask the human through the agent when an unresolved choice needs their judgment. Warp's default planning flow asks for human approval. [Warp gates](https://docs.warp.dev/factories/blueprints/gates/)
 
+#479 scopes drawing approval to an expressly selected large plan. The existing checker question binds the answer to the drawing, admitted base and cleared candidate before filing.
+
 ## D4. Keep the 400-line cap?
 
 Agreed by the owner 2026-11-22. Remove the 400-line gate and its override. Report the changed-line count for the checked tree. Split work at real dependencies while planning. Warp's default flow encourages scoped work without a universal threshold. [Warp lifecycle](https://docs.warp.dev/factories/how-factories-work/)
@@ -85,6 +87,8 @@ Agreed by the owner 2026-11-24, rollback A (decision 74a43493). After Foreman's 
 ## D13. Can Foreman merge when the reviewer shares the builder's family?
 
 Agreed by the owner 2026-11-24, merge B (decision 57aa3a15). Foreman merges even when the reviewer is the builder's model family. No change may add a human approval or merge step. The merge instead waits on checks the builder cannot influence: acceptance tests written before the build, the mutation check, Verify's verdict and review demonstrations that plain code runs. Warp's reviewer runs on a different model, and a human merges. [Warp code review](https://docs.warp.dev/factories/use-cases/code-review/)
+
+#479 scopes exact-head human authorization to an expressly selected large plan. The existing merge gate carries the authorization and Foreman queues through the usual GitHub path.
 
 ## D14. What must a target repository supply?
 

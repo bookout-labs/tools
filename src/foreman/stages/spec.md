@@ -37,3 +37,5 @@ issue and rulings leave open. For proof policy, ask only about a concrete choice
 equivalent-proof rule. State the blocked proof, what the proposed method would establish and
 what would remain unproved. Return one typed draft or grounded questions about product,
 repository, architecture or policy for the coordinator or personal agent to relay.
+
+For a large plan, use the pinned index. Cite the drawing’s step IDs in each slice’s acceptance text and preserve the approved coverage, files, dependencies and non-goals.

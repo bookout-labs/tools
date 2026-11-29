@@ -17,7 +17,7 @@ from foreman.stage_output import Finding, names_mutation
 from foreman.stages import HEAD_MOVED, review_head_moved
 from foreman.state import DeliveryState, DeliveryUpdate
 from foreman.steps import StageInput, StageRun, human_stop
-from foreman.workspace import ContainerUnavailable, ReviewScope, TimedOut, WorkspaceError, WorktreeInspectionFailed
+from foreman.workspace import LargePlan, ContainerUnavailable, ReviewScope, TimedOut, WorkspaceError, WorktreeInspectionFailed
 
 HALTS = [Halt.review_cap, Halt.review_not_posted, Halt.env_unavailable, Halt.git_failed, Halt.publication_unreconciled]
 # Foreman's own advisory finding, which names each changed file outside the plan's file list and the tests.
@@ -187,8 +187,12 @@ def route(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     review = state["review"]
     past = history({"rounds": review.review_findings})
     blocked = bool(past.rounds and past.rounds[-1].blockers)
-    if blocked and (blocking := past.blocking) >= run.max_rounds:
+    large_plan = LargePlan.from_request(state["run"].request)
+    cap = min(2, run.max_rounds) if large_plan else run.max_rounds
+    if blocked and (blocking := past.blocking) >= cap:
         return stopped(Halt.review_cap, f"Review requested changes after {blocking} rounds. Last review: {review.detail}")
+    if blocked and large_plan:
+        return {"stop": "blocking", "builder_session": None}
     return {"stop": "blocking" if blocked else "none"}
 
 

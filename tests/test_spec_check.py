@@ -380,7 +380,7 @@ class SpecCheckTests(unittest.TestCase):
         self.assertEqual((ended["halt"], ended["halt_detail"].split(":")[0], ended["steps"]), ("invalid_output", "foreign_repository", ["spec.validate"]))
         dispatch.assert_not_called()
         workspace = Mock(**{"root.resolve.return_value": "/state/foreman/runs/a/b/8"})
-        instruction = " ".join((stage_text("spec_check") + STAGES["spec_check"].prepare(state, workspace, forge)[0]).split())
+        instruction = " ".join((stage_text("spec_check") + STAGES["spec_check"].prepare(state, workspace, forge).instruction).split())
         for text in ("the pinned target and related repository checkouts",
                      f"a/api at {'c' * 40}: {related.checkout}"):
             self.assertIn(text, instruction)
@@ -553,3 +553,41 @@ class SpecCheckTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             SpecHistory.model_validate(raw)
 
+
+
+class LargePlanAdmissionTests(unittest.TestCase):
+    def test_selection_and_index_are_read_at_the_pinned_drawing(self):
+        from foreman.workspace import LargePlan
+
+        drawing, base = "a" * 40, "b" * 40
+        selection = LargePlan.from_body(f"large plan {drawing} plans/index.yaml\nOriginal request")
+        self.assertEqual(selection, LargePlan.from_request(f"Title\n\nlarge plan {drawing} plans/index.yaml\nOriginal request"))
+        self.assertIsNone(LargePlan.from_body(f"Ordinary request\nlarge plan {drawing} plans/index.yaml"))
+        for line in ("large plan", f"large plan {drawing[:8]} index.yaml", f"large plan {drawing} ../index.yaml"):
+            with self.subTest(line=line), self.assertRaises(InvalidOutput):
+                LargePlan.from_body(line)
+        workspace = Mock()
+        keys = ("brief", "drawing", "glossary", "decisions", "projection", "keep_or_drop", "slices", "trace", "fixture", "starting_state")
+        index = {"base": base, **{key: f"plans/{key}.md" for key in keys}}
+
+        def read(revision, path):
+            self.assertEqual(revision, drawing)
+            return json.dumps(index).encode() if path == "plans/index.yaml" else b"pinned contents"
+        workspace.tracked_file.side_effect = read
+        self.assertEqual(selection.read(workspace, base), index)
+        with self.assertRaisesRegex(InvalidOutput, "admitted base"):
+            selection.read(workspace, "c" * 40)
+
+    def test_exact_drawing_answer_uses_the_existing_reply_marker(self):
+        from foreman.stage_output import HumanPrompt, spec_digest
+
+        expected = f"approve {'a' * 40} {'b' * 40} {'c' * 64}"
+        question = f"Approve this drawing and base comparison?\n\nKeep the existing route.\n\nReply with `{expected}` or `cancel`."
+        prompt = HumanPrompt(stage="spec_check", revision=spec_digest(["run one", expected]), question=question)
+        newer = prompt.model_copy(update={"revision": spec_digest(["run two", expected])})
+        self.assertIn(expected, prompt.reply)
+        self.assertEqual(prompt.answer_in(f"{prompt.answer_marker}\n{expected}"), expected)
+        self.assertEqual(prompt.answer_in(f"{prompt.answer_marker}\ncancel"), "cancel")
+        for reply in ("approved", expected[:-1] + "d", expected.replace("b" * 40, "e" * 40)):
+            self.assertIsNone(prompt.answer_in(f"{prompt.answer_marker}\n{reply}"))
+        self.assertIsNone(newer.answer_in(f"{prompt.answer_marker}\n{expected}"))

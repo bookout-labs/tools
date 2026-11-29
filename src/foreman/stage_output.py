@@ -668,13 +668,34 @@ class HumanPrompt(Contract):
         return "foreman answer " + "-".join(self.revision[i:i + 8] for i in range(0, len(self.revision), 8))
 
     @property
+    def exact_answer(self) -> str | None:
+        template = {
+            "spec_check": ("Approve this drawing and base comparison?", r"approve [0-9a-f]{40} [0-9a-f]{40} [0-9a-f]{64}"),
+            "merge": ("Authorize this reviewed large-plan head?", r"merge [0-9a-f]{40}"),
+        }.get(self.stage)
+        if template and self.question.startswith(template[0]):
+            expected = self.question.rsplit("\n", 1)[-1].removeprefix("Reply with `").removesuffix("` or `cancel`.")
+            if re.fullmatch(template[1], expected):
+                return expected
+        return None
+
+    @property
     def reply(self) -> str:
-        return f"Reply on the issue under the configured GitHub identity. Start with {self.answer_marker} and put the answer on the next line."
+        text = f"Reply on the issue under the configured GitHub identity. Start with {self.answer_marker}"
+        if expected := self.exact_answer:
+            reply = f"{text}. On the next line, enter `{expected}` or `cancel`."
+            if self.stage == "merge" and (base := re.search(r"Review base: ([0-9a-f]{40})\.", self.question)):
+                reply += f" Review base: `{base[1]}`."
+            return reply
+        return f"{text} and put the answer on the next line."
 
     def answer_in(self, comment: str) -> str | None:
         """The answer a comment gives when its first line is this question's reply marker, or None (glossary Reply marker)."""
         marker, _, answer = comment.strip().partition("\n")
-        return (answer.strip() or None) if self.revision is not None and marker.strip() == self.answer_marker else None
+        answer = answer.strip()
+        if (expected := self.exact_answer) and answer not in (expected, "cancel"):
+            return None
+        return (answer or None) if self.revision is not None and marker.strip() == self.answer_marker else None
 
 
 SpecCitation = TrimmedText | AssumptionCitationRecord
@@ -776,6 +797,7 @@ class ReviewState(BaseModel, frozen=True, extra="forbid"):
     review_receipt: ReviewReceipt | None = None
 
 
+LARGE_PLAN_TRACE = "Large-plan synthetic trace"
 VerifyResult = Literal["passed", "failed", "unverified"]
 
 

@@ -15,3 +15,5 @@ mutation, add a test that notices it, or name it as equivalent with the reason n
 it. Summarize the actual edits and checks. Foreman verifies the final tree, commits and publishes.
 
 For a parent batch, build every slice in the plan in dependency order on the same branch. Run the check on the combined change.
+
+For a large plan, read the whole drawing and index. Build the filed slices in dependency order on the parent branch. For the combined fix, address the evidenced blockers within the approved drawing.
