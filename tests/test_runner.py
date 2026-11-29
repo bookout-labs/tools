@@ -4994,7 +4994,7 @@ class HaltedRunTest(unittest.TestCase):
         self.assertGreater(len(again["attempts"]), len(paused["attempts"]))
         self.assertEqual([attempt["stage"] for attempt in again["attempts"]].count("triage"), 1)
         reads = [call.args[-1] for call in self.forge.load_issue.call_args_list]
-        # Admission reads the blocker for batch membership. Resuming spec does not read it again.
+        # Each admission reads batch membership once. Resuming spec reads no blocker.
         self.assertEqual([issue for issue in reads if issue != 8], [number, number])
         self.assertEqual({attempt["stage"] for attempt in again["attempts"]}, {"triage", "spec_check"})
 

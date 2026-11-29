@@ -152,6 +152,9 @@ def halted_step(graph: Graph, saved: StateSnapshot, stage: str, thread: str, pre
         before = graph.get_state(before.parent_config)
         if before.next == (stage,) and isinstance(nested := before.tasks[0].state, dict):
             require_schema_version(before.values, thread)
+            earlier = before.values.get("attempts", [])
+            if saved.values.get("attempts", [])[:len(earlier)] != earlier:
+                raise ValueError("Cannot resume a run with non-prefix attempt history.")
             if presentation is not None:
                 presentation.restore(before)
             for snapshot in graph.get_state_history(nested):
