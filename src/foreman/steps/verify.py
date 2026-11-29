@@ -4,7 +4,6 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from foreman.dispatch import DISPATCH
-from foreman.finding import blocks, describe_weight
 from foreman.github import CommandTimedOut, ForgeError, owned_comment
 from foreman.outcomes import Halt, stopped
 from foreman.stage_output import VerifyState, spec_digest
@@ -75,13 +74,8 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     if pr is None or pr.state != "OPEN":
         return stopped(Halt.publish_failed, "The pull request is closed or missing, so the evidence was not posted.", "verify")
     stale = pr.headRefOid != verify.tested_head
-    lines: list[str] = []
-    for item in verify.criteria:
-        weight = item["weight"]
-        label = ("blocking" if blocks(weight) else "note") if weight is not None else item["result"]
-        line = f"- {label}: {item['criterion']}\n  Observed: {item['observation']}\n  Evidence: {item['evidence']}"
-        lines.append(line + (f"\n  {describe_weight(weight)}" if weight is not None else ""))
-    results = "\n".join(lines)
+    results = "\n".join(f"- {item['result']}: {item['criterion']}\n  Observed: {item['observation']}\n  Evidence: {item['evidence']}"
+                        for item in verify.criteria)
     lead = "Verify evidence, stale: the PR head moved after this drive." if stale else "Verify evidence."
     # Keyed by the run, PR, tested head and evidence, never by staleness, so a retry adopts the comment it posted.
     marker = (f"<!-- foreman-verify:{state['review'].review_run_id}:{pr.number}:{verify.tested_head}:"
@@ -112,15 +106,16 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             return {**stopped(Halt.git_failed, str(exc), "verify"), "verify": posted}
         return {"stop": HEAD_MOVED, "work": work.moved_to(pr.headRefOid), "checks": state["checks"].for_attempt(), "verify": posted,
                 "merge": merge}
-    # Only a blocking failure starts a repair. Missing proof still stops a drivable criterion.
+    # The verdict routes (verify A): a failed criterion goes back to Implement and counts once toward the failed-check cap, and
+    # a drivable criterion that is unverified stops the run. Missing proof is unverified, never passed.
     checks, plan = state["checks"], state["plan"]
-    if any(blocks(weight) for item in verify.criteria if (weight := item["weight"]) is not None):
+    if any(item["result"] == "failed" for item in verify.criteria):
         return {"stop": "failed", "verify": posted, "checks": checks.model_copy(update={"verify_failures": checks.verify_failures + 1})}
     reported, blocked = {item["criterion"]: item for item in verify.criteria}, list[str]()
     for label, criterion in plan.build_criteria():
         proof, item = criterion["proof"], reported.get(label)
         # A criterion the plan marked not drivable, with its reason, does not block.
-        if (proof["kind"] == "drive" and proof["not_drivable"]) or (item is not None and item["result"] != "unverified"):
+        if (proof["kind"] == "drive" and proof["not_drivable"]) or (item is not None and item["result"] == "passed"):
             continue
         blocked.append(f"{label}: " + (f"{item['observation']} Blocker: {item['evidence']}" if item is not None
                                                    else "the verifier reported no result for it."))

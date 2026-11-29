@@ -916,72 +916,15 @@
             "pattern": "\\S",
             "title": "Evidence",
             "type": "string"
-          },
-          "weight": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/Weight"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The failure's path, likelihood and cost for a failed result, otherwise null."
           }
         },
         "required": [
           "criterion",
           "result",
           "observation",
-          "evidence",
-          "weight"
+          "evidence"
         ],
         "title": "VerifyCriterion",
-        "type": "object"
-      },
-      "Weight": {
-        "additionalProperties": false,
-        "properties": {
-          "path": {
-            "anyOf": [
-              {
-                "pattern": "\\S",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Concrete inputs and state that reach the finding, or null if none. Name any unusual event here.",
-            "title": "Path"
-          },
-          "likelihood": {
-            "enum": [
-              "every run",
-              "some runs",
-              "only after a named unusual event"
-            ],
-            "title": "Likelihood",
-            "type": "string"
-          },
-          "cost": {
-            "enum": [
-              "wrong merge",
-              "lost work",
-              "halted run",
-              "wasted spend",
-              "misleading text"
-            ],
-            "title": "Cost",
-            "type": "string"
-          }
-        },
-        "required": [
-          "path",
-          "likelihood",
-          "cost"
-        ],
-        "title": "Weight",
         "type": "object"
       }
     },

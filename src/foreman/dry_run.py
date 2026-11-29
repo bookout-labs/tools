@@ -125,7 +125,7 @@ class ScriptHandler:
         if node == "verify":
             return Outcome("ran", {"tested_head": WorkState.model_validate(state.get("work") or {}).published_head, "criteria": [{
                 "criterion": label, "result": "passed",
-                "observation": "The scripted drive used the change.", "evidence": "captures/scripted.txt", "weight": None}
+                "observation": "The scripted drive used the change.", "evidence": "captures/scripted.txt"}
                 for label in self.criteria(state)]}, usage=SCRIPTED_USAGE)
         if node == "review":
             if QUESTIONS["a"] not in instruction:

@@ -265,7 +265,7 @@ def verify_reply(args):
     if not args[-1].startswith(stage_text("verify")):
         return None
     state = json.loads(args[-1].split("Delivery state:\n")[1])
-    return {"tested_head": state["work"]["published_head"], "criteria": [{"criterion": label, "weight": None, "result": "passed",
+    return {"tested_head": state["work"]["published_head"], "criteria": [{"criterion": label, "result": "passed",
             "observation": "The scripted drive used the change.", "evidence": "captures/scripted.txt"}
             for label, _ in PlanState.model_validate(state["plan"]).build_criteria()]}
 
@@ -3228,7 +3228,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
 
     def test_an_unverified_criterion_stops_and_ready_after_the_fix_resumes_at_drive(self):
         """VF2's recovery: criterion_unverified names its blocker, and Ready added again after the fix drives the head again."""
-        blocked = {"tested_head": HEAD, "criteria": [{"criterion": EMPTY_SLICE["criteria"][0]["text"], "weight": None, "result": "unverified",
+        blocked = {"tested_head": HEAD, "criteria": [{"criterion": EMPTY_SLICE["criteria"][0]["text"], "result": "unverified",
                                                       "observation": "The app did not start.",
                                                       "evidence": "The verify skill names no start command."}]}
         halted = self.walk([{"triage": "plan"}, {"implementation": "built"}, blocked])
@@ -3245,7 +3245,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
 
     def test_a_moved_base_reviews_the_head_again_with_its_verify_evidence(self):
         # Merge returns a known checked head to Review. Verify doesn't drive it again, and Review keeps its evidence.
-        evidence = {"tested_head": HEAD, "criteria": [{"criterion": EMPTY_SLICE["criteria"][0]["text"], "weight": None, "result": "passed",
+        evidence = {"tested_head": HEAD, "criteria": [{"criterion": EMPTY_SLICE["criteria"][0]["text"], "result": "passed",
                                                        "observation": "The list showed items.", "evidence": "captures/items.png"}]}
         # Doctor admits only a base that tracks the verify skill, so every run drives Verify; S21 removes the no_skill route.
         self.github, self.prompts = FakeGitHub(), []

@@ -63,10 +63,12 @@ The default model order for each stage is in `src/foreman/models.toml`. Set `FOR
 Review keeps configured order within the preferred and contributing-family groups. A fresh invocation may review with the builder's own model, including a one-model configuration. The accepted attempt and round record the reviewer, contributing models, same-family flag, and fallback reason. The posted review includes that saved evidence, including after a posting retry.
 
 Every round reviews the full PR diff from its pinned merge base to its checked head.
-The reviewer cites committed locations and gives the severity, impact and evidence for
-each finding. Foreman posts a COMMENT for each report. Only concrete P0 or P1 correctness,
-security or scope defects send the same PR back for repair. Other findings remain advisory.
-Honor applicable settled rulings.
+The reviewer cites committed locations and gives the impact and evidence for each finding.
+Review and the independent plan check weigh findings in their original sessions by concrete path,
+likelihood and cost. Foreman applies the finding table and checks the required evidence and
+applicable settled rulings. A blocking review finding sends the same PR back for repair. A blocking
+plan check finding returns the plan to draft. Foreman posts each review as a COMMENT and carries
+plan check notes into the PR body.
 
 A PR or diff that cannot be read stops the run with `git_failed`. A failed GitHub review post stops it with `review_not_posted`. Invalid stage output gets one repair turn in the same session with the exact validation error, and a second invalid answer stops with `invalid_output`. Every stage shares one dispatch: a quota stop or missing CLI moves to the next qualified model, and the run halts with `worker_unavailable` (exit 75) only when none is left. Missing implementation provenance still stops with `no_reviewer`. The independent spec checker prefers a different model family from the accepted draft author. The record includes `halt_detail` for these stops.
 

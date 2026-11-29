@@ -481,7 +481,7 @@ stages:
       SC4: {given: A listed path that is a directory or symlink or cyclic parent dependencies, expect: Common validator rejects both and the final allowed rejection reports spec_cap.}
       SC5: {given: The model clears a validated plan with no human response, expect: Proceed without a manual approval step. A foreman stop comment under the human's identity ends the run cancelled before implementing or filing.}
       SC6: {given: A one-slice plan that needs a change to the repository's check command, expect: "The plan becomes a parent with the check command change as its own slice. Check routes it validated_parent and file_children files that slice with Ready and the feature with a dependency on it. The check command change runs as its own run, checked by the base's unchanged check, and its merge admits the feature."}
-      SC7: {given: "A checker finds that a validated slice dictates a code expression", expect: "An issue excerpt or pinned file citation that Foreman verifies returns the plan to draft. A missing or unmatched citation leaves an advisory note and the plan proceeds."}
+      SC7: {given: "A checker finds that a validated slice dictates a code expression", expect: "A blocking weight and a verified issue excerpt or pinned file citation return the plan to draft. A note weight or a missing or unmatched citation leaves an advisory note and the plan proceeds."}
       FS1: {given: A child issue or link write times out, expect: Adopt the matching result once and complete missing links. Report publication_unreconciled if the write cannot be confirmed.}
       FS2: {given: A clear plan of two feature slices with a dependency, expect: "File and link both as part of the parent batch, then build and check the combined change on one branch through one PR."}
     decisions: [D3, D7, D8, D9]
@@ -491,7 +491,7 @@ stages:
     title: Build and publish the change
     purpose: Publish exactly the tree that passed the repository check, the accepted tests and the mutation check.
     scope: Exclusive target_checkout inside the attempt container, the related repository checkouts read-only, candidate issue, attempt parent, owned branch and matching PR. No direct base-branch writes.
-    entry: Spec clears one slice, verify reports a blocking criterion failure or a moved head, review reports a blocking finding or a moved head, or merge returns a verified repair route.
+    entry: Spec clears one slice, verify reports a failed criterion or a moved head, review reports a blocking finding or a moved head, or merge returns a verified repair route.
     worker: builder
     model_policy: nodes.implement
     instructions:
@@ -619,9 +619,9 @@ stages:
       schema: foreman.stage_output.VerifyOutput
       fields: [tested_head, criteria]
       consumers: [review, implement, operator]
-      outcomes: {posted: No blocking or unverified drivable criterion, failed: A criterion has a blocking failure, unverified: A drivable criterion is unverified, head_moved: The PR head moved after publication, cancelled: The human posted a stop, halted: Verify stopped}
+      outcomes: {posted: Every drivable criterion passed, failed: A criterion failed, unverified: A drivable criterion is unverified, head_moved: The PR head moved after publication, cancelled: The human posted a stop, halted: Verify stopped}
     steps:
-      drive: {actor: Verifier, action: "Drive the changed flow at the published head with the contract's verify skill", result: "Each criterion has evidence. Failed criteria are weighed in the same session. A stop can end the drive before the call.", owner: drive, check: VF1}
+      drive: {actor: Verifier, action: "Drive the changed flow at the published head with the contract's verify skill", result: "Each criterion passed, failed or unverified with evidence, or a stop that Foreman read before the call", owner: drive, check: VF1}
       post: {actor: Foreman, action: Post the evidence comment and route on the verdict, result: Observed GitHub comment bound to the tested head and the typed verdict, owner: post, check: VF2}
     transitions:
       - [__start__, drive, null]
@@ -641,7 +641,7 @@ stages:
       - Drive the combined head once for a feature batch. Plain code requires a verdict for each drivable criterion of each child before Review. Test and Verify reports name batch criteria as "#<child issue number> criterion <1-based position>" so matching criterion text cannot stand in for another child's proof.
       - The verifier never edits, commits, pushes, approves or merges. It writes captures and scratch files to its attempt scratch. Foreman checks after the drive that the tracked and untracked non-ignored files are unchanged at the published head.
       - Every criterion gets an observed result. Missing proof is unverified, never passed. A blocked app, harness or capture is reported with the criteria it leaves unverified.
-      - A criterion failure goes to implement and counts toward the failed-check cap only when the finding table says blocking. Other failures stay as notes in the PR evidence. A drivable criterion that is unverified stops with criterion_unverified. A criterion the plan marked not drivable, with a reason, may remain unverified.
+      - The verdict routes (verify A, D11, item 14). A failed criterion goes to implement with its evidence and counts toward implement's failed-check cap. A drivable criterion that is unverified stops the run with criterion_unverified. A criterion the plan marked not drivable, with a reason, does not block. Review sees only a head whose drivable criteria all passed.
       - A contract criterion's test or drive uses the related repository's real service, started from the contract at the pinned commit, or its recorded contract at that commit (item 13). A mock of that boundary never proves it.
       - Doctor's quick check requires a verify skill, so every admitted repository has one.
       - The evidence names the tested head. If the head moved before posting, Foreman posts the evidence marked stale for the tested head, then exits head_moved.
@@ -718,7 +718,7 @@ stages:
       - A feature batch gets one review round of the full parent PR per reviewed head, with all the children's proof in the Verify report. Review can still return blocking findings to the parent build.
       - "Every round runs three passes over the full current PR, each in a fresh session (item 17). Pass (a), against the issue text and not the plan, asks whether the change delivers the issue, and only the issue. Foreman wrote a child issue's text from the plan, so for a child pass (a) also gets the parent issue's text. Pass (b) asks what the change breaks beyond the diff in callers, data and security. Pass (c) asks whether it is a fix or a patch: does it remove the cause, or add a guard, retry, wrapper or flag the plan did not name, duplicate existing code or ignore the repository's pattern? The three passes post together as one report."
       - >-
-        After each review, spec-check or verify pass returns findings, Foreman sends the same session one weighing turn with the rules and table.
+        After each review pass or plan check returns findings, Foreman sends the same session one weighing turn with the rules and table.
         For each finding the session restates the concrete inputs and state that reach it, the likelihood and the cost.
         A missing path always makes it a note. When the path requires an unusual event, name that event in the path.
         Foreman applies this fixed table, then checks the evidence required by that pass. Only blocking findings can start a fix round. The rest travel with the PR.
@@ -733,7 +733,7 @@ stages:
       - Prior diffs or rulings are context and cannot carry review authority across heads.
       - Prefer a qualified model from a different family from the builders when their families are known. If none is available, use the next available qualified model in configured order, including the builder's family. Review has no availability rule of its own.
       - The missing optional tool record alone cannot be classified as a defect. A reviewer cannot approve or merge.
-      - Verify evidence is context. Review runs on a head with no blocking criterion failure or unverified drivable criterion.
+      - Verify evidence is context. Review runs only on a head whose drivable criteria all passed.
       - A review question is bound to the head and finding and posts its reply marker like every other gate (item 18).
     failure_and_resume:
       halts: [review_cap, review_not_posted, env_unavailable, git_failed, publication_unreconciled]
@@ -754,7 +754,7 @@ stages:
       RV9: {given: The reviewer asks about a disputed rule and the human replies on the issue, expect: "The question is bound to head and finding, posts its reply marker, and the reply resumes review."}
       RV10: {given: One review round, expect: "Three fresh sessions, one per fixed question, one diff command and no per-file read list, and one posted report."}
     decisions: [D1, D5, D7, D8, D11, D13]
-    warp: {equivalent: Reviewing and revision routing, page: https://docs.warp.dev/factories/use-cases/code-review/, also: [https://docs.warp.dev/factories/blueprints/routes/], divergence: "Warp's review checks the change against the issue's acceptance criteria and runs current-head validation from a review-policy skill, and its verdict is advisory for a human who merges. Foreman fixes three questions, has plain code run each demonstration, and routes P0 or P1 itself because no person merges (merge B) and models favour their own output."}
+    warp: {equivalent: Reviewing and revision routing, page: https://docs.warp.dev/factories/use-cases/code-review/, also: [https://docs.warp.dev/factories/blueprints/routes/], divergence: "Warp's review checks the change against the issue's acceptance criteria and runs current-head validation from a review-policy skill, and its verdict is advisory for a human who merges. Foreman fixes three questions, has plain code run each demonstration, and uses the finding table and evidence to route blocking findings itself because no person merges (merge B) and models favour their own output."}
 
   merge:
     title: Queue, confirm and, if needed, revert the merge

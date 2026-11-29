@@ -76,7 +76,7 @@ OWNERS = (
         review_run_id="review-run", review_receipt={"id": 12, "commit_id": "b" * 40, "state": "COMMENTED"}),
         frozenset(ReviewState.model_fields), 8, {}),
     OwnerCase("verify", VerifyState(outcome="posted", tested_head="b" * 40, criteria=[{
-        "criterion": "The page lists items.", "weight": {"path": "The user opens the list containing items.", "likelihood": "every run", "cost": "wrong merge"}, "result": "failed", "observation": "The list was empty.",
+        "criterion": "The page lists items.", "result": "failed", "observation": "The list was empty.",
         "evidence": "captures/items.png"}], stale=True, evidence_url="https://github.com/a/b/pull/7#issuecomment-91"), frozenset(VerifyState.model_fields), 21, {}),
 )
 

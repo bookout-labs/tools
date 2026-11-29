@@ -790,7 +790,6 @@ class VerifyCriterionRecord(TypedDict):
     result: VerifyResult
     observation: str
     evidence: str
-    weight: Weight | None
 
 
 class VerifyState(BaseModel, frozen=True, extra="forbid"):
@@ -1028,13 +1027,6 @@ class VerifyCriterion(RecordContract[VerifyCriterionRecord]):
     result: VerifyResult = Field(description="passed only on observed proof. Missing proof is unverified, never passed.")
     observation: TrimmedText = Field(description="What you did through the real user path and what you observed.")
     evidence: TrimmedText = Field(description="Where the capture or log is saved in your attempt scratch, or the blocker.")
-    weight: Weight | None = Field(description="The failure's path, likelihood and cost for a failed result, otherwise null.")
-
-    @model_validator(mode="after")
-    def weight_matches_result(self) -> Self:
-        if (self.result == "failed") != (self.weight is not None):
-            raise ValueError("Only a failed criterion carries a finding weight.")
-        return self
 
 
 class VerifyOutput(StageOutput):

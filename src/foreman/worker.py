@@ -190,7 +190,7 @@ class CliWorker:
         plan = state.get("dispatch_plan")
         plan = DispatchPlan.model_validate(plan) if plan else None
         weigh = plan.weigh if plan else None
-        edit, drive = node in ("implement", "implement_tests"), node == "verify" and not weigh
+        edit, drive = node in ("implement", "implement_tests"), node == "verify"
         kept = None
         if drive:
             run = RunState.model_validate(state.get("run") or {})
