@@ -1,5 +1,4 @@
-"""Merge: arm the reviewed checked head, observe GitHub's merge result, confirm it in production, then release dependents or
-file the revert, and report it."""
+"""Arm, observe and confirm the reviewed head, then release dependents or file the revert."""
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -19,6 +18,7 @@ from foreman.review_round import ReviewRound, history
 from foreman.stage_output import HumanPrompt, StoredSlice, merge_marker, spec_digest
 from foreman.state import DeliveryState, DeliveryUpdate, ReviewState, WorkState, pull_request_number
 from foreman.steps import StageInput, StageRun, cancel, hand_fixes, human_stop, merge_authorization, merge_authorized
+from foreman.studio.production import pending_release
 from foreman.workspace import LargePlan
 
 HALTS = [Halt.merge_held, Halt.merge_not_armed, Halt.readiness_unavailable, Halt.merged_unreviewed, Halt.production_unconfirmed]
@@ -45,7 +45,6 @@ class Reviewed:
 
     @property
     def report(self) -> tuple[ReviewRound | None, int | None]:
-        """The last posted report and the number of the pull request it reviewed."""
         rounds = history({"rounds": self.state["review"].review_findings}).rounds
         return (rounds[-1] if rounds else None), pull_request_number(self.state)
 
@@ -78,8 +77,7 @@ class Reviewed:
 
     def repair(self, merge: MergeState, detail: str, moved: str | None = None, *,
                conflict: bool = False, fresh_base: bool = False) -> DeliveryUpdate:
-        """Implement repairs the owned pull request with GitHub's evidence, after fetching a moved owned head. On a confirmed
-        conflict with the base, the evidence tells prepare to make the base merge."""
+        """Route GitHub's evidence to implementation, which fetches a moved head or merges a conflicting base."""
         if self.large_plan and (conflict or fresh_base):
             return self.halt(merge, Halt.merge_not_armed, f"{detail} Cancel and reconcile a fresh base before admitting the plan again.")
         work, review = self.state.get("work", WorkState()), self.state["review"]
@@ -181,7 +179,10 @@ def observe(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                                 or not merge_authorized(state, pr.number, head, report.base)):
             return pull.halt(merge.model_copy(update={"observed_head": pr.head.sha}), Halt.merged_unreviewed,
                              f"GitHub merged PR #{pr.number} at {pr.head.sha} without the required review and authorization.")
-        return {**late, "stop": "merged", "merge": merge.model_copy(update={"status": "merged", "merge_commit_sha": pr.merge_commit_sha or ""})}
+        sha = pr.merge_commit_sha or ""
+        if pending_release(state["run"], run.workspace, sha):
+            pull.wait(MergeWait(step="observe", detail=f"PR #{pr.number} merged at {sha}. Waiting for the Studio release."))
+        return {**late, "stop": "merged", "merge": merge.model_copy(update={"status": "merged", "merge_commit_sha": sha})}
     if observation.outcome == "closed":
         return {"stop": "closed", "merge": merge.model_copy(update={"status": "closed"})}
     if observation.outcome == "retargeted" or pr.number != number:
@@ -224,7 +225,6 @@ def observe(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
 
 
 def confirm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
-    """Run the contract's production check against the merge commit. The check itself waits for the deploy, within its time limit."""
     merge, target = state.get("merge", MergeState()), state["run"]
     text = run.workspace.tracked_file(target.base_sha, CONTRACT_PATH)
     assert text is not None, "Admission validated the contract at the pinned base."

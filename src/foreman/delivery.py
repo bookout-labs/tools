@@ -119,16 +119,16 @@ def compile_delivery(
     def dispatch_run(name: DispatchStage, state: DeliveryState, owned: str = "") -> DispatchRun:
         def prepare_plan() -> DispatchPlanRecord:
             models = STAGES[name].models(name, state, config)
-            suffix, target, scope = STAGES[name].prepare(state, run.workspace, run.forge)
+            prepared = STAGES[name].prepare(state, run.workspace, run.forge)
             methods_text, methods, read_roots = stage_methods(name, state, methods_root, run.workspace) if methods_root is not None else ("", [], [])
             # Every worker reads the related checkouts and none writes them.
-            read_roots = [*read_roots, *(related.checkout for related in state.get("related", []))]
+            read_roots += [*(str(root) for root in prepared.read_roots), *(related.checkout for related in state.get("related", []))]
             instruction = prompts[name]
             if methods_text:
                 instruction += f"\n\nApply the methods listed below. Do not start subagents.\n\n{methods_text}"
-            return DispatchPlan(models=[model.name for model in models], instruction=instruction + suffix,
-                                methods=methods, read_roots=read_roots, target=target,
-                                scope=scope.record() if scope else None).record()
+            return DispatchPlan(models=[model.name for model in models], instruction=instruction + prepared.instruction,
+                                methods=methods, read_roots=read_roots, target=prepared.target,
+                                scope=prepared.scope.record() if prepared.scope else None).record()
 
         def validate(plan: DispatchPlanRecord, model: str, output: dict[str, object]) -> None:
             try:

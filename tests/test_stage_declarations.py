@@ -108,8 +108,7 @@ class StageDeclarationsTest(unittest.TestCase):
                     return {**row.accept(output, context), "research": "Row accepted"}
 
                 def prepare(state, workspace, forge):
-                    _, target, scope = row.prepare(state, workspace, forge)
-                    return "\nRow instruction", target, scope
+                    return replace(row.prepare(state, workspace, forge), instruction="\nRow instruction")
 
                 with patch.dict(STAGES, {name: replace(row, prepare=prepare, accept=accept)}):
                     result = walk(dispatch, slice=None) if name in {"research", "spec"} else walk(dispatch)

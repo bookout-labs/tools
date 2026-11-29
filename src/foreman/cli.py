@@ -220,6 +220,7 @@ def main(
     receive = commands.add_parser("receive", help="receive the App's webhook deliveries and run what accept answers")
     receive.add_argument("--port", type=int, default=PORT)
     receive.add_argument("--host", default="127.0.0.1")
+    receive.add_argument("--managed", action="store_true", help="wait for delivery completion on the Studio's private listener")
 
     args = parser.parse_args(argv)
     store = checkpoint or checkpoint_store()
@@ -290,8 +291,11 @@ def main(
             secret = webhook_secret()
             runs.fill()
             forge = live_run.forge if live_run is not None else LiveForge()
-            server = listener((args.host, args.port), secret, runs, run_foreman,
-                              lambda answer: started_by(answer, forge, store), forge)
+            address = (args.host, args.port)
+            def released(answer: Accepted) -> list[str]:
+                return started_by(answer, forge, store)
+            server = (listener(address, secret, runs, run_foreman, released, forge, managed=True) if args.managed
+                      else listener(address, secret, runs, run_foreman, released, forge))
         except (OSError, ValueError) as exc:
             print(f"cannot receive deliveries: {exc}", file=sys.stderr)
             return 1

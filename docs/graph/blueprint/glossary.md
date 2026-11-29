@@ -78,3 +78,7 @@
 | Revert run | The run of a Ready revert issue that merge.revert files. Its slice has kind revert, which only merge.revert sets, and carries the merge commit SHA it undoes. Admission accepts a revert slice only on the issue the App filed for a revert recorded on a Foreman run. It is not a feature run: it skips acceptance tests and the mutation sample, and it may lose tests while it changes only files the reverted merge commit changed. |
 | CARR record layer | The owner's team record and doctrine store. It supplies authorized team context to the coordinator or personal agent. Foreman never reads it. |
 | T3 Code | The desktop app that hosts the coordinator or personal agent and its conversation context. Foreman never reads it. |
+
+**Studio release.** A tools main SHA selected after the merge queue drains. Its receiver handles the two scratch repositories during the release smoke. After a pass, the Studio drains and switches production, publishes an annotated delivery tag, and replays the durable inbox.
+
+**Studio production receipt.** The live receiver SHA paired with its passing smoke and annotated tag. Tools confirms a merge when that SHA equals or contains the merge commit in its history.

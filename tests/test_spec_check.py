@@ -383,7 +383,7 @@ class SpecCheckTests(unittest.TestCase):
         self.assertEqual((ended["halt"], ended["halt_detail"].split(":")[0], ended["steps"]), ("invalid_output", "foreign_repository", ["spec.validate"]))
         dispatch.assert_not_called()
         workspace = Mock(**{"root.resolve.return_value": "/state/foreman/runs/a/b/8"})
-        instruction = " ".join((stage_text("spec_check") + STAGES["spec_check"].prepare(state, workspace, forge)[0]).split())
+        instruction = " ".join((stage_text("spec_check") + STAGES["spec_check"].prepare(state, workspace, forge).instruction).split())
         for text in ("the pinned target and related repository checkouts",
                      f"a/api at {'c' * 40}: {related.checkout}"):
             self.assertIn(text, instruction)

@@ -31,13 +31,12 @@ from foreman.release import release
 from foreman.runner import SavedRun, issue_thread, saved_run
 from foreman.state import CheckpointVersionError, checkpoint_store
 from foreman.status import shows
-from foreman.smoke import SmokeVerdict, smoke_verdict
-from foreman.smoke_ownership import HumanSessionMissing, add_ready, cleanup_smoke, create_smoke_issue, human_session, smoke_lock
+from foreman.smoke import RELEASE_PROOF, SMOKE_TARGETS, SmokeVerdict, smoke_verdict, t1_unavailable
+from foreman.smoke_ownership import HumanSessionMissing, add_ready, cleanup_smoke, create_smoke_issue, human_session, smoke_lock, studio_smoke_lock
 from foreman.usd import BudgetUsd
 from foreman.workspace import WorktreeInspectionFailed, changed_paths, lock_file
 
-SMOKE_REPO = "bookout-labs/foreman-smoke"
-SMOKE_TARGETS = (SMOKE_REPO, "bookout-labs/foreman-smoke-npm")
+SMOKE_REPO = SMOKE_TARGETS[0]
 # The most both runs may spend together. Each target's repository variables cap one run at 1,000,000 tokens and $1.25,
 # the measured two-round worst case plus a margin, so the two caps add up to more than these totals.
 SMOKE_TOKEN_CAP = 1_500_000  # Two review rounds measured 709,054 and 827,368 tokens.
@@ -249,6 +248,9 @@ def _run_smoke(directory: Path, deadline: float, repo: str) -> tuple[int, int | 
                 wait_for_run(thread, deadline)
                 shown = shows(forge, repo, issue, STOPPED_LABEL if result.get("halt") else DONE_LABEL)
                 verdict = checkpoint_verdict if shown else SmokeVerdict(1, "status.issue", "GitHub issue status")
+                if (shown and saved.woken and not result.get("halt") and result["stop"] == "merged"
+                        and (verdict.exit_code == 0 or verdict.exit_code == 78 and t1_unavailable(result))):
+                    print(RELEASE_PROOF + json.dumps([repo, commit, verdict.exit_code]), flush=True)
         print(f"smoke stop {result['stop']}; head {result['checks'].verified_head}; merge {result.get('merge')}", flush=True)
     except (AssertionError, KeyError, CredentialFailure, ForgeError, HumanSessionMissing, OSError, sqlite3.Error,
             subprocess.SubprocessError, ValueError, WorktreeInspectionFailed) as exc:
@@ -263,6 +265,17 @@ def _run_smoke(directory: Path, deadline: float, repo: str) -> tuple[int, int | 
 
 def smoke_command() -> int:
     """Own the scratch directory and the smoke's own process group across every exit. The run's processes are the receiver's."""
+    if os.environ.get("FOREMAN_STUDIO_RELEASE_SMOKE") == "1":
+        return _launch_smoke()
+    try:
+        with studio_smoke_lock():
+            return _launch_smoke()
+    except ForgeError as exc:
+        print(str(exc), file=sys.stderr, flush=True)
+        return 78
+
+
+def _launch_smoke() -> int:
     deadline = time.monotonic() + len(SMOKE_TARGETS) * SMOKE_SECONDS + GRACE_SECONDS
     with (tempfile.TemporaryDirectory(prefix="foreman-smoke-") as directory, signals_end_foreman(),
           owned_group([sys.executable, "-m", "foreman.smoke_command", directory, str(SMOKE_SECONDS)], grace=1) as process):
