@@ -9,7 +9,8 @@ from langgraph.graph.state import CompiledStateGraph
 from foreman.config import family
 from foreman.contracts import InvalidOutput
 from foreman.dispatch import DISPATCH
-from foreman.github import BATCH_CHILD, READY_LABEL, RUN_LABELS, ForgeError, find_or_create_issue, marked, render_slice_body, reread, run_label
+from foreman.github import (BATCH_CHILD, READY_LABEL, RUN_LABELS, ForgeError, PublicationReadFailed, find_or_create_issue,
+                            marked, render_slice_body, reread, run_label)
 from foreman.outcomes import Halt, stopped
 from foreman.spec_check import SpecHistory
 from foreman.stage_output import (
@@ -148,7 +149,7 @@ def file_children(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         try:
             write()
         except ForgeError as exc:
-            if exc.rejected:
+            if isinstance(exc, PublicationReadFailed) or exc.rejected:
                 raise
             return reread(observe, lagging=(lambda found: not found) if exc.unanswered else None)
         return reread(observe, lagging=lambda found: not found)

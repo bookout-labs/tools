@@ -94,6 +94,10 @@ class VariablesUnreadable(ForgeError):
     pass
 
 
+class PublicationReadFailed(ForgeError):
+    """A preflight read failed before the publication could send a write."""
+
+
 class CommandFailed(ForgeError):
     pass
 
@@ -769,7 +773,8 @@ class LiveForge:
     def ensure_label(self, repo: str, name: str, color: str, *, observe: GitHubRead | None = None) -> None:
         """Create the label only when it is missing, so an existing label keeps its color."""
         repo, name = (redact(value) for value in (repo, name))
-        if (observe(lambda: self.has_label(repo, name)) if observe else self.has_label(repo, name)):
+        if (self._publication_preflight(lambda: self.has_label(repo, name), observe)
+                if observe is not None else self.has_label(repo, name)):
             return
         try:
             self._run_command(repo, ["gh", "api", f"repos/{repo}/labels", "--method", "POST", "-f", f"name={name}", "-f", f"color={color}"])
@@ -876,7 +881,7 @@ class LiveForge:
 
     def add_sub_issue(self, repo: str, number: int, child: int) -> None:
         repo = redact(repo)
-        identity = reread(lambda: self._read(repo, IssueIdentity, ["gh", "api", f"repos/{repo}/issues/{child}"]))
+        identity = self._publication_preflight(lambda: self._read(repo, IssueIdentity, ["gh", "api", f"repos/{repo}/issues/{child}"]), reread)
         self._run_command(repo, [
             "gh", "api", f"repos/{repo}/issues/{number}/sub_issues",
             "--method", "POST", "-F", f"sub_issue_id={identity.id}",
@@ -919,11 +924,18 @@ class LiveForge:
 
     def add_blocker(self, repo: str, number: int, blocker: int) -> None:
         repo = redact(repo)
-        identity = reread(lambda: self._read(repo, IssueIdentity, ["gh", "api", f"repos/{repo}/issues/{blocker}"]))
+        identity = self._publication_preflight(lambda: self._read(repo, IssueIdentity, ["gh", "api", f"repos/{repo}/issues/{blocker}"]), reread)
         self._run_command(repo, [
             "gh", "api", f"repos/{repo}/issues/{number}/dependencies/blocked_by",
             "--method", "POST", "-F", f"issue_id={identity.id}",
         ])
+
+    @staticmethod
+    def _publication_preflight(read: Callable[[], ReadResult], observe: GitHubRead) -> ReadResult:
+        try:
+            return observe(read)
+        except ForgeError as exc:
+            raise PublicationReadFailed(str(exc), exc.status, rate_limited=exc.rate_limited) from exc
 
     def blockers(self, repo: str, number: int) -> list[IssueBlocker]:
         return self._dependencies(repo, number, "blocked_by")

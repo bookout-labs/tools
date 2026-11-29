@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from foreman.contract import CONTRACT_PATH
-from foreman.github import ForgeError, owned_comments
+from foreman.github import ForgeError, LiveForge, owned_comments
 from foreman.stage_output import spec_digest
 import test_runner
 from test_runner import BUILDER, CONSUMER, FakeGitHub
@@ -142,6 +142,19 @@ class StageRecoveryTest(unittest.TestCase):
                 self.assertEqual(sum(call.args[-1] == 101 for call in writes.call_args_list), 1)
                 if stop == "children_filed":
                     self.assert_children_filed()
+
+    def test_exhausted_link_preflight_does_not_wait_for_a_write_it_never_sent(self):
+        self.github = FakeGitHub(["Ready"])
+        forge = LiveForge()
+        unavailable = ForgeError("Bad gateway", 502)
+        with (patch.object(self.github, "add_sub_issue", side_effect=forge.add_sub_issue),
+              patch.object(forge, "_run_command", side_effect=[unavailable, unavailable]) as github,
+              patch("foreman.github.sleep") as sleep):
+            result = self.walk(PLAN)
+        self.assertEqual(result["stop"], "publication_unreconciled")
+        self.assertEqual(github.call_count, 2)
+        self.assertTrue(all("POST" not in call.args[1] for call in github.call_args_list))
+        sleep.assert_called_once_with(30)
 
     def test_an_unanswered_github_read_that_would_halt_git_failed_is_re_read_once(self):
         down = ForgeError("Bad gateway", 502)
