@@ -91,6 +91,8 @@ def snapshot_result(snapshot: StateSnapshot) -> DeliveryResult:
                                     "models_used": {**values.get("models_used", {}), **prompt.models_used},
                                     "path": [*values["path"], *prompt.path],
                                     "attempts": [*values.get("attempts", []), *prompt.attempts]})
+    if values.get("halt_detail") == "":
+        values = {key: value for key, value in values.items() if key != "halt_detail"}
     return read_delivery_state({**values, "stop": values.get("stop", "")})
 
 
@@ -143,15 +145,20 @@ class AnswerError(RuntimeError):
     """An answer cannot be applied to this checkpoint's question."""
 
 
-def halted_step(graph: Graph, saved: StateSnapshot, stage: str) -> tuple[str, list[str]]:
+def halted_step(graph: Graph, saved: StateSnapshot, stage: str, thread: str, presentation: RunPresentation | None) -> tuple[str, list[str]]:
     """Locate the saved input of the step that halted, along this run's checkpoint history."""
     before = saved
     while before.parent_config is not None:
         before = graph.get_state(before.parent_config)
         if before.next == (stage,) and isinstance(nested := before.tasks[0].state, dict):
+            require_schema_version(before.values, thread)
+            if presentation is not None:
+                presentation.restore(before)
             for snapshot in graph.get_state_history(nested):
                 for task in snapshot.tasks:
                     if is_dict(task.result) and task.result.get("halt"):
+                        if task.result["halt"] == Halt.criterion_unverified:
+                            return "verify.drive", before.values["path"]
                         path = [*before.values["path"], *snapshot.values["path"]]
                         return f"{stage}.{task.name}", path
     return "", list(saved.values.get("path", []))
@@ -643,13 +650,13 @@ def run_live_delivery(
         early_status: Status | None = None
         # Reads, wakes and saved halts need no methods. Only a call into the graph can make a worker call.
         graph = compile_delivery(reporting, pinned, run=run, checkpointer=saver)
-        def invoke(graph_input: DeliveryGraphState | Command[str] | None, *, resume_at: str = "",
+        def invoke(graph_input: DeliveryGraphState | Command[str] | None, *, resumed_step: tuple[str, tuple[str, ...]] | None = None,
                    restart: tuple[RunnableConfig, DeliveryGraphUpdate | Command[str], str | None] | None = None) -> None:
             """Every continuation into the graph can make a worker call, so it runs with the run's pinned skills (rules.skills).
             A restarted stage's update is saved only once they are exported."""
             nonlocal early_result
             try:
-                methods = compile_delivery(reporting, pinned, run=run, checkpointer=saver, scratch=Path(scratch), resume_at=resume_at)
+                methods = compile_delivery(reporting, pinned, run=run, checkpointer=saver, scratch=Path(scratch), resumed_step=resumed_step)
             except SkillMissing as exc:
                 assert start is not None
                 skill_halt: DeliveryGraphUpdate = {"schema_version": SCHEMA_VERSION, **halted(Halt.skill_missing, str(exc), "admit"), "stop": exc.halt,
@@ -768,7 +775,8 @@ def run_live_delivery(
                 plan = plan.model_copy(update={"human_qa": [*plan.human_qa, HumanAnswer(
                     stage="merge", question=prompt.question, answer=answer, revision=prompt.revision)]})
             invoke(None, restart=(saved.config, {"plan": plan, "merge": saved_values.get("merge", MergeState()),
-                                                "steps": saved_values.get("steps", [])}, None))
+                                                "steps": saved_values.get("steps", []), "halt": None, "halt_detail": "",
+                                                "stop": "none"}, "review"))
         elif starting:
             assert start is not None
             update: dict[str, object] = {"start": start}
@@ -777,12 +785,18 @@ def run_live_delivery(
             previous = graph.get_state(saved.parent_config) if interrupted and saved.parent_config else saved
             restart = None
             resume_at = ""
+            resume_steps = tuple(saved_values.get("steps", []))
             stop: DeliveryUpdate = {}
             if previous.values.get("halt") in RESUMABLE_HALTS:
                 stage = saved_stage(graph, config, previous)
                 assert stage is not None
-                resume_at, path = halted_step(graph, previous, stage)
+                resume_at, path = halted_step(graph, previous, stage, thread, presentation)
                 entry = SPEC_ENTRIES[saved_values["plan"].triage] if stage == "spec" else STAGE_ENTRIES[stage]
+                if resume_at == "merge.observe" and saved_values.get("halt") in RESUMABLE_HALTS:
+                    # Reconcile an arm whose observation failed before carrying on with merge.
+                    resume_at = "merge.arm"
+                    merge = saved_values.get("merge", MergeState())
+                    update["merge"] = merge.model_copy(update={"status": None})
                 if resume_at and resume_at != f"{stage}.{entry}":
                     steps = [*saved_values.get("steps", []), f"{stage}.{entry}"]
                     step = next(iter(saved_values.get("path", [])[-1:]), entry)
@@ -801,6 +815,7 @@ def run_live_delivery(
                         rewrite(resumed_state, None)
                         if saved_values.get("halt") in RESUMABLE_HALTS:
                             update["steps"] = steps
+                            resume_steps = tuple(steps)
                 if saved_values.get("halt") in RESUMABLE_HALTS:
                     update.update(halt=None, halt_detail=stop.get("halt_detail", ""), stop="", path=Overwrite(path))
                 if not interrupted:
@@ -811,7 +826,8 @@ def run_live_delivery(
                 if interrupted:
                     run.workspace.remove_leftover_containers()
                 taken = [value for _, channel, value in (prior.pending_writes or []) if channel == RESUME] if prior else []
-                invoke(Command(update=update, resume=taken[-1] if taken else None), resume_at=resume_at, restart=restart)
+                invoke(Command(update=update, resume=taken[-1] if taken else None),
+                       resumed_step=(resume_at, resume_steps) if resume_at else None, restart=restart)
 
         saved = _asked(graph, saver, config)
         result = early_result if early_result is not None else snapshot_result(saved)

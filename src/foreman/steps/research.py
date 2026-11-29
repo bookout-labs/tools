@@ -1,6 +1,6 @@
 """Research: answer the issue's question from the pinned base and confirm one answer comment."""
 
-from langgraph.graph import END, START, StateGraph
+from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from foreman.dispatch import DISPATCH
@@ -57,11 +57,11 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
         return "halted" if state.get("halt") else "cancelled" if state.get("stop") == "cancelled" else "answer"
 
     declarations: dict[str, object] = {"halts": [halt.value for halt in HALTS], "retries": {}}
-    return (StateGraph[DeliveryState, None, StageInput, DeliveryState](DeliveryState, input_schema=StageInput, output_schema=DeliveryState)
+    graph = (StateGraph[DeliveryState, None, StageInput, DeliveryState](DeliveryState, input_schema=StageInput, output_schema=DeliveryState)
             .add_node("answer", run.bind(answer))
             .add_node("post", run.bind(post))
-            .add_edge(START, run.entry("research"))
             .add_conditional_edges("answer", after_answer, {"answer": "post", "cancelled": END, "halted": END})
             .add_conditional_edges("post", lambda state: "halted" if state.get("halt") else "answered",
                                    {"answered": END, "halted": END})
-            .compile().with_config({"metadata": {"contract_id": "research", "stage_declarations": declarations}}))
+            )
+    return run.compile("research", graph, declarations)

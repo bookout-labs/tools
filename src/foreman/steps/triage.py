@@ -1,6 +1,6 @@
 """Triage: admit one issue against its pinned repository and route it to research or planning."""
 
-from langgraph.graph import END, START, StateGraph
+from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from foreman.contracts import InvalidOutput
@@ -98,11 +98,11 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
         return "cancelled" if state.get("stop") == "cancelled" else state["plan"].triage
 
     declarations: dict[str, object] = {"halts": [halt.value for halt in HALTS], "retries": {}}
-    return (StateGraph[DeliveryState, None, StageInput, DeliveryState](DeliveryState, input_schema=StageInput, output_schema=DeliveryState)
+    graph = (StateGraph[DeliveryState, None, StageInput, DeliveryState](DeliveryState, input_schema=StageInput, output_schema=DeliveryState)
             .add_node("admit", run.bind(admit))
             .add_node("route", run.bind(route))
-            .add_edge(START, run.entry("triage"))
             .add_conditional_edges("admit", lambda state: ended if (ended := outcome(state)) in ("not_ready", "cancelled", "halted") else "admitted",
                                    {"admitted": "route", "not_ready": END, "cancelled": END, "halted": END})
             .add_conditional_edges("route", outcome, dict.fromkeys(ROUTES, END))
-            .compile().with_config({"metadata": {"contract_id": "triage", "stage_declarations": declarations}}))
+            )
+    return run.compile("triage", graph, declarations)

@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 import time
 from typing import NoReturn
 
-from langgraph.graph import END, START, StateGraph
+from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import interrupt
 
@@ -297,14 +297,13 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
         return "halted" if state.get("halt") else state.get("stop", "")
 
     declarations: dict[str, object] = {"halts": [halt.value for halt in HALTS], "retries": {}}
-    return (StateGraph[DeliveryState, None, StageInput, DeliveryState](DeliveryState, input_schema=StageInput, output_schema=DeliveryState)
+    graph = (StateGraph[DeliveryState, None, StageInput, DeliveryState](DeliveryState, input_schema=StageInput, output_schema=DeliveryState)
             .add_node("arm", run.bind(arm))
             .add_node("observe", run.bind(observe))
             .add_node("confirm", run.bind(confirm))
             .add_node("release", run.bind(release))
             .add_node("revert", run.bind(revert))
             .add_node("report", run.bind(report))
-            .add_edge(START, run.entry("merge"))
             .add_conditional_edges("arm", route, {
                 "halted": "report", "cancelled": "report", "reviewable_head": "report", "repair": "report",
                 "armed": "observe", "already_armed": "observe", "closed_or_merged": "observe", "head_unverified": "observe"})
@@ -315,4 +314,5 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
             .add_conditional_edges("release", route, {"released": "report", "halted": "report"})
             .add_conditional_edges("revert", route, {"reverted": "report", "halted": "report"})
             .add_edge("report", END)
-            .compile().with_config({"metadata": {"contract_id": "merge", "stage_declarations": declarations}}))
+            )
+    return run.compile("merge", graph, declarations)

@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from typing import TypeVar
 
-from langgraph.graph import END, START, StateGraph
+from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from foreman.config import family
@@ -18,7 +18,7 @@ from foreman.stage_output import (
 )
 from foreman.stages import check_assumptions, check_files, check_proofs, clean_slices, reject_candidate
 from foreman.state import DeliveryState, DeliveryUpdate
-from foreman.steps import SPEC_ENTRIES, StageInput, StageRun, human_stop
+from foreman.steps import StageInput, StageRun, human_stop
 from foreman.workspace import WorkspaceError
 
 HALTS = [Halt.invalid_output, Halt.spec_cap, Halt.git_failed, Halt.publication_unreconciled]
@@ -234,8 +234,4 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
             .add_conditional_edges("file_children", lambda state: "halted" if state.get("halt") else state.get("stop") or "validated_batch",
                                    {"validated_batch": END, "children_filed": END, "halted": END})
             )
-    if resumed_step := run.entry("spec"):
-        graph.add_edge(START, resumed_step)
-    else:
-        graph.add_conditional_edges(START, lambda state: state["plan"].triage, SPEC_ENTRIES)
-    return graph.compile().with_config({"metadata": {"contract_id": "spec", "stage_declarations": declarations}})
+    return run.compile("spec", graph, declarations)

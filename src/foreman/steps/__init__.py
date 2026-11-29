@@ -1,16 +1,17 @@
 """The adapters and worker conversation that every stage's steps share."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import wraps
 
+from langgraph.graph import START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import interrupt
 
 from foreman.doctor import GreenChecks
 from foreman.dispatch import DispatchInput, DispatchResult, DispatchRun, DispatchState
 from foreman.report import Rewrite, no_rewrite
-from foreman.github import Forge, ForgeError, ProductionConfirmation, PublishedPullRequest, human_comment_records
+from foreman.github import Forge, ForgeError, ProductionConfirmation, human_comment_records
 from foreman.outcomes import Halt, stopped
 from foreman.readiness import Escape, MergeState
 from foreman.stage_output import AttemptRecord, DispatchStage, GateReply, GateStage, HumanAnswer, HumanPrompt, PlanState, ReviewState, spec_digest
@@ -71,11 +72,28 @@ class StageRun:
     greens: GreenChecks | None = None  # The host's green full checks (LiveRun.greens).
     reverts: Reverts = no_reverts  # The reverts the host's saved runs recorded (LiveRun.reverts).
     production_confirmation: ProductionConfirmation = no_production_confirmation
-    resume_at: str = ""
+    resumed_step: tuple[str, tuple[str, ...]] | None = None
 
-    def entry(self, stage: str) -> str:
-        resumed_stage, _, resumed_step = self.resume_at.partition(".")
-        return resumed_step if resumed_stage == stage else STAGE_ENTRIES.get(stage, "")
+    def compile(
+        self, stage: str, graph: StateGraph[DeliveryState, None, StageInput, DeliveryState],
+        declarations: Mapping[str, object],
+    ) -> CompiledStateGraph[DeliveryState, None, StageInput, DeliveryState]:
+        entries = SPEC_ENTRIES if stage == "spec" else {"entry": STAGE_ENTRIES[stage]}
+        name, steps = self.resumed_step or ("", ())
+        saved_stage, _, step = name.partition(".")
+        if saved_stage == stage:
+            # A later visit to this stage in the same invocation uses its ordinary entry.
+            def entry(state: DeliveryState) -> str:
+                if tuple(state.get("steps", [])) == steps:
+                    return "resume"
+                return state["plan"].triage if stage == "spec" else "entry"
+
+            graph.add_conditional_edges(START, entry, {**entries, "resume": step})
+        elif stage == "spec":
+            graph.add_conditional_edges(START, lambda state: state["plan"].triage, entries)
+        else:
+            graph.add_edge(START, entries["entry"])
+        return graph.compile().with_config({"metadata": {"contract_id": stage, "stage_declarations": declarations}})
 
     def bind(self, step: Callable[[DeliveryState, "StageRun"], DeliveryUpdate]) -> Callable[[DeliveryState], DeliveryUpdate]:
         """The step as a graph node. The node keeps the step's identity, so introspection names the step as its owner.
@@ -178,20 +196,15 @@ def human_stop(state: DeliveryState, run: StageRun, step: str, failure: Halt = H
 
 def read_stop(forge: Forge, login: str, repo: str, issue: int) -> tuple[bool, list[str]]:
     records = human_comment_records(forge, login, repo, issue)
-    comments = [(comment.body or "").strip() for comment in records]
-    stops = [record for record, comment in zip(records, comments) if is_stop(comment)]
-    if not stops:
-        return False, comments
-    ready = forge.ready_labeled_at(repo, issue)
+    stops = [comment for comment in records if is_stop(comment.body or "")]
+    ready = forge.ready_labeled_at(repo, issue) if stops else None
     counted = any(ready is None or (comment.created_at is not None and comment.created_at > ready) for comment in stops)
-    return counted, comments
+    return counted, [(comment.body or "").strip() for comment in records]
 
 
 def cancel(state: DeliveryState, run: StageRun, step: str, failure: Halt = Halt.git_failed,
            requested: Callable[[], bool] = lambda: True, *, merging: bool = False) -> DeliveryUpdate:
-    """End the run cancelled when requested, as close does. Returns {} when nothing was requested.
-
-    A stop cannot undo a merge, so in merge the run's PR is read before the stop (DQ1)."""
+    """End the run cancelled when requested, or halt when GitHub cannot settle it."""
     update, failed = settle_cancellation(state, run.forge, step, requested, merging=merging)
     if failed is not None:
         _, exc = failed
@@ -202,40 +215,26 @@ def cancel(state: DeliveryState, run: StageRun, step: str, failure: Halt = Halt.
 def settle_cancellation(
     state: DeliveryState, forge: Forge, step: str, requested: Callable[[], bool], *, merging: bool,
 ) -> tuple[DeliveryUpdate, tuple[str, ForgeError] | None]:
+    """Read the PR before the issue in merge. If a close races a merge, observed merge wins."""
+    repo, branch = state["run"].repo, state.get("work", WorkState()).branch
     failed = "The read of the pull request"
     try:
-        pr = run_pull_request(state, forge) if merging else None
+        pr = forge.pull_request_for(repo, branch) if merging and branch else None
         failed = "The read of the issue"
         if not requested():
             return {}, None
-        if not merging:
+        if not merging and branch:
             failed = "The read of the pull request"
-            pr = run_pull_request(state, forge)
-        failed = "The close of the pull request"
-        return close(state, forge, step, pr, merging=merging), None
+            pr = forge.pull_request_for(repo, branch)
+        if pr is not None and pr.state == "OPEN":
+            failed = "The close of the pull request"
+            forge.close_pull_request(repo, pr.number, CANCELLATION)
+            pr = forge.pull_request_for(repo, branch)
     except ForgeError as exc:
         return {}, (failed, exc)
-
-
-def run_pull_request(state: DeliveryState, forge: Forge) -> PublishedPullRequest | None:
-    """The run's PR as GitHub reports it, or None before the run has a branch. Raises ForgeError."""
-    branch = state.get("work", WorkState()).branch
-    return forge.pull_request_for(state["run"].repo, branch) if branch else None
-
-
-def close(state: DeliveryState, forge: Forge, step: str, pr: PublishedPullRequest | None, *, merging: bool) -> DeliveryUpdate:
-    """End the run cancelled, closing its open PR, as last read, with the cancellation. The close leaves the branch, and a
-    PR that is no longer open is left alone. Raises ForgeError.
-
-    Merge alone reports a PR GitHub merged before the close landed, or that merge read merged: the update records the stop as
-    too late and carries no stop, so merge goes on to observe the merge. Merge's report adds its own path entry."""
-    repo, branch = state["run"].repo, state.get("work", WorkState()).branch
-    if pr is not None and pr.state == "OPEN":
-        forge.close_pull_request(repo, pr.number, CANCELLATION)
-        pr = forge.pull_request_for(repo, branch)
     if not merging:
-        return {"stop": "cancelled", "path": [step]}
-    return {"halt_detail": TOO_LATE} if pr is not None and pr.state == "MERGED" else {"stop": "cancelled"}
+        return {"stop": "cancelled", "path": [step]}, None
+    return ({"halt_detail": TOO_LATE} if pr is not None and pr.state == "MERGED" else {"stop": "cancelled"}), None
 
 
 def hand_fixes(merge: MergeState | None, forge: Forge, repo: str, head: str, moved: str) -> MergeState:

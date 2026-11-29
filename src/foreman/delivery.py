@@ -105,7 +105,7 @@ def compile_delivery(
     run: LiveRun,
     scratch: Path | None = None,
     checkpointer: BaseCheckpointSaver[str] | None = None,
-    resume_at: str = "",
+    resumed_step: tuple[str, tuple[str, ...]] | None = None,
 ) -> CompiledStateGraph[DeliveryState, LiveRun, DeliveryGraphState, DeliveryResult]:
     missing = [name for name in MODEL_STAGES if name not in config.nodes]
     if missing:
@@ -185,7 +185,7 @@ def compile_delivery(
     stage = StageRun(
         workspace=run.workspace, forge=run.forge, check_log=run.check_log, max_rounds=config.max_review_rounds,
         dispatch=dispatch_run, apply=lambda name, state, result: apply(name, with_run_id(state), result), rewrite=run.rewrite,
-        start=run.start, greens=run.greens, reverts=run.reverts, production_confirmation=run.production_confirmation, resume_at=resume_at)
+        start=run.start, greens=run.greens, reverts=run.reverts, production_confirmation=run.production_confirmation, resumed_step=resumed_step)
 
     def outcome(state: DeliveryState, success: str) -> str:
         """The typed result a stage carries to the top router."""

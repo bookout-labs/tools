@@ -1,6 +1,6 @@
 """Verify: drive the published head with the target repository's own verify skill and post the evidence for review."""
 
-from langgraph.graph import END, START, StateGraph
+from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from foreman.dispatch import DISPATCH
@@ -87,7 +87,7 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     try:
         comment = run.forge.upsert_comment(repo, pr.number, f"{lead}\n\n{results}", [f"Tested head: {verify.tested_head}."], marker=marker)
     except CommandTimedOut as exc:
-        return stopped(Halt.publication_unreconciled, f"The evidence may have posted ({exc}). Rerun to adopt it by its marker.", "verify")
+        return stopped(Halt.publication_unreconciled, f"The evidence may have posted ({exc}). Foreman reconciles it by its marker.", "verify")
     except ForgeError as exc:
         # A rejection counts only when a re-read confirms the comment is absent.
         try:
@@ -130,12 +130,12 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
         return "halted" if state.get("halt") else state.get("stop") or success
 
     declarations: dict[str, object] = {"halts": [halt.value for halt in HALTS], "retries": {}}
-    return (StateGraph[DeliveryState, None, StageInput, DeliveryState](DeliveryState, input_schema=StageInput, output_schema=DeliveryState)
+    graph = (StateGraph[DeliveryState, None, StageInput, DeliveryState](DeliveryState, input_schema=StageInput, output_schema=DeliveryState)
             .add_node("drive", run.bind(drive))
             .add_node("post", run.bind(post))
-            .add_edge(START, run.entry("verify"))
             .add_conditional_edges("drive", lambda state: ended(state, "driven"),
                                    {"driven": "post", HEAD_MOVED: END, "cancelled": END, "halted": END})
             .add_conditional_edges("post", lambda state: "unverified" if state.get("halt") == Halt.criterion_unverified else ended(state, "posted"),
                                    {"posted": END, "failed": END, "unverified": END, HEAD_MOVED: END, "halted": END})
-            .compile().with_config({"metadata": {"contract_id": "verify", "stage_declarations": declarations}}))
+            )
+    return run.compile("verify", graph, declarations)
