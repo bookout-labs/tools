@@ -1,6 +1,6 @@
 """Decide whether a GitHub delivery starts or wakes a run. This does not call a model."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 import re
 from typing import Literal, NamedTuple, Protocol
 
@@ -33,6 +33,10 @@ class SavedRuns(Protocol):
     def in_merge(self, repo: str) -> list[MergeRun]: ...
     def merged(self, repo: str, issue: int) -> str | None: ...
 
+    def unreadable_in(self, repo: str) -> list[int]: ...
+
+    def saving_commit(self, repo: str, issue: int) -> str | None: ...
+
 
 # GitHub's events that wake a run in merge, by the payload key that names its pull request. A check names none.
 MERGE_EVENTS = {"pull_request": "pull_request", "pull_request_review": "pull_request", "check_suite": None, "status": None}
@@ -48,9 +52,9 @@ class AcceptError(ValueError):
     pass
 
 
-def accept_event(name: str, payload: object, runs: SavedRuns) -> list[Accepted]:
+def accept_event(name: str, payload: object, runs: SavedRuns, *, merge_repository: Callable[[str], None] = lambda repo: None) -> list[Accepted]:
     """Start on an `issues` delivery whose added label is Ready on a real issue. Admission re-reads the issue live. A Ready for
-    an issue whose saved run this release cannot read is refused, like a comment.
+    an issue whose saved run this release cannot read raises CheckpointVersionError, like a comment.
 
     Wake on an `issue_comment` delivery that GitHub created under the open run's saved login whose first line is a stop, or is
     the reply marker of the question the run is paused on (rules.gates.continuation). Record an escape on a comment whose
@@ -73,7 +77,7 @@ def accept_event(name: str, payload: object, runs: SavedRuns) -> list[Accepted]:
     if not is_dict(payload):
         raise AcceptError("payload must be a mapping")
     if name in MERGE_EVENTS:
-        return _merge_wakes(name, payload, runs)
+        return _merge_wakes(name, payload, runs, merge_repository)
     if (name, payload.get("action")) == ("issue_comment", "created"):
         comment, issue, repository = payload.get("comment"), payload.get("issue"), payload.get("repository")
         if not (is_dict(comment) and is_dict(issue) and is_dict(repository)):
@@ -117,7 +121,8 @@ def accept_event(name: str, payload: object, runs: SavedRuns) -> list[Accepted]:
     return [Accepted("start", repo, number)]
 
 
-def _merge_wakes(name: str, payload: Mapping[object, object], runs: SavedRuns) -> list[Accepted]:
+def _merge_wakes(name: str, payload: Mapping[object, object], runs: SavedRuns,
+                 merge_repository: Callable[[str], None]) -> list[Accepted]:
     if name == "check_suite" and payload.get("action") != "completed":
         return []
     repository = payload.get("repository")
@@ -129,7 +134,9 @@ def _merge_wakes(name: str, payload: Mapping[object, object], runs: SavedRuns) -
         if not is_dict(pull := payload.get(key)):
             raise AcceptError(f"a {name} delivery needs {key}")
         number = _number(pull, f"{key}.number")
-    return [Accepted("wake", repo, run.issue) for run in runs.in_merge(repo) if number is None or run.pull_request == number]
+    answers = [Accepted("wake", repo, run.issue) for run in runs.in_merge(repo) if number is None or run.pull_request == number]
+    merge_repository(repo)
+    return answers
 
 
 def _identity(repository: Mapping[object, object], issue: Mapping[object, object]) -> tuple[str, int]:

@@ -85,7 +85,7 @@ class FakeHost:
         self.workspace = FakeWorkspace(root / "run")
         self.workspace.run = Mock(return_value=0)
         self.handler = ScriptHandler()
-        self.server = listener(("127.0.0.1", 0), SECRET, CheckpointRuns(self.store), self.command, lambda repo, issue: [])
+        self.server = listener(("127.0.0.1", 0), SECRET, CheckpointRuns(self.store), self.command, lambda answer: [], self.forge)
 
     @property
     def port(self) -> int:

@@ -38,12 +38,12 @@ from publication_fixture import BRANCH, EMPTY_SLICE, SLICE, SUBSCRIBED, VERIFY_S
 from test_delivery import (DRAFT_STEPS, IMPLEMENT_STEPS, MERGED_STEPS, REVIEW_STEPS,
                            SUPPLIED_SLICE_STEPS, TRIAGE_STEPS, VERIFY_STEPS)
 from test_dry_run import transcript
-from foreman.readiness import Escape, MergeState
+from foreman.readiness import Escape, MergeState, ProductionCheckRun
 from foreman.adapters import Outcome, Usage
 from foreman.adapters.claude import ClaudeAdapter
 from foreman.adapters.codex import CodexAdapter
 from foreman.credentials import command_environment
-from foreman.cli import _print_run, _write_check_log, main, run_exit_code
+from foreman.cli import _print_run, _write_check_log, main, run_exit_code, started_by
 from foreman.contract import CONTRACT_PATH, parse_contract
 from foreman.config import ConfigError, ModelSpec, NodeConfig, load_config
 from foreman.outcomes import Halt
@@ -4444,8 +4444,10 @@ def refusal(thread, version):
 
 
 class UnreadableRunTest(WakeTest):
-    """A saved run this release cannot read is in no stage: it never stops the receiver or a delivery for another run, and only
-    a delivery for its own issue is refused (fable-receiver-old-schema-ruling.md)."""
+    """Signed deliveries route unreadable runs through the saving release's public CLI (#423)."""
+
+    SAVING = "a" * 40
+    RECEIVER = "b" * 40
 
     def setUp(self):
         super().setUp()
@@ -4457,11 +4459,12 @@ class UnreadableRunTest(WakeTest):
         self.assertEqual(self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE])["stop"], "merge_pending")
         # The old run's latest record would read as halted in merge, but this release reads nothing of it but its schema.
         self.thread = issue_thread("Example/Engine", self.old)
-        self.save_old(schema_version=SCHEMA_VERSION - 1)
+        self.save_release("")
         self.refusal = refusal(self.thread, SCHEMA_VERSION - 1)
         self.ready = {"action": "labeled", "label": {"name": "Ready"}, "issue": {"number": self.old, "labels": [{"name": "Ready"}]},
                       "repository": {"full_name": "Example/Engine"}, "sender": {"login": "fixture-owner"}}
         self.stop = comment("foreman stop", number=self.old)
+        self.answer = comment(f"{HumanPrompt(stage='implement', question='Keep it?', revision='ab' * 32).answer_marker}\nYes.", number=self.old)
 
     def save_old(self, **values):
         """Overwrite values on the old run's latest record."""
@@ -4481,7 +4484,8 @@ class UnreadableRunTest(WakeTest):
         with patch("foreman.cli.webhook_secret", return_value=b"synthetic"), patch("foreman.cli.listener", listening):
             self.assertEqual(self.command(["receive", "--port", "0"])[0], 1)
         self.assertEqual(len(built), 1, "the receiver did not reach its listener")
-        server = listener(("127.0.0.1", 0), b"synthetic", built[0], lambda args: started.append(args) or 0, lambda repo, issue: [])
+        server = listener(("127.0.0.1", 0), b"synthetic", built[0], lambda args: started.append(args) or 0,
+                          lambda answer: started_by(answer, self.github, self.checkpoint), self.github)
         self.enterContext(server)
         serving = threading.Thread(target=server.serve_forever)
         serving.start()
@@ -4489,11 +4493,11 @@ class UnreadableRunTest(WakeTest):
         self.addCleanup(server.shutdown)
 
         def post(event, payload):
-            body = json.dumps(payload).encode()
+            body = self.delivery_body(payload)
             signature = "sha256=" + hmac.new(b"synthetic", body, hashlib.sha256).hexdigest()
             request = Request(f"http://127.0.0.1:{server.server_address[1]}/", body,
                               {"X-GitHub-Event": event, "X-GitHub-Delivery": "d-1", "X-Hub-Signature-256": signature})
-            with contextlib.redirect_stdout(io.StringIO()):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
                 try:
                     with urlopen(request, timeout=10) as response:
                         reply = response.status, response.read().decode().strip()
@@ -4502,12 +4506,14 @@ class UnreadableRunTest(WakeTest):
                 while runs := [thread for thread in threading.enumerate() if thread.name.startswith("foreman ")]:
                     for run in runs:
                         run.join()
+            self.receiver_log = out.getvalue()
             return reply
         return post, started
 
     def test_the_receiver_starts_beside_it_and_a_check_wakes_the_run_waiting_in_arm(self):
         post, started = self.receiver()
-        self.assertEqual(post("check_suite", check_delivery()), (202, "wake Example/Engine#8"))
+        self.assertEqual(post("check_suite", check_delivery()), (202, "wake Example/Engine#8, forwarding 1"))
+        self.assertIn("no saving commit recorded", self.receiver_log)
         self.assertEqual(started, [["wake", "--repo", "Example/Engine", "--issue", "8"]])
 
     def test_it_is_read_once(self):
@@ -4524,13 +4530,161 @@ class UnreadableRunTest(WakeTest):
                 self.assertEqual(runs.in_merge("Example/Engine"), [MergeRun(8, NumberedGitHub.number(8))])
         self.assertEqual(read.count(self.thread), 1)
 
-    def test_a_ready_and_a_comment_for_its_issue_are_refused_and_the_next_delivery_is_handled(self):
+    @staticmethod
+    def delivery_body(payload):
+        return (json.dumps(payload, indent=2) + "\n").encode()
+
+    def fake_release(self):
+        """Run the saving release's CLI from PATH and record calls and the exact body it received."""
+        root = self.cwd.parent
+        script = root / "release-cli.py"
+        script.write_text(r"""import json, os, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+body = Path(args[3]).read_bytes().hex() if args[0] == "accept" else None
+with open(os.environ["SAVED_CLI_LOG"], "a") as log:
+    log.write(json.dumps([os.environ["SAVED_CLI_SOURCE"], args[:3] if body else args, body]) + "\n")
+if args[0] == "--help":
+    sys.exit(int(os.environ["SAVED_HELP_EXIT"]))
+if args[0] == "accept":
+    print(os.environ["SAVED_ACCEPT_ANSWERS"])
+""")
+        uvx = root / "uvx"
+        uvx.write_text('#!/bin/sh\n[ "$1" = --from ] && [ "$3" = foreman ] || exit 2\n'
+                       'export SAVED_CLI_SOURCE="$2"\nshift 3\nexec foreman "$@"\n')
+        foreman = root / "foreman"
+        foreman.write_text('#!/bin/sh\nexec "$SAVED_CLI_PYTHON" "$SAVED_CLI_SCRIPT" "$@"\n')
+        for entry in (uvx, foreman):
+            entry.chmod(0o700)
+        log = root / "release-cli.jsonl"
+        log.touch()
+        self.enterContext(patch.dict(os.environ, {
+            "PATH": f"{root}{os.pathsep}{os.environ['PATH']}", "SAVED_CLI_LOG": str(log),
+            "SAVED_CLI_PYTHON": sys.executable, "SAVED_CLI_SCRIPT": str(script),
+            "SAVED_HELP_EXIT": "0", "SAVED_ACCEPT_ANSWERS": "ignored",
+        }))
+        self.enterContext(patch("foreman.receiver.release", return_value=self.RECEIVER))
+        return log
+
+    def save_release(self, commit, *, version=SCHEMA_VERSION - 1, **values):
+        self.save_old(schema_version=version, run=RunState(repo="Example/Engine", issue=self.old, release=commit), **values)
+
+    def test_ready_stop_and_answer_route_or_report_according_to_the_saving_release(self):
+        log = self.fake_release()
         post, started = self.receiver()
-        self.assertEqual(post("issues", self.ready), (409, self.refusal))
-        self.assertEqual(post("issue_comment", self.stop), (409, self.refusal))
+        source = f"git+https://github.com/bookout-labs/tools@{self.SAVING}"
+        cases = [("issues", self.ready, "start"), ("issue_comment", self.stop, "wake"),
+                 ("issue_comment", self.answer, "wake")]
+        for event, payload, command in cases:
+            for commit, help_exit in ((self.SAVING, 0), (self.SAVING, 1), ("", 0)):
+                with self.subTest(command=command, payload=payload, commit=commit, help_exit=help_exit):
+                    self.save_release(commit)
+                    before = self.checkpoint.read_bytes()
+                    writes = len(self.github.status_writes)
+                    log.write_text("")
+                    with patch.dict(os.environ, {"SAVED_HELP_EXIT": str(help_exit),
+                                                 "SAVED_ACCEPT_ANSWERS": f"{command} Example/Engine#{self.old}"}):
+                        self.assertEqual(post(event, payload), (202, "forwarding 1"))
+                        if commit and help_exit == 0:
+                            self.assertEqual([json.loads(line) for line in log.read_text().splitlines()], [
+                                [source, ["--help"], None],
+                                [source, ["accept", "--event", event], self.delivery_body(payload).hex()],
+                                [source, [command, "--repo", "Example/Engine", "--issue", str(self.old)], None],
+                            ])
+                            self.assertEqual(len(self.github.status_writes), writes)
+                        else:
+                            self.assertEqual(post(event, payload), (202, "forwarding 1"))
+                            self.assertEqual([json.loads(line) for line in log.read_text().splitlines()],
+                                             [[source, ["--help"], None]] * 2 if commit else [])
+                            self.assertEqual(len(self.github.status_writes), writes + 1)
+                            notice = self.github.status_writes[-1][2]
+                            self.assertIn(commit or "no saving commit recorded", notice)
+                            self.assertIn(self.RECEIVER, notice)
+                            self.assertIn("Pin the receiver to the saving commit until the run ends", notice)
+                            self.assertIn("open a new issue for the work", notice)
+                            self.assertIn("<!-- foreman saving release refused -->", notice)
+                    self.assertEqual(self.checkpoint.read_bytes(), before)
         self.assertEqual(started, [])
-        self.assertEqual(post("check_suite", check_delivery()), (202, "wake Example/Engine#8"))
-        self.assertEqual(started, [["wake", "--repo", "Example/Engine", "--issue", "8"]])
+
+    def test_merge_and_check_wake_an_unreadable_run_or_log_and_continue(self):
+        log = self.fake_release()
+        post, started = self.receiver()
+        cases = [(event, pull_delivery(NumberedGitHub.number(8))) for event in ("pull_request", "pull_request_review")]
+        cases.extend((event, check_delivery(event)) for event in ("check_suite", "status"))
+        for event, payload in cases:
+            for commit, help_exit in ((self.SAVING, 0), (self.SAVING, 1), ("", 0)):
+                with self.subTest(event=event, commit=commit, help_exit=help_exit):
+                    self.save_release(commit)
+                    before = self.checkpoint.read_bytes()
+                    writes = len(self.github.status_writes)
+                    log.write_text("")
+                    started.clear()
+                    with patch.dict(os.environ, {"SAVED_HELP_EXIT": str(help_exit)}):
+                        self.assertEqual(post(event, payload), (202, "wake Example/Engine#8, forwarding 1"))
+                    args = [json.loads(line)[1] for line in log.read_text().splitlines()]
+                    expected = [["--help"]] if commit else []
+                    if commit and help_exit == 0:
+                        expected.append(["wake", "--repo", "Example/Engine", "--issue", str(self.old)])
+                    else:
+                        self.assertIn(commit or "no saving commit recorded", self.receiver_log)
+                    self.assertEqual(args, expected)
+                    self.assertEqual(started, [["wake", "--repo", "Example/Engine", "--issue", "8"]])
+                    self.assertEqual(len(self.github.status_writes), writes)
+                    self.assertEqual(self.checkpoint.read_bytes(), before)
+
+    def test_same_schema_from_another_commit_uses_the_receivers_release(self):
+        log = self.fake_release()
+        self.save_release(self.SAVING, version=SCHEMA_VERSION)
+        post, started = self.receiver()
+        self.assertEqual(post("issues", self.ready), (202, f"start Example/Engine#{self.old}"))
+        self.assertEqual(started, [["start", "--repo", "Example/Engine", "--issue", str(self.old)]])
+        self.assertEqual(log.read_text(), "")
+
+    def test_saving_release_decides_whether_to_ignore_and_which_answers_to_run(self):
+        log = self.fake_release()
+        self.save_release(self.SAVING)
+        post, started = self.receiver()
+        event, payload = "issue_comment", comment("foreman escape", number=self.old)
+        self.assertEqual(post(event, payload), (202, "forwarding 1"))
+        self.assertEqual([json.loads(line)[1][0] for line in log.read_text().splitlines()], ["--help", "accept"])
+        log.write_text("")
+        with patch.dict(os.environ, {"SAVED_ACCEPT_ANSWERS":
+                                    f"escape Example/Engine#{self.old}, wake Example/Engine#{self.old}"}):
+            self.assertEqual(post(event, payload), (202, "forwarding 1"))
+        self.assertCountEqual([json.loads(line)[1][0] for line in log.read_text().splitlines()],
+                              ["--help", "accept", "escape", "wake"])
+        self.assertEqual(started, [])
+
+    def test_a_saving_release_wake_starts_the_stored_released_dependents_on_the_receiver(self):
+        self.fake_release()
+        self.github.merged.add(self.old)
+        self.github.dependencies[99] = [self.old]
+        self.github.edited[99] = ["Ready"]
+        self.github.bodies["Example/Engine", 99] = "Does the prerequisite work?"
+        receipt = ProductionCheckRun(command="exit 0", exit_code=0, at=self.github.now().isoformat())
+        self.save_release(self.SAVING, stop="merged", halt=None, released=["Example/Engine#99", "Example/Other#14"],
+                          merge=MergeState(status="merged", merge_commit_sha=MERGE_COMMIT, production_check=receipt))
+        post, started = self.receiver()
+        self.assertEqual(post("check_suite", check_delivery()), (202, "wake Example/Engine#8, forwarding 1"))
+        dependent = ["start", "--repo", "Example/Engine", "--issue", "99"]
+        self.assertCountEqual(started, [["wake", "--repo", "Example/Engine", "--issue", "8"], dependent,
+                                        ["start", "--repo", "Example/Other", "--issue", "14"]])
+        code, _, result = self.command(dependent, [{"triage": "question"}, {"research": "The prerequisite merged."}])
+        self.assertEqual((code, result["stop"]), (0, "answered"))
+
+    def test_a_dependent_waits_for_an_old_schema_prerequisite_without_a_passing_receipt(self):
+        self.github.merged.add(self.old)
+        self.github.dependencies[99] = [self.old]
+        failed = ProductionCheckRun(command="exit 1", exit_code=1, at=self.github.now().isoformat())
+        for receipt in (failed, None):
+            with self.subTest(receipt=receipt):
+                self.save_release(self.SAVING, merge=MergeState(status="merged", merge_commit_sha=MERGE_COMMIT,
+                                                              production_check=receipt))
+                _, _, result = self.command(["start", "--repo", "Example/Engine", "--issue", "99"])
+                self.assertEqual(result["stop"], "blocked")
+                self.assertEqual(result["halt_detail"],
+                                 f"Waiting for https://github.com/Example/Engine/issues/{self.old} to confirm its merge in production.")
 
     def test_foreman_accept_answers_the_same(self):
         for event, payload in (("issues", self.ready), ("issue_comment", self.stop)):
