@@ -17,7 +17,7 @@ from foreman.delivery import LiveRun
 from foreman.github import DOING_LABEL, DONE_LABEL, NEEDS_ANSWER_LABEL, STOPPED_LABEL, ForgeError, LiveForge
 from foreman.outcomes import HALTS, PAUSES, RELEASED_STOPS, Halt
 from foreman.readiness import Escape, MergeState
-from foreman.report import BLUEPRINT_VERSION, COLUMNS
+from foreman.report import BLUEPRINT_VERSION, COLUMNS, run_report
 from foreman.stage_output import HumanPrompt, VerifyState
 from foreman.stages import STAGES
 from foreman.state import ChecksState, DeliveryResult, PlanState, ReviewState, RunState
@@ -66,24 +66,38 @@ class StatusTest(unittest.TestCase):
 
     def test_outcomes_carry_their_links(self):
         evidence = "https://github.com/Example/Engine/pull/12#issuecomment-91"
-        merged = status_of(result("merged", merge=MergeState(merge_commit_sha=MERGE, observation={"pr": {"number": 12}}),
-                                  released=["Example/Engine#9"], verify=VerifyState(evidence_url=evidence)), "merge", None)
-        self.assertEqual(merged.facts, ["Pull request: #12", f"Verified head: {HEAD}", f"Merge commit: {MERGE}",
-                                        f"Verify evidence: {evidence}", "Released: Example/Engine#9"])
-        closed = status_of(result("closed", dispatch_plan={"target": {"number": 14}}), "merge", None)
-        self.assertEqual(closed.facts, ["Pull request: #14"])
-        filed = status_of(result("children_filed", released=["Example/Engine#101"]), "spec", None)
-        self.assertEqual(filed.facts, ["Released: Example/Engine#101"])
+        merged = result("merged", merge=MergeState(merge_commit_sha=MERGE, observation={"pr": {"number": 12}}),
+                        released=["Example/Engine#9"], verify=VerifyState(evidence_url=evidence))
+        self.assertEqual(status_of(merged, "merge", None).facts, [])
+        reported = facts(run_report(merged, None))
+        for name, value in (("Pull request", "#12"), ("Verified head", HEAD), ("Merge commit", MERGE),
+                            ("Verify evidence", evidence), ("Released", "Example/Engine#9")):
+            self.assertEqual(reported[name], value)
+        closed = result("closed", dispatch_plan={"target": {"number": 14}})
+        self.assertEqual(facts(run_report(closed, None))["Pull request"], "#14")
+        filed = result("children_filed", released=["Example/Engine#101"])
+        self.assertEqual(facts(run_report(filed, None))["Released"], "Example/Engine#101")
 
-    def test_the_terminal_report_lists_each_escape_with_its_evidence(self):
+    def test_the_terminal_report_links_to_escapes_and_lists_scorer_spend(self):
         escapes = [Escape(kind="hand_fix", key="e" * 40, evidence="Commit by octocat on the pull request's branch."),
                    Escape(kind="production_check", key=MERGE, evidence="The production check exited 1."),
                    Escape(kind="revert", key=MERGE, evidence="Revert issue #42 and regression issue #41.")]
+        scores = [{"scorer": "task_compliance", "label": "pass", "model": "fixture-model", "spend_usd": "0.12",
+                   "reason": "The scorer's explanation.", "escapes": 3},
+                  {"scorer": "review_quality", "label": None, "model": "", "spend_usd": None,
+                   "reason": "No scorer was available.", "escapes": 3}]
         for stop, extra in (("reverted", {}), ("merged", {}), ("production_unconfirmed", {"halt": "production_unconfirmed", "halt_detail": "Failed."})):
             with self.subTest(stop):
-                status = status_of(result(stop, merge=MergeState(merge_commit_sha=MERGE, escapes=escapes), **extra), "merge", None)
-                for name, escape in zip(("Hand fix", "Failed production check", "Revert"), escapes):
-                    self.assertIn(f"Escape: {name} ({escape.key}).\n\n{escape.evidence}", status.text)
+                saved = result(stop, merge=MergeState(merge_commit_sha=MERGE, escapes=escapes, revert_issue=42, regression_issue=41),
+                               scores=scores, **extra)
+                status = status_of(saved, "merge", None)
+                report = run_report(saved, None)
+                for name, path in (("Hand fix", f"commit/{escapes[0].key}"), ("Failed production check", "issues/41"), ("Revert", "issues/42")):
+                    self.assertIn(f"Escape: [{name}](https://github.com/Example/Engine/{path})", report)
+                self.assertIn("Score: task_compliance pass by fixture-model. Scorer spend: $0.12, outside the run's budget.", report)
+                self.assertIn("Score: review_quality unknown. Scorer spend: unknown, outside the run's budget.", report)
+                for text in (*(escape.evidence for escape in escapes), *(score["reason"] for score in scores)):
+                    self.assertNotIn(text, status.text + report)
 
     def test_long_evidence_is_cut_and_says_so_while_the_report_is_never_cut(self):
         github, report = FakeGitHub(["Ready"]), "Run report\n\n" + "\n".join(f"| implement | edit | m{n} |" for n in range(300))

@@ -1,7 +1,6 @@
 """Merge: arm the reviewed checked head, observe GitHub's merge result, confirm it in production, then release dependents or
 file the revert, and report it."""
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import time
@@ -13,7 +12,7 @@ from langgraph.types import interrupt
 
 from foreman.contract import CONTRACT_PATH, parse_contract, run_production_check
 from foreman.github import (MERGE_HOLD_VARIABLE, READY_LABEL, ForgeError, HandoffChanged, VariablesUnreadable, MergeNotArmed,
-                            QueueRejected, merge_command, open_dependents)
+                            QueueRejected, find_or_create_issue, merge_command, open_dependents)
 from foreman.outcomes import Halt, stopped
 from foreman.readiness import Escape, MergeReceipt, MergeState, MergeWait, Observation, ProductionCheckRun
 from foreman.review_round import ReviewRound, history
@@ -239,15 +238,6 @@ def revert(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     merge, (repo, issue), forge = state.get("merge", MergeState()), (state["run"].repo, state["run"].issue), run.forge
     sha = merge.merge_commit_sha
 
-    def filed(marker: str, write: Callable[[], int]) -> int | None:
-        """The one issue that carries the marker, written only when GitHub shows none. A failed write may have landed, so the marker decides."""
-        if not (found := forge.marked_issues(repo, marker)):
-            try:
-                found = [write()]
-            except ForgeError:
-                found = forge.marked_issues(repo, marker)
-        return found[0] if len(found) == 1 else None
-
     regression_marker, revert_marker = (merge_marker(kind, repo, sha) for kind in ("regression", "revert"))
     criterion = {"text": f"The default branch no longer carries the changes of merge commit {sha}, and the repository's check passes.",
                  "proof": {"kind": "drive", "not_drivable": None}}
@@ -255,16 +245,17 @@ def revert(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                                        "stateful": False, "criteria": [criterion], "non_goals": [], "removed_tests": [], "files": [],
                                        "screen": "", "properties": []})
     try:
-        regression = filed(regression_marker, lambda: forge.create_issue(
-            repo, f"Regression from merge commit {sha} of #{issue}", merge.production_failure, [], marker=regression_marker))
-        reverted = regression and filed(revert_marker, lambda: forge.create_issue(
-            repo, item.title, f"The production check failed for Foreman's merge of #{issue}. Regression: #{regression}.",
-            ["slice", READY_LABEL], marker=revert_marker, child=item))
+        regressions = find_or_create_issue(
+            forge, repo, f"Regression from merge commit {sha} of #{issue}", merge.production_failure, [], marker=regression_marker)
+        reverts = find_or_create_issue(
+            forge, repo, item.title, f"The production check failed for Foreman's merge of #{issue}. Regression: #{regressions[0]}.",
+            ["slice", READY_LABEL], marker=revert_marker, child=item) if len(regressions) == 1 else []
     except ForgeError as exc:
         return Reviewed.halt(merge, Halt.readiness_unavailable, f"The revert and regression issues could not be filed: {exc}")
-    if not reverted:
+    if len(reverts) != 1:
         return Reviewed.halt(merge, Halt.readiness_unavailable,
                              f"GitHub shows no single regression and revert issue for merge commit {sha}. Adding Ready reads them again.")
+    reverted, regression = reverts[0], regressions[0]
     escape = Escape(kind="revert", key=sha, evidence=f"Revert issue #{reverted} and regression issue #{regression} for merge commit {sha}.")
     return {"stop": "reverted", "released": [f"{repo}#{reverted}"],
             "merge": merge.model_copy(update={"revert_issue": reverted, "regression_issue": regression, "escapes": [*merge.escapes, escape]})}

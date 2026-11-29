@@ -7,13 +7,10 @@ Foreman has no dashboard, so the issue holds the run's state. The checkpoint dec
 from dataclasses import dataclass, field
 from typing import Literal
 
-from foreman._raw import is_dict
-from foreman.github import BOT_LOGIN, DOING_LABEL, DONE_LABEL, NEEDS_ANSWER_LABEL, READY_LABEL, RUN_LABELS, STOPPED_LABEL, Forge, run_label
+from foreman.github import DOING_LABEL, DONE_LABEL, NEEDS_ANSWER_LABEL, READY_LABEL, RUN_LABELS, STOPPED_LABEL, Forge, owned_comments, run_label
 from foreman.outcomes import HALTS, PAUSES, Halt
-from foreman.readiness import MergeState
-from foreman.stage_output import HumanPrompt, VerifyState
+from foreman.stage_output import HumanPrompt
 from foreman.state import DeliveryResult
-from foreman.workspace import commit_sha
 
 STATUS_MARKER = "<!-- foreman status -->"
 # GitHub refuses a comment body over 65,536 characters. The run report is never cut, so the run's state above it is.
@@ -58,31 +55,6 @@ def not_continued(failed: str, answer: str, refused_app: bool, held: Literal["ha
     return Status(current.label, f"{report}\n\n{current.text}", current.facts, current.report)
 
 
-def _pull_request(result: DeliveryResult) -> list[str]:
-    """The pull request GitHub last reported, or the one review targeted."""
-    pr = (result.get("merge", MergeState()).observation or {}).get("pr")
-    target = (result.get("dispatch_plan") or {}).get("target")
-    number = pr.get("number") if is_dict(pr) else target["number"] if target else None
-    return [f"Pull request: #{number}"] if isinstance(number, int) and not isinstance(number, bool) else []
-
-
-KINDS = {"hand_fix": "Hand fix", "revert": "Revert", "production_check": "Failed production check"}
-
-
-def _escapes(result: DeliveryResult) -> str:
-    """Each escape recorded on the run, with its evidence (rules.reporting)."""
-    escapes = result.get("merge", MergeState()).escapes
-    return "".join(f"\n\nEscape: {KINDS[escape.kind]} ({escape.key}).\n\n{escape.evidence}" for escape in escapes)
-
-
-def _scores(result: DeliveryResult) -> str:
-    """Each scorer's grade with its spend, which is outside the run's budget (rules.reporting)."""
-    return "".join(f"\n\nScore: {score['scorer']} {score['label'] or 'unknown'}"
-                   + (f" by {score['model']}" if score["model"] else "")
-                   + f". Scorer spend: {'unknown' if score['spend_usd'] is None else '$' + score['spend_usd']}, outside the run's budget."
-                   + f"\n\n{score['reason']}" for score in result.get("scores", []))
-
-
 def status_of(result: DeliveryResult, stage: str | None, prompt: HumanPrompt | None) -> Status | None:
     """The status a finished invocation leaves on the issue, or None when the issue stays unadmitted."""
     stop, detail = result["stop"], result.get("halt_detail", "")
@@ -93,28 +65,14 @@ def status_of(result: DeliveryResult, stage: str | None, prompt: HumanPrompt | N
         retry = " Rerun Foreman on this issue to resume." if policy.recovery == "retry" else ""
         # Before admission Foreman owns no label, so Ready stays for the rerun that admits the issue.
         label = STOPPED_LABEL if result["run"].base_sha else None
-        return Status(label, f"Foreman halted with {code}. {policy.reason}{retry}\n\n{detail}{_escapes(result)}{_scores(result)}")
+        return Status(label, f"Foreman halted with {code}. {policy.reason}{retry}\n\n{detail}")
     if stop == "needs_human":
         # A pending question carries its reply line. A question saved without one shows its recorded text.
         question, facts = (prompt.question, [prompt.reply] if prompt.revision else []) if prompt else (detail, [])
         return Status(NEEDS_ANSWER_LABEL, f"Foreman needs an answer in {stage}.\n\n{question}", facts)
     if stop in PAUSES:
-        return Status(DOING_LABEL, f"Foreman is running {stage} and waits for GitHub to merge the pull request.\n\n{detail}",
-                      _pull_request(result))
-    text = OUTCOMES[stop]
-    facts: list[str] = []
-    merge = result.get("merge", MergeState())
-    if stop in ("merged", "reverted", "closed"):
-        facts = _pull_request(result)
-    if stop in ("merged", "reverted"):
-        heads = (("Verified head", result["checks"].verified_head), ("Merge commit", merge.merge_commit_sha))
-        facts += [f"{name}: {sha}" for name, value in heads if (sha := commit_sha(value))]
-        if evidence := result.get("verify", VerifyState()).evidence_url:
-            facts.append(f"Verify evidence: {evidence}")
-    if stop == "reverted":
-        facts += [f"{name}: #{number}" for name, number in (("Revert issue", merge.revert_issue), ("Regression issue", merge.regression_issue))]
-    facts += [f"Released: {issue}" for issue in result.get("released", [])]
-    return Status(DONE_LABEL, text + _escapes(result) + _scores(result), facts)
+        return Status(DOING_LABEL, f"Foreman is running {stage} and waits for GitHub to merge the pull request.\n\n{detail}")
+    return Status(DONE_LABEL, OUTCOMES[stop])
 
 
 def _run_labels(forge: Forge, repo: str, number: int) -> list[str] | None:
@@ -128,8 +86,7 @@ def _run_labels(forge: Forge, repo: str, number: int) -> list[str] | None:
 def shows(forge: Forge, repo: str, number: int, label: str) -> bool:
     """The issue carries only this run label and one Foreman status comment."""
     labels = _run_labels(forge, repo, number)
-    owned = [comment for comment in forge.issue_comment_records(repo, number) if comment.user is not None
-             and comment.user.login.casefold() == BOT_LOGIN.casefold() and (comment.body or "").endswith(STATUS_MARKER)]
+    owned = owned_comments(forge, repo, number, STATUS_MARKER)
     return labels is not None and [run_label(name) for name in labels] == [label] and len(owned) == 1
 
 

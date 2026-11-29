@@ -8,9 +8,9 @@ from foreman.adapters import Outcome, Usage
 from foreman.config import load_config
 from foreman.github import PublishedPullRequest
 from foreman.readiness import Escape, MergeState
+from foreman.report import run_report
 from foreman.scorers import SCORERS, score_run
 from foreman.state import ChecksState, PlanState, ReviewState, RunState
-from foreman.status import status_of
 from foreman.steps import StageRun, implement
 from foreman.workspace import WorkState, WorktreeState
 
@@ -61,7 +61,7 @@ class ScorerTest(unittest.TestCase):
         self.assertEqual(score_run({**result, "scores": scores}, load_config(), asked), [])
         self.assertEqual((result["stop"], len(asked.calls)), ("merged", 2))
         # The run report lists each scorer's spend apart from the run's budget.
-        text = status_of({**result, "scores": scores}, "merge", None).text
+        text = run_report({**result, "scores": scores}, None)
         self.assertIn("Score: task_compliance compliant by gpt-6.2-sol-high. Scorer spend: $0.25, outside the run's budget.", text)
 
     def test_SR2_a_later_escape_scores_the_review_again_once_for_each(self):
@@ -98,7 +98,7 @@ class ScorerTest(unittest.TestCase):
         scores = score_run(result, load_config(), asked)
         self.assertEqual([(score["label"], score["model"]) for score in scores], [(None, ""), (None, "")])
         self.assertEqual(result["stop"], "merged")
-        self.assertIn("Score: review_quality unknown.", status_of({**result, "scores": scores}, "merge", None).text)
+        self.assertIn("Score: review_quality unknown.", run_report({**result, "scores": scores}, None))
 
     def test_a_scorer_with_no_work_to_judge_does_not_score(self):
         self.assertEqual(score_run(finished(models_used={}), load_config(), Asked({})), [])

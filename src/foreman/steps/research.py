@@ -4,7 +4,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from foreman.dispatch import DISPATCH
-from foreman.github import BOT_LOGIN, ForgeError
+from foreman.github import ForgeError, owned_comments
 from foreman.outcomes import Halt, stopped
 from foreman.stage_output import spec_digest
 from foreman.state import DeliveryState, DeliveryUpdate
@@ -29,27 +29,23 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     assert issue is not None
     marker = f"<!-- foreman answer {spec_digest([repo.lower(), issue, target.base_sha, text])} -->"
 
-    def posted() -> bool:
-        return any(comment.user is not None and comment.user.login == BOT_LOGIN and marker in (comment.body or "")
-                   for comment in run.forge.issue_comment_records(repo, issue))
-
     try:
-        # An interrupted attempt may have posted, so the saved marker is read before any write.
-        if posted():
-            return {"stop": "answered"}
+        found = owned_comments(run.forge, repo, issue, marker)
     except ForgeError as exc:
         return stopped(Halt.git_failed, f"The issue comments could not be read ({exc}).", "post")
-    try:
-        run.forge.comment_issue(repo, issue, text, marker=marker)
-        error = None
-    except ForgeError as exc:
-        error = exc
-    try:
-        if posted():
-            return {"stop": "answered"}
-    except ForgeError as exc:
-        return stopped(Halt.publication_unreconciled, f"The answer could not be confirmed ({error or exc}).", "post")
-    return stopped(Halt.publication_unreconciled, f"GitHub does not show the App's answer comment ({error or 'not listed yet'}).", "post")
+    detail = ""
+    if not found:
+        try:
+            run.forge.comment_issue(repo, issue, text, marker=marker)
+        except ForgeError as exc:
+            detail = f" The write failed ({exc})."
+        try:
+            found = owned_comments(run.forge, repo, issue, marker)
+        except ForgeError as exc:
+            return stopped(Halt.publication_unreconciled, f"The answer could not be confirmed ({exc}).", "post")
+    if len(found) == 1:
+        return {"stop": "answered"}
+    return stopped(Halt.publication_unreconciled, f"GitHub shows {len(found)} comments with the App's answer marker.{detail}", "post")
 
 
 def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, StageInput, DeliveryState]:

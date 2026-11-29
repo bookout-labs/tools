@@ -4,7 +4,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from foreman.dispatch import DISPATCH
-from foreman.github import CommandTimedOut, ForgeError, owned_comment
+from foreman.github import CommandTimedOut, ForgeError, owned_comments
 from foreman.outcomes import Halt, stopped
 from foreman.stage_output import VerifyState, spec_digest
 from foreman.state import DeliveryState, DeliveryUpdate
@@ -81,22 +81,27 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     marker = (f"<!-- foreman-verify:{state['review'].review_run_id}:{pr.number}:{verify.tested_head}:"
               f"{spec_digest(verify.criteria)} -->")
     try:
-        run.forge.issue_comment_records(repo, pr.number)
+        found = owned_comments(run.forge, repo, pr.number, marker)
     except ForgeError as exc:
         return stopped(Halt.git_failed, f"The PR comments could not be read before posting: {exc}", "verify")
+    if len(found) > 1:
+        return stopped(Halt.publication_unreconciled, "Multiple comments carry the saved evidence marker.", "verify")
     try:
-        comment = run.forge.upsert_comment(repo, pr.number, f"{lead}\n\n{results}", [f"Tested head: {verify.tested_head}."], marker=marker)
+        comment = run.forge.comment_issue(repo, pr.number, f"{lead}\n\n{results}", marker=marker,
+                                          facts=(f"Tested head: {verify.tested_head}.",), existing=next(iter(found), None))
     except CommandTimedOut as exc:
         return stopped(Halt.publication_unreconciled, f"The evidence may have posted ({exc}). Rerun to adopt it by its marker.", "verify")
     except ForgeError as exc:
         # A rejection counts only when a re-read confirms the comment is absent.
         try:
-            landed = owned_comment(run.forge.issue_comment_records(repo, pr.number), marker)
+            found = owned_comments(run.forge, repo, pr.number, marker)
         except ForgeError as unread:
             return stopped(Halt.publication_unreconciled, f"The evidence post failed ({exc}) and could not be re-read ({unread}).", "verify")
-        if landed is None:
+        if not found:
             return stopped(Halt.publish_failed, str(exc), "verify")
-        comment = landed.id
+        if len(found) != 1:
+            return stopped(Halt.publication_unreconciled, "Multiple comments carry the saved evidence marker.", "verify")
+        comment = found[0].id
     posted = verify.model_copy(update={"outcome": "posted", "stale": stale, "evidence_url": (
         f"https://github.com/{repo}/pull/{pr.number}#issuecomment-{comment}" if comment else "")})
     if stale:
