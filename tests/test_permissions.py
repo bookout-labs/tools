@@ -21,7 +21,7 @@ from foreman.adapters.claude import EXEC_TOOL, ClaudeAdapter
 from foreman.adapters.codex import CodexAdapter
 from foreman.adapters.grok import GrokAdapter
 from foreman.config import ModelSpec, NodeConfig, load_config
-from foreman.container import ContainerSpec, Mount, TimedOut, create_arguments
+from foreman.container import ContainerSpec, Mount, create_arguments
 from foreman.delivery import run_delivery
 from foreman.dry_run import ScriptHandler, SCRIPTED_USAGE
 from foreman import exec_tool
@@ -342,35 +342,38 @@ class PermissionsTest(unittest.TestCase):
             if command == "slow":
                 started.set()
                 finish.wait(5)
-                return TimedOut(timeout)
-            log("quick output")
+            else:
+                log("quick output")
             return 0
 
         def request(request_id, command):
             return json.dumps({"jsonrpc": "2.0", "id": request_id, "method": "tools/call",
                                "params": {"name": "exec", "arguments": {"command": command}}})
 
+        def cancel(request_id):
+            return json.dumps({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": request_id}})
+
         def requests():
             try:
                 yield request(1, "slow")
                 self.assertTrue(started.wait(5))
-                yield json.dumps({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}})
-                yield request(2, "quick")
+                yield request(2, "cancelled")
+                yield cancel(2)
+                yield request(3, "quick")
+                yield cancel(1)
                 quick = replies.get(timeout=5)
-                self.assertEqual(quick["id"], 2)
+                self.assertEqual(quick["id"], 3)
                 self.assertFalse(quick["result"]["isError"])
                 self.assertIn("quick output", quick["result"]["content"][0]["text"])
             finally:
                 finish.set()
 
-        host = Mock(run=run)
+        host = Mock(run=Mock(side_effect=run))
         output = Mock(write=lambda line: replies.put(json.loads(line)))
         with patch.object(sys, "stdin", requests()), patch.object(sys, "stdout", output):
             exec_tool.main(["container-1", "/checkout", "600"], host)
-            slow = replies.get(timeout=5)
-        self.assertEqual(slow["id"], 1)
-        self.assertTrue(slow["result"]["isError"])
-        self.assertIn("did not end within 600 seconds", slow["result"]["content"][0]["text"])
+        self.assertEqual([(call.args[1], call.kwargs["timeout"]) for call in host.run.call_args_list],
+                         [("slow", 600), ("quick", 600)])
 
     def test_grok_fails_before_launch_for_editing_and_readonly(self):
         from unittest.mock import Mock, patch

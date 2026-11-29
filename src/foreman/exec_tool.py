@@ -8,7 +8,7 @@ commands are the only ones it runs, as for a reviewer granted its diff command a
 from collections.abc import Sequence
 from pathlib import Path
 import sys
-from threading import Lock, Thread
+from threading import Condition, Thread
 
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
@@ -80,23 +80,53 @@ def main(argv: Sequence[str] = sys.argv[1:], host: ContainerHost | None = None) 
     container, directory, limit, *only = argv
     docker = host or DockerHost()
     workdir, seconds = Path(directory), float(limit)
-    stdout_lock = Lock()
+    ready = Condition()
+    # The first request runs. A cancellation frees its place even if its command is still running.
+    pending: dict[int | str, Request] = {}
 
-    def reply(request: Request) -> None:
-        if (response := answer(request, docker, container, workdir, seconds, only)) is not None:
-            message = ANSWER.dump_json(response).decode() + "\n"
-            with stdout_lock:
-                sys.stdout.write(message)
-                sys.stdout.flush()
+    def write(response: dict[str, object]) -> None:
+        sys.stdout.write(ANSWER.dump_json(response).decode() + "\n")
+        sys.stdout.flush()
+
+    def start_next() -> None:
+        if pending:
+            request_id = next(iter(pending))
+            Thread(target=execute, args=(request_id, pending[request_id])).start()
+        else:
+            ready.notify_all()
+
+    def execute(request_id: int | str, request: Request) -> None:
+        response = None
+        try:
+            response = answer(request, docker, container, workdir, seconds, only)
+        finally:
+            with ready:
+                if pending.get(request_id) is request:
+                    del pending[request_id]
+                    start_next()
+                    if response is not None:
+                        write(response)
 
     for line in sys.stdin:
         if not line.strip():
             continue
         request = Request.model_validate_json(line)
-        if request.method == "tools/call" and request.id is not None:
-            Thread(target=reply, args=(request,)).start()
-        else:
-            reply(request)
+        with ready:
+            if request.method == "tools/call" and request.id is not None:
+                pending[request.id] = request
+                if len(pending) == 1:
+                    start_next()
+            elif request.method == "notifications/cancelled":
+                cancelled = request.params.get("requestId")
+                if isinstance(cancelled, (int, str)) and cancelled in pending:
+                    active = cancelled == next(iter(pending))
+                    del pending[cancelled]
+                    if active:
+                        start_next()
+            elif (response := answer(request, docker, container, workdir, seconds, only)) is not None:
+                write(response)
+    with ready:
+        ready.wait_for(lambda: not pending)
 
 
 if __name__ == "__main__":
