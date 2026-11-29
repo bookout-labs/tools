@@ -142,9 +142,10 @@ class AnswerError(RuntimeError):
 
 def halted_step(graph: Graph, saved: StateSnapshot, stage: str, thread: str) -> str:
     """Locate the saved input of the step that halted, along this run's checkpoint history."""
-    before = saved
-    while before.parent_config is not None:
-        before = graph.get_state(before.parent_config)
+    # Read the latest record without applying pending writes, so it still names
+    # the task whose pending result can already show up as a halt in saved.values.
+    before = graph.get_state(saved.config)
+    while True:
         if before.next == (stage,) and isinstance(nested := before.tasks[0].state, dict):
             require_schema_version(before.values, thread)
             earlier = before.values.get("attempts", [])
@@ -156,7 +157,9 @@ def halted_step(graph: Graph, saved: StateSnapshot, stage: str, thread: str) -> 
                     if saved.values.get("halt") == Halt.criterion_unverified:
                         return "verify.drive"
                     return f"{stage}.{task.name}"
-    return ""
+        if before.parent_config is None:
+            return ""
+        before = graph.get_state(before.parent_config)
 
 
 class IssueLocked(ValueError):
@@ -853,8 +856,8 @@ def run_live_delivery(
                 if saved_values.get("halt") in RESUMABLE_HALTS:
                     update.update(halt=None, halt_detail=stop.get("halt_detail", ""), stop="")
                 if not interrupted:
-                    # Save the scheduled stage before invoking it so a process killed mid-step can continue.
-                    restart = (saved.config, Command(goto=stage), stage)
+                    # Route from the saved values, including any pending halt, before scheduling the stage again.
+                    restart = (saved.config, Command(update=saved_values, goto=stage), stage)
             if not stop.get("stop") and (restart is not None or interrupted):
                 # The interrupted step and any answer it took already live on the checkpoint.
                 if interrupted:
