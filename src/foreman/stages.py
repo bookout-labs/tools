@@ -490,7 +490,7 @@ STAGES = {
     ), prepare=pinned_instructions, input_fields=("run", "plan", "human_answers")),
     "spec": SpecStage("spec.md", SpecOutput, (
         SkillRule(skill=SkillMethod(path="architect/SKILL.md", kind="skill")),
-        SkillRule(skill=SkillMethod(path="statechart/SKILL.md", kind="skill"), when="stateful"),
+        SkillRule(skill=SkillMethod(path="statechart/SKILL.md", kind="skill")),
         SkillRule(skill=SkillMethod(path="engineering/to-tickets/SKILL.md", kind="skill",
                                     repository="matt_skills"), when="parent"),
     ), prepare=spec_instructions, accept=accept_spec, input_fields=("run", "plan", "human_answers")),

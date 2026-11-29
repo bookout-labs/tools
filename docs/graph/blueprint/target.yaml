@@ -428,7 +428,7 @@ stages:
       context: [Canonical repository and pinned base, related repository checkouts, prior candidate and findings, the human's saved answer]
     skills:
       - {ref: architect/SKILL.md, when: always, kind: skill, lines: null, method: Trace affected systems and sketch two ownership shapes.}
-      - {ref: statechart/SKILL.md, when: stateful, kind: skill, lines: null, method: Describe state transitions and invariants.}
+      - {ref: statechart/SKILL.md, when: always, kind: skill, lines: null, method: Describe state transitions and invariants.}
       - {ref: engineering/to-tickets/SKILL.md, repository: matt_skills, when: parent, kind: skill, lines: null, method: Cut thin end-to-end slices and name each blocking edge.}
     inputs:
       run: Triage supplies canonical issue, target repository and pinned base, required.
