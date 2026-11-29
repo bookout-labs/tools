@@ -3244,10 +3244,13 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
         halted = self.walk([{"triage": "plan"}, {"implementation": "built"}, blocked])
         self.assertEqual(halted["stop"], "criterion_unverified", halted.get("halt_detail"))
         self.assertIn("Blocker: The browser harness was unavailable.", halted["halt_detail"])
-        status = self.github.status["Example/Engine", 8]
-        self.assertIn("If the fix changes the verify skill, the contract, or the plan's proof, post a foreman stop comment", status)
-        self.assertIn("Once the issue shows the Done label, add Ready, which admits a new run on the current base.", status)
-        self.assertIn("For a cause outside those files, fix it and add Ready to resume at drive.", status)
+        # Ready alone resumes at drive only for a cause outside the verify skill, the contract and the plan's proof.
+        self.assertIn(
+            "Foreman halted with criterion_unverified. Verify could not prove a drivable criterion. If the fix changes the verify "
+            "skill, the contract, or the plan's proof, post a foreman stop comment, which ends this run cancelled and closes its "
+            "pull request. Once the issue shows the Done label, add Ready, which admits a new run on the current base. For a cause "
+            "outside those files, fix it first. Remove and add Ready to resume at the halted step.\n\n"
+            + halted["halt_detail"], self.github.status["Example/Engine", 8])
         self.assertEqual(self.github.reviews, [])
         self.github.ready_again(8)
         resumed = self.walk([APPROVE])

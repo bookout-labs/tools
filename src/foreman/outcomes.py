@@ -103,8 +103,7 @@ HALTS: Final[Mapping[Halt, Policy]] = {
     Halt.criterion_unverified: Policy(
         "Verify could not prove a drivable criterion. If the fix changes the verify skill, the contract, or the plan's proof, "
         "post a foreman stop comment, which ends this run cancelled and closes its pull request. Once the issue shows the Done "
-        "label, add Ready, which admits a new run on the current base. For a cause outside those files, fix it and add Ready "
-        "to resume at drive.", "retry"),
+        "label, add Ready, which admits a new run on the current base. For a cause outside those files, fix it first.", "retry"),
 }
 
 RESUMABLE_HALTS = frozenset(code for code, row in HALTS.items() if row.recovery != "terminal")
