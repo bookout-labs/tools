@@ -2,6 +2,7 @@
 hands it unchanged to accept, then runs its answers. It calls no model, and neither does accept."""
 
 from collections.abc import Callable
+from functools import partial
 import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,6 +16,7 @@ import threading
 from typing_extensions import override
 
 from foreman.accept import REPOSITORY, AcceptError, Accepted, SavedRuns, accept_event
+from foreman.credentials import CredentialFailure, credentials
 from foreman.github import Forge, ForgeError
 from foreman.release import release
 from foreman.state import CheckpointVersionError
@@ -85,10 +87,17 @@ def start(answer: Accepted, command: Command, released: Released, dependent_comm
                      name=f"foreman {answer.action} {answer.repo}#{answer.issue}").start()
 
 
-def run_foreman(args: list[str]) -> int:
+def run_foreman(args: list[str], *, cli: list[str] | None = None) -> int:
     """Run one foreman command in its own process, which shares the receiver's output, and return its exit code. A run sets
     signal handlers, which only a process's main thread can do, so it never runs in the receiver's thread."""
-    return subprocess.run([sys.executable, "-m", "foreman", *args], check=False).returncode
+    env = None
+    if args[0] == "wake":
+        try:
+            env = {**os.environ, **credentials.wake_environment(args[2])}
+        except CredentialFailure as exc:
+            # The delivery is already acknowledged, so the wake still runs and mints its own token.
+            print(exc, file=sys.stderr, flush=True)
+    return subprocess.run([*(cli or [sys.executable, "-m", "foreman"]), *args], env=env, check=False).returncode
 
 
 def release_answers(line: str) -> list[Accepted]:
@@ -156,11 +165,8 @@ def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: 
                 print(f"accept {repo}#{issue}: {exc}", flush=True)
                 return
 
-        def run_saved(args: list[str]) -> int:
-            return subprocess.run([*cli, *args], check=False).returncode
-
         for answer in answers:
-            start(answer, run_saved, released, command)
+            start(answer, partial(run_foreman, cli=cli), released, command)
 
     class Delivery(BaseHTTPRequestHandler):
         timeout = TIMEOUT

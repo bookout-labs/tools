@@ -366,6 +366,8 @@ def main(
             # The App's token request is doctor's first read, so it is reported on the issue like the others.
             if not credentials.configured:
                 raise CredentialFailure(f"Configure FOREMAN_APP_ID before foreman {args.command}.")
+            if args.command == "wake":
+                credentials.take_wake_token(args.repo)
             # A held lock may be a blocked admission about to delete its checkpoint, or a run a wake continues, so both wait for it.
             with issue_lock(thread, wait=True):
                 if args.command == "wake" and open_run(store, thread) is None:
