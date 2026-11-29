@@ -38,9 +38,10 @@ class StageRecordTests(unittest.TestCase):
         )
         for model, record, raw in cases:
             with self.subTest(model=model.__name__):
-                # Filing and admission own these stored fields, outside the worker’s slice schema.
-                optional = {"blocker_numbers", "provenance", "merge_commit_sha", "assumptions", "settled_rulings"} if model is Slice else set()
-                self.assertEqual(set(model.model_fields) | set(model.model_computed_fields), set(record.__annotations__) - optional)
+                # Filing and admission own these stored fields. Draft quotes are converted to rulings before storage.
+                stored_only = {"blocker_numbers", "provenance", "merge_commit_sha", "assumptions", "settled_rulings"} if model is Slice else set()
+                fields = {name for name, field in model.model_fields.items() if not field.exclude}
+                self.assertEqual(fields | set(model.model_computed_fields), set(record.__annotations__) - stored_only)
                 value = (SpecCandidate.from_record(raw) if model is SpecCandidate else model.model_validate(raw, context=SCRIPTED_REVIEW_CONTEXT)).record()
                 self.assertEqual(value, raw)
                 self.assertEqual((SpecCandidate.from_record(value) if model is SpecCandidate else model.model_validate(value, context=SCRIPTED_REVIEW_CONTEXT)).record(), raw)
@@ -100,6 +101,11 @@ class StageRecordTests(unittest.TestCase):
         self.assertEqual(record["depends_on"], ["Database"])
         self.assertEqual(record["blocker_numbers"], [17])
         self.assertNotIn("work_kind", record)
+
+        worker_fields = {key: value for key, value in record.items() if key in Slice.model_fields}
+        quoted = Slice.model_validate({**worker_fields, "settled_rulings": [ruling["text"]]})
+        self.assertEqual(quoted.settled_rulings, [ruling["text"]])
+        self.assertNotIn("settled_rulings", quoted.record())
 
     def test_current_checkpoint_restores_slice_defaults(self):
         from foreman.runner import checkpoint_state
