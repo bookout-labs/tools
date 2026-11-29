@@ -9,7 +9,7 @@ as resolved. The worker resolves them with `git rev-parse` from the checkout, ig
 and a `.git` git cannot resolve fails the call closed. `permissions.blockReadsOutsideWorkingDirectories` holds Read,
 Grep and Glob to the working directories, through symlinks too, in every call.
 
-No worker has a shell on the Foreman host. The builder, the verifier and a reviewer run their commands with one tool,
+The builder, the verifier and a routed reviewer run their commands with one tool,
 Foreman's `exec` (target.yaml item 3). It is a stdio MCP server, `python -m foreman.exec_tool`, that the CLI starts
 from the call's own MCP config, the only one `--strict-mcp-config` loads. Each command runs with `docker exec` in the
 run's attempt container, in the checkout, allowed the contract's `check_timeout_seconds`. The tool answers with the
@@ -42,24 +42,28 @@ Workers never commit, push or touch the Forge. Foreman owns those operations.
 
 A worker's CLI starts with the environment Foreman builds for every command it runs, not Foreman's own:
 `command_environment()` with no token, then the adapter's variables, then `TMPDIR`. Claude's adapter adds `USER`, which
-Claude Code needs to find its login in the keychain. So no worker's git reads settings outside the checkout:
+Claude Code needs to find its login in the keychain. The host environment sets
 `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_ATTR_NOSYSTEM=1`.
 
-Codex uses a native permissions profile extending `:read-only`. Implement grants
-writes to the checkout and its scratch directory. Method roots, `.git` and `.codex`
-remain read-only. Temp directories receive no implicit write grant. Network access
-is disabled. `--ignore-user-config` and `--ignore-rules` isolate inherited user
-configuration and command approvals. `approval_policy=never` prevents escalation.
-An invalid or unavailable native sandbox fails closed. Codex does not use a command
-allowlist. The captures show `git commit` failing because `.git` is read-only.
-A Codex call that runs commands, implement, verify or a review, has its own shell off (`--disable shell_tool --disable
-unified_exec`) and Foreman's exec tool on, approved by `mcp_servers.foreman.tools.exec.approval_mode`. No capture yet
-shows a Codex turn under these flags. Codex has no command allowlist. The profile denies writes and the network. It does
-not confine reads: in triage, research and spec a Codex worker's shell can read files anywhere on the host. That is an open gap against
-the boundary the design asks for, tracked in #438, and not a boundary this page claims.
-`tests/fixtures/codex/permissions/readonly.json` shows the profile denying writes (each `echo ... >` and
-`git commit` fail with `Operation not permitted`) and the network (`curl` cannot connect and `gh pr list` cannot
-reach api.github.com). Its read-outside probe records a read outside the roots succeeding.
+Codex's native profile denies `:root` and grants access to `:minimal`, the checkout, the attempt scratch,
+method roots, Git's required directories and the program directories under Git's installation prefix. It denies
+the system temp directory. Edit grants writes to the checkout and its scratch, with `.git`, `.codex` and
+the method roots read-only. The shared clone grant covers the run's own worktree record and the Git objects,
+refs and metadata Git uses to resolve them. Objects and refs can include other branches and runs' commits.
+The native shell sets `GIT_CONFIG_GLOBAL=/dev/null`. The native profile disables network access, and
+`--ignore-user-config`, `--ignore-rules` and `approval_policy=never` isolate inherited user configuration
+and permissions. An invalid or unavailable native sandbox fails closed.
+
+Triage, research, spec and spec.check can use Codex's native host shell. Implement, verify and routed
+review disable that shell and use Foreman's exec tool in the attempt container. The
+[readonly capture](../tests/fixtures/codex/permissions/read-reach-readonly.json) records a real Codex turn
+on macOS with Codex CLI 0.172.0. The shell could read its method root and run Git in a linked worktree,
+including the diff. It returned no bytes for a checkout symlink to an outside file, another checkout,
+a checkpoint stand-in, the configured App key, the operator's `.gitconfig`, or synthetic files in
+`/tmp`, the user's temp directory and `/Users/Shared`. The edit profile passed those same native
+sandbox checks. The real edit proof is still pending. One turn through Foreman's exec tool reached
+the attempt container and returned no bytes for the eight paths, but the probe image lacked Git.
+Codex declined to run the full probe in the Git-capable image. Linux native confinement remains unmeasured.
 
 Grok editing Calls require the separate isolated launcher slice.
 Its read-only sandbox also permits temp writes, including method exports, on Linux
@@ -68,11 +72,11 @@ meet the boundary, every Grok Call returns `cli_missing` with its platform and
 missing capability. The dispatcher tries the next model. No Grok process, prefix
 grant, custom profile or new halt is introduced. The human decides changes to `models.toml`.
 
-Run `.venv/bin/python tests/capture-native-permissions.py codex readonly`
-to reproduce the Codex capture. `grok readonly-gap` captures the native boundary gap
-under inherited broad Bash and Edit grants. Probe credentials stay in ignored scratch.
-The native kernel checks use the same Codex profile as the worker argv and record
-command results independently of model prose.
+Run `.venv/bin/python tests/capture-read-reach.py readonly` and repeat with `edit` to reproduce the
+Codex captures. Run them on macOS with a local Codex login, the Foreman App key path configured, and
+`TMPDIR` under the worktree. The edit capture uses the local `python:3.12` Docker image. The script
+records exit statuses and byte counts from the actual tool results. The Grok native boundary capture
+uses `.venv/bin/python tests/capture-native-permissions.py grok readonly-gap`.
 
 For the separate Grok editing slice, start with the lighter boundary. PR #144's
 launcher filters command environments and brokers App credentials. It is not merged

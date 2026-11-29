@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 from subprocess import CompletedProcess
 from typing import ClassVar
 
@@ -26,6 +27,15 @@ QUOTA_PREFIXES = (
     "You hit your spend cap set in your workspace.",
     "You hit your spend cap set by the owner of your workspace.",
 )
+PROGRAM_DIRS = ("bin", "sbin", "lib", "libexec", "share", "include", "opt", "Cellar", "Frameworks")
+
+
+def tool_roots() -> tuple[Path, ...]:
+    git = shutil.which("git")
+    if git is None:
+        return ()
+    prefix = Path(git).absolute().parent.parent
+    return tuple(directory for name in PROGRAM_DIRS if (directory := prefix / name).is_dir())
 
 
 def read_usage(report: object) -> Usage | None:
@@ -133,13 +143,20 @@ class CodexAdapter:
     def command(self, call: Call) -> list[str]:
         schema_path = call.temp_dir / "output-schema.json"
         schema_path.write_text(call.schema, encoding="utf-8")
-        filesystem = {str(root.resolve()): '"read"' for root in call.read_roots}
-        if call.edit:
-            filesystem[":workspace_roots"] = '{"."="write", ".git"="read", ".codex"="read"}'
-            filesystem[str(call.scratch.resolve())] = '"write"'
+        workspace = '{"."="write", ".git"="read", ".codex"="read"}' if call.edit else '"read"'
+        filesystem = {
+            ":root": '"deny"',
+            ":minimal": '"read"',
+            ":workspace_roots": workspace,
+            str(call.scratch.resolve()): '"write"' if call.edit else '"read"',
+            **{str(path): '"deny"' for path in (Path("/tmp"), Path("/tmp").resolve())},
+        }
+        for root in (*tool_roots(), *call.read_roots, *call.git_dirs):
+            filesystem[str(root)] = filesystem[str(root.resolve())] = '"read"'
         entries = ",".join(f"{json.dumps(path, ensure_ascii=False)}={access}" for path, access in filesystem.items())
-        profile = '{extends=":read-only",network={enabled=false},filesystem={' + entries + '}}'
+        profile = '{network={enabled=false},filesystem={' + entries + '}}'
         policy = ["--ignore-user-config", "--ignore-rules", "-c", "approval_policy=never",
+                  "-c", 'shell_environment_policy.set.GIT_CONFIG_GLOBAL="/dev/null"',
                   "-c", "default_permissions=foreman", "-c", "permissions.foreman=" + profile]
         if call.shell:
             # Codex's own shell is off, for the builder, the acceptance test writer, the verifier and a reviewer granted a check. Every command it runs goes through Foreman's exec tool to the run's attempt container,

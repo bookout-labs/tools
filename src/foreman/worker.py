@@ -99,6 +99,14 @@ def git_dirs(checkout: Path) -> tuple[Path, ...]:
     return tuple(dict.fromkeys([checkout / ".git", *(Path(line) for line in found.stdout.splitlines())]))
 
 
+def git_reads(checkout: Path) -> tuple[Path, ...]:
+    directories = git_dirs(checkout)
+    if len(directories) < 3:
+        return directories
+    entry, own, common = directories
+    return (entry, own, *(common / name for name in ("objects", "refs", "packed-refs", "config", "HEAD", "info")))
+
+
 def run_worker_command(args: list[str], cwd: Path, adapter_env: Mapping[str, str]) -> subprocess.CompletedProcess[str]:
     prompt = args[-1] if args[0] == "claude" and args[-2:-1] == ["-p"] else None
     lock_fd = worker_lock.get()
@@ -172,6 +180,8 @@ class CliWorker:
             call = Call(f"{instruction}\n\nReturn exactly one JSON object that matches the output schema.", schema, edit=False,
                         temp_dir=Path(directory))
             try:
+                if model.family == "gpt":
+                    call = replace(call, git_dirs=git_reads(self.cwd.absolute()))
                 args = adapter.command(call)
             except CapabilityUnavailable as exc:
                 return Outcome("cli_missing", detail=str(exc))
@@ -229,7 +239,12 @@ class CliWorker:
                         raise CapabilityUnavailable(f"{node} runs commands, and this worker has no attempt container")
                     container, seconds = self.containers(RunState.model_validate(state.get("run") or {}).base_sha)
                     route = ExecRoute(container, self.cwd.absolute(), seconds, only=() if edit or drive else checks)
-                    call = replace(call, git_dirs=git_dirs(self.cwd.absolute()), route=route)
+                    call = replace(call, route=route)
+                if model.family == "gpt":
+                    call = replace(call, git_dirs=tuple(path for root in (self.cwd.absolute(), *call.read_roots)
+                                                        for path in git_reads(root)))
+                elif call.shell:
+                    call = replace(call, git_dirs=git_dirs(self.cwd.absolute()))
                 args = adapter.command(call)
             except CapabilityUnavailable as exc:
                 return Outcome("cli_missing", detail=str(exc), prompt_bytes=prompt_bytes)
