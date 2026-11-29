@@ -63,7 +63,7 @@ class Policy:
 
 
 HALTS: Final[Mapping[Halt, Policy]] = {
-    Halt.invalid_output: Policy("The step's answer was not in the required format.", "terminal"),
+    Halt.invalid_output: Policy("The step's answer was not in the required format.", "retry"),
     Halt.failed_check_cap: Policy("The checks still fail at the failed-check cap.", "terminal"),
     Halt.review_cap: Policy("Review still blocks at the attempt cap.", "terminal"),
     Halt.spec_cap: Policy("The slice plan still fails at the attempt cap.", "terminal"),
