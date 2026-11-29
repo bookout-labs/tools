@@ -32,7 +32,7 @@ def run_suite(report: ET.Element, scratch: Path) -> bool:
                 print(f"Missing JUnit report for {output.stem}", file=sys.stderr)
                 passed = False
             passed &= result.returncode == 0
-    if not any(report.iter("testcase")):
+    if next(report.iter("testcase"), None) is None:
         print("Discovery produced no test cases", file=sys.stderr)
         return False
     return passed
