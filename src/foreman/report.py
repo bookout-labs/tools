@@ -6,17 +6,22 @@ It holds only what Foreman's own code names or counts, so no text a CLI, a provi
 from collections.abc import Callable, Sequence
 from decimal import Decimal
 from importlib.metadata import version
+import re
 from typing import NamedTuple
 
+from foreman._raw import is_dict
 from foreman.budget import claude_spend, work_tokens
 from foreman.config import SkillPin
+from foreman.readiness import MergeState
 from foreman.review_round import history
-from foreman.stage_output import AttemptRecord
+from foreman.stage_output import AttemptRecord, VerifyState
 from foreman.stages import STAGES
 from foreman.state import CutOffCall, DeliveryResult, DeliveryState, StartSettings
+from foreman.workspace import commit_sha
 
 BLUEPRINT_VERSION = 3  # docs/graph/blueprint/target.yaml's blueprint_version, which tests hold it to.
 COLUMNS = ("Stage", "Step", "Model", "Skills", "Outcome", "Tokens", "Dollars")
+ESCAPE_KINDS = {"hand_fix": "Hand fix", "revert": "Revert", "production_check": "Failed production check"}
 
 
 class Running(NamedTuple):
@@ -100,6 +105,33 @@ def run_report(state: DeliveryState | DeliveryResult, start: StartSettings | Non
         spent = claude_spend(attempts)
         lines += [f"Tokens: {_cell(work_tokens(attempts))} of {start.max_tokens}",
                   f"Dollars: {'unknown' if spent is None else f'${spent}'} of ${start.max_budget_usd}"]
+    merge = state.get("merge", MergeState())
+    pr = (merge.observation or {}).get("pr")
+    target = (state.get("dispatch_plan") or {}).get("target")
+    number = pr.get("number") if is_dict(pr) else target["number"] if target else None
+    if isinstance(number, int) and not isinstance(number, bool):
+        lines.append(f"Pull request: #{number}")
+    heads = (("Verified head", checks.verified_head), ("Merge commit", merge.merge_commit_sha))
+    lines += [f"{name}: {sha}" for name, value in heads if (sha := commit_sha(value))]
+    if evidence := state.get("verify", VerifyState()).evidence_url:
+        lines.append(f"Verify evidence: {evidence}")
+    lines += [f"Released: {issue}" for issue in state.get("released", [])]
+    repository = f"https://github.com/{run.repo}"
+    for escape in merge.escapes:
+        name = ESCAPE_KINDS[escape.kind]
+        if escape.kind == "revert" and merge.revert_issue is not None:
+            link = f"{repository}/issues/{merge.revert_issue}"
+        elif escape.kind == "production_check" and merge.regression_issue is not None:
+            link = f"{repository}/issues/{merge.regression_issue}"
+        elif escape.kind == "hand_fix" and (comment := re.fullmatch(r"comment ([1-9][0-9]*)", escape.key)):
+            link = f"{repository}/issues/{run.issue}#issuecomment-{comment[1]}"
+        else:
+            link = f"{repository}/commit/{sha}" if (sha := commit_sha(escape.key)) else ""
+        lines.append(f"Escape: [{name}]({link})" if link else f"Escape: {name}")
+    for score in state.get("scores", []):
+        spend = "unknown" if score["spend_usd"] is None else f'${score["spend_usd"]}'
+        model = f" by {score['model']}" if score["model"] else ""
+        lines.append(f"Score: {score['scorer']} {score['label'] or 'unknown'}{model}. Scorer spend: {spend}, outside the run's budget.")
     table = [_row(COLUMNS), _row(["---"] * len(COLUMNS))]
     for attempt in attempts:
         drawn_stage, _, drawn_step = STAGES[attempt["stage"]].step.partition(".")

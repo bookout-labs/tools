@@ -500,7 +500,8 @@ class FakeGitHub:
     def issue_comment_records(self, repo, number):
         body = os.environ.get("FOREMAN_FIXTURE_RULING")
         relayed = [IssueComment.model_validate({"user": {"login": "fixture-owner"}, "body": body})] if body else []
-        posted = [IssueComment.model_validate({"user": {"login": BOT_LOGIN}, "body": text}) for text in self.comments.get((repo, number), [])]
+        posted = [IssueComment(id=index, user={"login": BOT_LOGIN}, body=text)
+                  for index, text in enumerate(self.comments.get((repo, number), []), 2)]
         status = [IssueComment.model_validate({"id": 1, "user": {"login": BOT_LOGIN}, "body": self.status[repo, number]})] if (repo, number) in self.status else []
         return [*relayed, *self.rulings, *posted, *status]
 
@@ -524,11 +525,19 @@ class FakeGitHub:
         assert marker is not None, detail
         self.ruling(f"{marker[0]}\n{answer}", login)
 
-    def comment_issue(self, repo, number, body, *, marker):
-        body = marked(redact(body), marker)  # As LiveForge writes it.
-        self._fail("comment_issue", after_write=False)
-        self.comments.setdefault((repo, number), []).append(body)
-        self._fail("comment_issue", after_write=True)
+    def comment_issue(self, repo, number, text, *, marker, facts=(), existing=None):
+        body = status_body(text, facts, marker)
+        if existing is None or existing.body != body:
+            self._fail("comment_issue", after_write=False)
+            comments = self.comments.setdefault((repo, number), [])
+            if existing is None:
+                comments.append(body)
+            else:
+                comments[existing.id - 2] = body
+            if facts:
+                self.status_writes.append((repo, number, body))
+            self._fail("comment_issue", after_write=True)
+        return existing.id if existing else len(comments) + 1
 
     def create_issue(self, repo, title, body, labels, *, marker, child=None):
         body = marked(redact(body), marker)  # As LiveForge writes it.
@@ -5074,4 +5083,7 @@ class EscapeRecordTest(unittest.TestCase):
             values = shape(saver).get_state(config).values
         self.assertEqual((values["merge"].escapes, values["stop"]), ([recorded], "merged"))
         self.assertEqual(forge.upsert_comment.call_count, 1)
-        self.assertIn("Escape: Hand fix (comment 1).", forge.upsert_comment.call_args.args[2])
+        text, facts = forge.upsert_comment.call_args.args[2:4]
+        published = "\n\n".join([text, *facts])
+        self.assertIn("Escape: [Hand fix](https://github.com/Example/Engine/issues/8#issuecomment-1)", published.partition("Run report")[2])
+        self.assertNotIn("Fixed the timeout by hand.", published)
