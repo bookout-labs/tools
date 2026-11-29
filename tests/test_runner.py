@@ -2521,7 +2521,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                 if adapter == "codex":
                     setting, = (arg for arg in review_args if arg.startswith("mcp_servers.foreman.args="))
                     self.assertEqual(json.loads(setting.partition("=")[2])[5:],
-                                     [command for command in commands if not command.startswith("#")] + ["exit 0"])
+                                     [command for command in commands if command and not command.startswith("#")] + ["exit 0"])
                 for name, content in files.items():
                     path = read_root / name
                     self.assertEqual(path.stat().st_mode & 0o222, 0)
@@ -4476,9 +4476,9 @@ class MergeStageTest(WakeTest):
             return contract_text(production=production) if path == CONTRACT_PATH else original(workspace, base, path)
 
         with (patch.object(FakeWorkspace, "tracked_file", files),
-              patch("foreman.steps.merge.TOOLS", "example/engine"),
+              patch("foreman.studio.production.TOOLS", "example/engine"),
               patch("foreman.doctor.run_production_check", return_value=(0, "")),
-              patch("foreman.steps.merge.pending", side_effect=[True, False]) as deployment,
+              patch("foreman.studio.production.pending", side_effect=[True, False]) as deployment,
               patch("foreman.steps.merge.run_production_check", return_value=(0, "")) as confirm):
             parked = self.walk(self.REPLIES)
             self.assertEqual(parked["stop"], "merge_pending")
