@@ -1,5 +1,5 @@
 """The receiver: plain code on the Foreman host that takes each delivery from the App's webhook, verifies its signature and
-hands it unchanged to accept, then runs the one answer accept gives. It calls no model, and neither does accept."""
+hands it unchanged to accept, then runs its answers. It calls no model, and neither does accept."""
 
 from collections.abc import Callable
 import hashlib
@@ -10,10 +10,13 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import NamedTemporaryFile
 import threading
 from typing_extensions import override
 
-from foreman.accept import AcceptError, Accepted, SavedRuns, accept_event
+from foreman.accept import REPOSITORY, AcceptError, Accepted, SavedRuns, accept_event
+from foreman.github import Forge, ForgeError
+from foreman.release import release
 from foreman.state import CheckpointVersionError
 
 SECRET_PATH = "~/.config/bookout-foreman/webhook-secret"
@@ -43,7 +46,8 @@ def webhook_secret() -> bytes:
     return secret
 
 
-def receive(event: str | None, signature: str | None, body: bytes, secret: bytes, runs: SavedRuns) -> list[Accepted]:
+def receive(event: str | None, signature: str | None, body: bytes, secret: bytes, runs: SavedRuns,
+            merge_repository: Callable[[str], None]) -> list[Accepted]:
     """Refuse a delivery whose X-Hub-Signature-256 is missing or does not sign its body, before accept reads any of it."""
     expected = "sha256=" + hmac.new(secret, body, hashlib.sha256).hexdigest()
     if signature is None or not hmac.compare_digest(expected.encode(), signature.encode()):
@@ -55,7 +59,7 @@ def receive(event: str | None, signature: str | None, body: bytes, secret: bytes
     except ValueError:
         raise Refused(400, "body is not JSON") from None
     try:
-        return accept_event(event, payload, runs)
+        return accept_event(event, payload, runs, merge_repository=merge_repository)
     except AcceptError as exc:
         raise Refused(400, str(exc)) from None
 
@@ -65,7 +69,7 @@ def answered(answers: list[Accepted]) -> str:
     return ", ".join(f"{answer.action} {answer.repo}#{answer.issue}" for answer in answers) or "ignored"
 
 
-def run_answer(answer: Accepted, command: Command, released: Released) -> None:
+def run_answer(answer: Accepted, command: Command, released: Released, dependent_command: Command) -> None:
     """Run start or wake, then start each issue the run's checkpoint saves as released, as an accepted delivery starts. A
     recheck runs no command: it starts each open dependent of the closed issue. The run's output carries the target
     repository's check output, so it is never read."""
@@ -73,11 +77,11 @@ def run_answer(answer: Accepted, command: Command, released: Released) -> None:
         print(f"{answer.action} {answer.repo}#{answer.issue} exited {code}", flush=True)
     for issue in released(answer):
         repo, _, number = issue.rpartition("#")
-        start(Accepted("start", repo, int(number)), command, released)
+        start(Accepted("start", repo, int(number)), dependent_command, released)
 
 
-def start(answer: Accepted, command: Command, released: Released) -> None:
-    threading.Thread(target=run_answer, args=(answer, command, released),
+def start(answer: Accepted, command: Command, released: Released, dependent_command: Command | None = None) -> None:
+    threading.Thread(target=run_answer, args=(answer, command, released, dependent_command or command),
                      name=f"foreman {answer.action} {answer.repo}#{answer.issue}").start()
 
 
@@ -87,11 +91,76 @@ def run_foreman(args: list[str]) -> int:
     return subprocess.run([sys.executable, "-m", "foreman", *args], check=False).returncode
 
 
-def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: Command, released: Released) -> ThreadingHTTPServer:
+def release_answers(line: str) -> list[Accepted]:
+    """Read the answers printed by the saving release's accept command."""
+    if line.strip() == "ignored":
+        return []
+    answers: list[Accepted] = []
+    for item in line.strip().split(", "):
+        match item.split():
+            case ("start" | "wake" | "escape" | "recheck" as action, target):
+                repo, _, issue = target.rpartition("#")
+                if REPOSITORY.fullmatch(repo) and issue.isascii() and issue.isdecimal() and int(issue) > 0:
+                    answers.append(Accepted(action, repo, int(issue)))
+                    continue
+            case _:
+                pass
+        raise AcceptError("saving release printed an invalid accept answer")
+    return answers
+
+
+def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: Command, released: Released,
+             forge: Forge) -> ThreadingHTTPServer:
     """Read each delivery on its own connection, so a stalled one delays no other, and decide them one at a time. Each answer
     runs in its own thread once GitHub has its reply, so a long run delays no later delivery, and a wake for a running run
     waits for its lock there. The issue's lock serializes the runs of one issue."""
     deciding = threading.Lock()
+    writing_notice = threading.Lock()
+
+    def forward(repo: str, issue: int, delivery: tuple[str, bytes] | None) -> None:
+        saved = runs.saving_commit(repo, issue)
+        cli = ["uvx", "--from", f"git+https://github.com/bookout-labs/tools@{saved}", "foreman"]
+        try:
+            startable = saved is not None and subprocess.run([*cli, "--help"], stdout=subprocess.DEVNULL, check=False).returncode == 0
+        except OSError:
+            startable = False
+        if not startable:
+            notice = f"Foreman could not continue {repo}#{issue} on its saving release."
+            facts = [f"Saving commit: `{saved}`." if saved else "Saving commit: no saving commit recorded.",
+                     f"Receiver commit: `{release() or 'no receiver commit recorded'}`."]
+            if delivery is None:
+                print(notice, *facts, flush=True)
+            else:
+                try:
+                    with writing_notice:
+                        forge.upsert_comment(repo, issue, notice + " Pin the receiver to the saving commit until the run ends, "
+                                             "or open a new issue for the work.", facts, marker="<!-- foreman saving release refused -->")
+                except ForgeError as exc:
+                    print(notice, *facts, f"Could not write the issue comment: {exc}", flush=True)
+            return
+        if delivery is None:
+            answers = [Accepted("wake", repo, issue)]
+        else:
+            event, body = delivery
+            try:
+                with NamedTemporaryFile(prefix="foreman-delivery-", suffix=".json") as payload:
+                    payload.write(body)
+                    payload.flush()
+                    accepted = subprocess.run([*cli, "accept", "--event", event, payload.name],
+                                              stdout=subprocess.PIPE, text=True, check=False)
+                if accepted.returncode:
+                    print(f"accept {repo}#{issue} exited {accepted.returncode}", flush=True)
+                    return
+                answers = release_answers(accepted.stdout)
+            except (OSError, AcceptError) as exc:
+                print(f"accept {repo}#{issue}: {exc}", flush=True)
+                return
+
+        def run_saved(args: list[str]) -> int:
+            return subprocess.run([*cli, *args], check=False).returncode
+
+        for answer in answers:
+            start(answer, run_saved, released, command)
 
     class Delivery(BaseHTTPRequestHandler):
         timeout = TIMEOUT
@@ -107,17 +176,29 @@ def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: 
                 body = self.rfile.read(int(length))
             except TimeoutError:
                 return self.reply(408, delivery, "refused body not sent")
+            routes: list[tuple[str, int, tuple[str, bytes] | None]] = []
+            event = self.headers.get("X-GitHub-Event")
+
+            def merge_repository(repo: str) -> None:
+                routes.extend((repo, issue, None) for issue in runs.unreadable_in(repo))
+
             try:
                 with deciding:
-                    answers = receive(self.headers.get("X-GitHub-Event"), self.headers.get("X-Hub-Signature-256"), body,
-                                      secret, runs)
+                    answers = receive(event, self.headers.get("X-Hub-Signature-256"), body, secret, runs, merge_repository)
             except Refused as exc:
                 return self.reply(exc.status, delivery, f"refused {exc}")
             except CheckpointVersionError as exc:
-                return self.reply(409, delivery, str(exc))
-            self.reply(202, delivery, answered(answers))
+                assert event is not None
+                repo, _, issue = exc.thread.rpartition("#")
+                routes.append((repo, int(issue), (event, body)))
+                answers = []
+            line = ", ".join(filter(None, (answered(answers) if answers else "",
+                                           f"forwarding {len(routes)}" if routes else ""))) or "ignored"
+            self.reply(202, delivery, line)
             for answer in answers:
                 start(answer, command, released)
+            for repo, issue, request in routes:
+                threading.Thread(target=forward, args=(repo, issue, request), name=f"foreman forward {repo}#{issue}").start()
 
         def reply(self, status: int, delivery: str, line: str) -> None:
             print(f"{delivery} {line}", flush=True)

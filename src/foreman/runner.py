@@ -13,13 +13,14 @@ from tempfile import TemporaryDirectory
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import CheckpointTuple
+from langgraph.checkpoint.serde.jsonplus import EXT_PYDANTIC_V2, JsonPlusSerializer
 from langgraph.checkpoint.serde.types import INTERRUPT, RESUME
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command, StateSnapshot
 from pydantic import TypeAdapter
 
-from foreman._raw import is_dict
+from foreman._raw import is_dict, is_list
 from foreman.accept import MergeRun, OpenRun
 from foreman.config import ModelSpec, SkillPin, load_config
 from foreman.outcomes import PAUSES, RELEASED_STOPS, Halt, RESUMABLE_HALTS
@@ -39,7 +40,7 @@ from foreman.scorers import Ask, score_run
 from foreman.stage_output import GateReply, HumanAnswer, HumanPrompt, SpecCandidate, parse_output
 from foreman.status import Status, not_continued, refused, running, status_of, write_status
 from foreman.steps import SPEC_ENTRIES, STAGE_ENTRIES, TOO_LATE, is_escape, read_stop, resumed, settle_cancellation
-from foreman.workspace import WorkState, WorkspaceError, lock_file
+from foreman.workspace import WorkState, WorkspaceError, commit_sha, lock_file
 from foreman.worker import AttemptJournal, worker_lock
 
 _CHECKPOINT_STATE = TypeAdapter(DeliveryGraphState)
@@ -215,6 +216,24 @@ def _saved_values(checkpoint: Path, thread: str) -> dict[str, Any] | None:
     return saved.checkpoint["channel_values"] if saved is not None else None
 
 
+def _primitive_values(checkpoint: Path, thread: str) -> dict[str, Any]:
+    """Read the checkpoint without restoring graph models. Keep the serialized fields of a Pydantic channel."""
+    def fields(code: int, data: bytes) -> object:
+        if code == EXT_PYDANTIC_V2:
+            payload: object = serde.loads_typed(("msgpack", data))
+            if is_list(payload):
+                return payload[2]
+        return None
+
+    if not checkpoint.exists():
+        return {}
+    serde = JsonPlusSerializer(__unpack_ext_hook__=fields)
+    with SqliteSaver.from_conn_string(str(checkpoint)) as saver:
+        saver.serde = serde
+        saved = _run_record(saver.get_tuple({"configurable": {"thread_id": thread}}))
+    return saved.checkpoint["channel_values"] if saved is not None else {}
+
+
 def _answered(saved: CheckpointTuple | None) -> set[str]:
     """The interrupts a pending answer names: the run took that answer and was cut off before it saved its next record, so
     the question is closed and the run is interrupted at its step."""
@@ -284,7 +303,11 @@ def saved_stage(graph: Graph, config: RunnableConfig, saved: StateSnapshot) -> s
 
 # A saved run with no step left, ended or halted, as the read of its latest top-graph record found it: that record's id and,
 # when the run is in merge, the run. Nothing but a newer record on its thread changes where such a run is.
-Settled = dict[str, tuple[str, MergeRun | None]]
+class UnreadableRun(NamedTuple):
+    thread: str
+
+
+Settled = dict[str, tuple[str, MergeRun | UnreadableRun | None]]
 
 
 def runs_in_merge(checkpoint: Path, settled: Settled, repo: str | None = None) -> list[MergeRun]:
@@ -310,24 +333,27 @@ def runs_in_merge(checkpoint: Path, settled: Settled, repo: str | None = None) -
         graph = None
         for thread, newest in latest.items():
             if (known := settled.get(thread)) is not None and known[0] == newest:
-                run = known[1]
+                recorded = known[1]
             else:
                 config: RunnableConfig = {"configurable": {"thread_id": thread}}
                 record = _run_record(saver.get_tuple(config))
-                if record is None or not readable(record.checkpoint["channel_values"]):
+                if record is None:
                     settled[thread] = (newest, None)
+                    continue
+                if not readable(record.checkpoint["channel_values"]):
+                    settled[thread] = (newest, UnreadableRun(thread))
                     continue
                 graph = graph or shape(saver)
                 saved = graph.get_state(config)
-                run = None
+                recorded = None
                 if saved_stage(graph, config, saved) == "merge" and (state := checkpoint_state(saved.values)) is not None and state["run"].issue is not None:
-                    run = MergeRun(state["run"].issue, pull_request_number(state))
+                    recorded = MergeRun(state["run"].issue, pull_request_number(state))
                 if saved.next:
                     settled.pop(thread, None)
                 else:
-                    settled[thread] = (newest, run)
-            if run is not None:
-                found.append(run)
+                    settled[thread] = (newest, recorded)
+            if isinstance(recorded, MergeRun):
+                found.append(recorded)
     return found
 
 
@@ -346,6 +372,18 @@ class CheckpointRuns:
 
     def merged(self, repo: str, issue: int) -> str | None:
         return merged_login(self.checkpoint, issue_thread(repo, issue))
+
+    def unreadable_in(self, repo: str) -> list[int]:
+        """The unreadable runs from the merge scan accept just made."""
+        prefix = f"{repo.lower()}#"
+        return [int(recorded.thread.removeprefix(prefix)) for thread, (_, recorded) in self.settled.items()
+                if thread.startswith(prefix) and isinstance(recorded, UnreadableRun)]
+
+    def saving_commit(self, repo: str, issue: int) -> str | None:
+        """Read an unreadable run's saved commit without constructing its RunState."""
+        stored_run: object = _primitive_values(self.checkpoint, issue_thread(repo, issue)).get("run")
+        saved = stored_run.get("release") if is_dict(stored_run) else None
+        return commit_sha(saved) if isinstance(saved, str) else None
 
     def fill(self) -> None:
         """Read every saved run once, so that no delivery pays for the first read of the runs with no step left."""
@@ -446,7 +484,8 @@ def record_escapes(checkpoint: Path, repo: str, issue: int, forge: Forge, score:
 
 def released_issues(checkpoint: Path, thread: str) -> list[str]:
     """The issues the issue's saved run returned to admission as OWNER/NAME#N, so a replayed delivery names them again."""
-    return (_saved_values(checkpoint, thread) or {}).get("released", [])
+    released: object = _primitive_values(checkpoint, thread).get("released")
+    return [issue for issue in released if isinstance(issue, str)] if is_list(released) else []
 
 
 def ready_resumes(checkpoint: Path, thread: str) -> bool:

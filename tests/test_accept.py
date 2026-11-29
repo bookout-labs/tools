@@ -53,6 +53,12 @@ class Saved:
     def in_merge(self, repo):
         return self.merging.get(repo, [])
 
+    def unreadable_in(self, repo):
+        return []
+
+    def saving_commit(self, repo, issue):
+        return None
+
     def merged(self, repo, issue):
         return self.merged_runs.get((repo, issue))
 
@@ -575,7 +581,7 @@ class ReceiverTest(unittest.TestCase):
         # Entered first so it is restored last, after closing the server has joined every handler.
         self.stdout = self.enterContext(redirect_stdout(io.StringIO()))
         server = listener(("127.0.0.1", 0), SECRET, Saved({("Example/Engine", 8): OpenRun("fixture-owner", self.prompt)}), self.command,
-                          lambda answer: self.released.get((answer.action, answer.repo, answer.issue), []))
+                          lambda answer: self.released.get((answer.action, answer.repo, answer.issue), []), FakeGitHub())
         self.enterContext(server)
         serving = threading.Thread(target=server.serve_forever)
         serving.start()

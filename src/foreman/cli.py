@@ -289,8 +289,9 @@ def main(
         try:
             secret = webhook_secret()
             runs.fill()
+            forge = live_run.forge if live_run is not None else LiveForge()
             server = listener((args.host, args.port), secret, runs, run_foreman,
-                              lambda answer: started_by(answer, live_run.forge if live_run is not None else LiveForge(), store))
+                              lambda answer: started_by(answer, forge, store), forge)
         except (OSError, ValueError) as exc:
             print(f"cannot receive deliveries: {exc}", file=sys.stderr)
             return 1

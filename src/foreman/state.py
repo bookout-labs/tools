@@ -99,6 +99,7 @@ class CheckpointVersionError(ValueError):
     """The issue's saved run was written under another delivery state schema, which this release cannot read."""
 
     def __init__(self, version: object, thread: str):
+        self.thread = thread
         found = "missing" if version is None else repr(version)
         release = "an older" if version is None or (type(version) is int and version < SCHEMA_VERSION) else "another"
         super().__init__(
