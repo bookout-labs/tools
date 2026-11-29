@@ -1,6 +1,7 @@
 import tests
 
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stderr
+import io
 import json
 from pathlib import Path
 import unittest
@@ -389,6 +390,46 @@ class ReadinessTest(unittest.TestCase):
 class MergeWaitTest(WakeTest):
     """ME12 on the runner: mergeability not computed for more than a minute halts, and Ready added again reads the PR again. A
     required check that stays pending pauses arm without halting, and its check_suite delivery wakes the run, which arms."""
+
+    def test_ready_resumes_merge_arm_when_its_halt_is_a_pending_write(self):
+        observe = self.github.readiness
+        with patch.object(self.github, "readiness", side_effect=lambda *args: observe(*args).model_copy(update={"outcome": "pending"})):
+            waiting = self.walk([{"triage": "plan"}, {"implementation": "built"}, test_runner.APPROVE])
+        self.assertEqual(waiting["stop"], "merge_pending")
+        calls = len(self.calls)
+        put = SqliteSaver.put
+
+        def cut_off(saver, config, checkpoint, metadata, versions):
+            if not config["configurable"]["checkpoint_ns"] and checkpoint["channel_values"].get("halt") == "readiness_unavailable":
+                raise OSError("merge wake cut off before saving its final checkpoint")
+            return put(saver, config, checkpoint, metadata, versions)
+
+        with (patch.object(SqliteSaver, "put", cut_off),
+              patch.object(self.github, "pull_request_for", side_effect=CommandFailed("gh pr view exited with code -15.")),
+              redirect_stderr(io.StringIO()) as err):
+            self.assertEqual(self.wake()[0], 1)
+        self.assertIn("merge wake cut off", err.getvalue())
+
+        with SqliteSaver.from_conn_string(str(self.checkpoint)) as saver:
+            saver.serde = checkpoint_serializer()
+            saved = saver.get_tuple({"configurable": {"thread_id": "example/engine#8"}})
+            self.assertEqual(saved.checkpoint["channel_values"]["stop"], "none")
+            self.assertIn(("halt", "readiness_unavailable"), [(channel, value) for _, channel, value in saved.pending_writes])
+
+        branch = waiting["work"].branch
+        opened = self.github.opened[branch]
+        self.github.opened[branch] = opened.model_copy(update={"state": "MERGED"})
+        reading = observe(REPO, 8, branch, waiting["checks"].verified_head)
+        merged = reading.model_copy(update={"pr": reading.pr.model_copy(
+            update={"state": "closed", "merged": True, "merge_commit_sha": test_runner.MERGE_COMMIT})})
+        self.github.ready_again(8)
+        reads = self.github_log()
+        with patch.object(self.github, "readiness", return_value=merged):
+            result = self.walk([])
+        self.assertEqual((result["stop"], result["attempts"], self.calls[calls:]), ("merged", waiting["attempts"], []))
+        self.assertEqual(result["steps"][-5:], ["merge.arm", "merge.observe", "merge.confirm", "merge.release", "merge.report"])
+        self.assertEqual(reads[:2], ["read PR", "read issue"])
+        self.assertEqual(self.github.merge_calls, [])
 
     def test_a_pending_check_waits_for_its_delivery_and_uncomputed_mergeability_halts(self):
         replies = [{"triage": "plan"}, {"implementation": "built"}, test_runner.APPROVE]
