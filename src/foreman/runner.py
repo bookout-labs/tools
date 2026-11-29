@@ -658,16 +658,14 @@ def run_live_delivery(
                 assert start is not None
                 skill_halt: DeliveryGraphUpdate = {"schema_version": SCHEMA_VERSION, **halted(Halt.skill_missing, str(exc)), "stop": exc.halt,
                                               "skill_reason": exc.reason, "pstack_pin": pin.model_dump(), "matt_skills_pin": matt.model_dump(),
-                                              "run": run_state, "start": start,
-                                              "plan": PlanState.model_validate(channels["plan"]) if prior else PlanState(),
-                                              "checks": ChecksState.model_validate(channels["checks"]) if prior else ChecksState(),
-                                              "review": ReviewState.model_validate(channels["review"]) if prior else ReviewState()}
+                                              "start": start}
                 # Admission halts a new run. A saved run reports the failure and stays as it was, so its next continuation exports again.
                 if prior:
-                    early_result = read_delivery_state(skill_halt)
+                    early_result = read_delivery_state({**snapshot_result(saved), **skill_halt})
                     log(f"skills not exported: {exc}. The run was not continued.")
                 else:
-                    graph.update_state(config, {**skill_halt, "steps": ["triage.admit"]}, as_node="triage")
+                    graph.update_state(config, {**skill_halt, "run": run_state, "plan": PlanState(), "checks": ChecksState(),
+                                                "review": ReviewState(), "steps": ["triage.admit"]}, as_node="triage")
                 return
             invocation_config = config if restart is None else methods.update_state(restart[0], restart[1], as_node=restart[2])
             for part in methods.stream(

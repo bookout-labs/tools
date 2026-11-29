@@ -387,5 +387,5 @@ class WorkerPromptTest(unittest.TestCase):
                 for gone in ("may not reproduce", "no network", "unavailable in Codex", "sandboxed"):
                     self.assertNotIn(gone, prompt)
                 self.assertIn("Run each command with Foreman's exec tool, which runs it in the run's attempt container.", prompt)
-                self.assertEqual("Start the app and any server" in prompt, node == "implement")
+                self.assertEqual("Start the app and any server" in prompt, node != "review")
         self.assertNotIn("exec tool", assignment("triage", state, "Read.", None))
