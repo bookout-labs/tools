@@ -328,6 +328,15 @@
             },
             "title": "Depends On",
             "type": "array"
+          },
+          "settled_rulings": {
+            "description": "Quote the complete issue lines that settle compatibility, release or interface choices for this slice. Foreman assigns a ruling ID to each quote. Use an empty list when none apply.",
+            "items": {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "title": "Settled Rulings",
+            "type": "array"
           }
         },
         "required": [
@@ -339,7 +348,8 @@
           "removed_tests",
           "files",
           "depends_on",
-          "repository"
+          "repository",
+          "settled_rulings"
         ],
         "title": "Slice",
         "type": "object"
@@ -684,7 +694,7 @@
             "type": "null"
           }
         ],
-        "description": "Ask only when the issue's own text cannot be met by any candidate, citing the issue line. Return the question on its own.",
+        "description": "Ask only about unresolved intent or a concrete proof choice outside the equivalent-proof policy. Cite the issue. Return the question on its own.",
         "title": "Human Question"
       },
       "findings": {
@@ -867,13 +877,13 @@
             "type": "string"
           },
           "observation": {
-            "description": "What you did through the real user path and what you observed.",
+            "description": "Each command or action, its revision and environment, and what it observed.",
             "pattern": "\\S",
             "title": "Observation",
             "type": "string"
           },
           "evidence": {
-            "description": "Where the capture or log is saved in your attempt scratch, or the blocker.",
+            "description": "Capture or log paths in attempt scratch, the original blocker if any, and any gap in proof.",
             "pattern": "\\S",
             "title": "Evidence",
             "type": "string"

@@ -84,7 +84,7 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         stage=stage, model=model or "github", family=family(model) if model else "github")
     kind: WorkKind = plan.work_kind or "feature"
     candidate = SpecCandidate(slices=[CandidateSlice.model_validate({
-                                  k: v for k, v in item.items() if k not in ("provenance", "assumptions", "settled_rulings")})
+                                  k: v for k, v in item.items() if k not in ("provenance", "assumptions")})
                                       for item in slices],
                               assumptions=assumptions, spec=plan.spec, work_kind=kind, author=author, target=target)
     if candidate.revision in plan.rejected_revisions:
@@ -119,6 +119,9 @@ def check(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     assert plan.spec_candidate is not None
     if plan.spec_candidate.get("target") != state["run"].target():
         return {**update, **stopped(Halt.invalid_output, "The checker verdict does not clear the current repository-bound plan.")}
+    if plan.slice is not None and (rulings := SpecHistory.model_validate(plan.spec_history).rulings_for(*plan.slices)):
+        review = state["review"].model_copy(update={"settled_rulings": [ruling.record() for ruling in rulings]})
+        update["review"] = review
     return {**update, "plan": plan}
 
 
@@ -131,12 +134,10 @@ def file_children(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     prose = BATCH_CHILD if batch else ""
     assumed = [Assumption.model_validate(fact) for fact in plan.spec_candidate["assumptions"]]
     carried = {"assumptions": assumed} if assumed else {}
-    rulings = [
-        *SpecHistory.model_validate(plan.spec_history).settled,
-        *(SettledRuling(id=f"{'spec-draft' if qa['stage'] == 'spec' else 'triage'}:{index}",
-                        text=f"{qa['question']}\nAnswer: {qa['answer']}")
-          for index, qa in enumerate(plan.human_qa, 1) if qa["stage"] in ("triage", "spec")),
-    ]
+    history = SpecHistory.model_validate(plan.spec_history)
+    answers = [SettledRuling(id=f"{'spec-draft' if qa['stage'] == 'spec' else 'triage'}:{index}",
+                             text=f"{qa['question']}\nAnswer: {qa['answer']}")
+               for index, qa in enumerate(plan.human_qa, 1) if qa["stage"] in ("triage", "spec")]
     numbers: dict[str, int] = {}
     released: list[int] = []
 
@@ -161,6 +162,7 @@ def file_children(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             item = parse_output(StoredSlice, {**raw, "work_kind": plan.work_kind})
             # Each child carries the plan's assumptions, so its own run checks them as this one did (item 7).
             child = item.model_copy(update={"blocker_numbers": [numbers[title] for title in item.depends_on], **carried})
+            rulings = [*history.rulings_for(raw), *answers]
             if rulings:
                 child = child.model_copy(update={"settled_rulings": rulings})
             marker = f"<!-- foreman slice {spec_digest([repo.lower(), parent, child.title])} -->"
@@ -192,6 +194,7 @@ def file_children(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     except ForgeError as exc:
         return unreconciled(f"GitHub could not confirm the children of #{parent} for {revision} ({exc}).")
     if batch:
+        rulings = [*history.rulings_for(*plan.slices), *answers]
         review = state["review"].model_copy(update={"settled_rulings": [ruling.record() for ruling in rulings]})
         return {"plan": plan.model_copy(update={"batch_issues": list(numbers.values())}), "review": review}
     return {"stop": "children_filed", "released": [f"{repo}#{number}" for number in released]}

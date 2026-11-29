@@ -376,6 +376,8 @@ def _describe_slice(schema: dict[str, JsonValue]) -> None:
     if isinstance(required, list) and isinstance(properties, dict) and isinstance(repository := properties.get("repository"), dict):
         repository.pop("default", None)
         required.append("repository")
+        if "settled_rulings" in properties:
+            required.append("settled_rulings")
 
 
 class SliceContent(RecordContract[Record], Generic[Record, Kind]):
@@ -407,6 +409,10 @@ class SliceContent(RecordContract[Record], Generic[Record, Kind]):
 
 
 class Slice(SliceContent[SliceRecord, SliceKind]):
+    settled_rulings: list[TrimmedText] = Field(default_factory=list[str], exclude=True, description=(
+        "Quote the complete issue lines that settle compatibility, release or interface choices for this slice. "
+        "Foreman assigns a ruling ID to each quote. Use an empty list when none apply."))
+
     @classmethod
     @override
     def record_adapter(cls) -> TypeAdapter[SliceRecord]:
@@ -434,6 +440,16 @@ class SliceProvenance(RecordContract[SliceProvenanceRecord]):
         return TypeAdapter(SliceProvenanceRecord)
 
 
+class SettledRuling(RecordContract[SettledRulingRecord]):
+    @classmethod
+    @override
+    def record_adapter(cls) -> TypeAdapter[SettledRulingRecord]:
+        return TypeAdapter(SettledRulingRecord)
+
+    id: TrimmedText
+    text: Text
+
+
 @with_config(ConfigDict(extra="forbid"))
 class CandidateSliceRecord(TypedDict):
     title: str
@@ -447,6 +463,7 @@ class CandidateSliceRecord(TypedDict):
     blocker_numbers: list[int]
     repository: NotRequired[str | None]
     merge_commit_sha: NotRequired[str]
+    settled_rulings: NotRequired[list[SettledRulingRecord]]
 
 
 class CandidateSlice(SliceContent[CandidateSliceRecord, StoredKind]):
@@ -454,13 +471,14 @@ class CandidateSlice(SliceContent[CandidateSliceRecord, StoredKind]):
     @override
     def record_adapter(cls) -> TypeAdapter[CandidateSliceRecord]:
         return TypeAdapter(CandidateSliceRecord)
-    optional_record_fields: ClassVar[set[str]] = {"repository", "merge_commit_sha"}
+    optional_record_fields: ClassVar[set[str]] = {"repository", "merge_commit_sha", "settled_rulings"}
     # A supplied revert keeps its kind and the merge commit it undoes, which only merge.revert files (StoredSlice).
     kind: StoredKind = "feature"
     merge_commit_sha: str = ""
     # A filed slice may leave depends_on out of its stored record.
     depends_on: list[TrimmedText] = Field(default_factory=list[str])
     blocker_numbers: list[PositiveInt] = Field(default_factory=list[int])
+    settled_rulings: list[SettledRuling] = Field(default_factory=list[SettledRuling])
 
 
 @with_config(ConfigDict(extra="forbid"))
@@ -505,8 +523,11 @@ class SpecCandidate(RecordContract[SpecCandidateRecord]):
     @computed_field
     @property
     def revision(self) -> str:
-        excluded = {"revision", "target"} if self.target is None else {"revision", "author"}
-        return spec_digest(self.model_dump(exclude=excluded))
+        return spec_digest(self.model_dump(exclude={
+            "revision": True,
+            "target" if self.target is None else "author": True,
+            "slices": {index: {"settled_rulings"} for index, item in enumerate(self.slices) if not item.settled_rulings},
+        }))
 
     @override
     def record(self) -> SpecCandidateRecord:
@@ -539,16 +560,6 @@ def spec_digest(content: object) -> str:
 def merge_marker(kind: str, repo: str, sha: str) -> str:
     """The marker of the regression or revert issue merge.revert files for a merge commit, which admission reads back (TR8)."""
     return f"<!-- foreman {kind} {spec_digest([repo.lower(), sha])} -->"
-
-
-class SettledRuling(RecordContract[SettledRulingRecord]):
-    @classmethod
-    @override
-    def record_adapter(cls) -> TypeAdapter[SettledRulingRecord]:
-        return TypeAdapter(SettledRulingRecord)
-
-    id: TrimmedText
-    text: Text
 
 
 class StoredSlice(SliceContent[SliceRecord, StoredKind]):
@@ -994,8 +1005,8 @@ class VerifyCriterion(RecordContract[VerifyCriterionRecord]):
 
     criterion: TrimmedText = Field(description="One acceptance criterion, as the slice states it.")
     result: VerifyResult = Field(description="passed only on observed proof. Missing proof is unverified, never passed.")
-    observation: TrimmedText = Field(description="What you did through the real user path and what you observed.")
-    evidence: TrimmedText = Field(description="Where the capture or log is saved in your attempt scratch, or the blocker.")
+    observation: TrimmedText = Field(description="Each command or action, its revision and environment, and what it observed.")
+    evidence: TrimmedText = Field(description="Capture or log paths in attempt scratch, the original blocker if any, and any gap in proof.")
 
 
 class VerifyOutput(StageOutput):
@@ -1010,7 +1021,7 @@ class VerifyOutput(StageOutput):
 
 class SpecCheckOutput(HumanQuestionOutput):
     human_question: TrimmedText | None = Field(description=(
-        "Ask only when the issue's own text cannot be met by any candidate, citing the issue line. "
+        "Ask only about unresolved intent or a concrete proof choice outside the equivalent-proof policy. Cite the issue. "
         "Return the question on its own."))
     findings: list[SpecFinding] = Field(description="Candidate defects and observations, with a citation where available.")
 

@@ -27,10 +27,11 @@ status=0
 {
   echo '<testsuites><testsuite name="check">'
   echo '<testcase classname="base" name="kept"/>'
-  for f in accept/*.t; do
+  for f in accept/*.t accept/*.bytes; do
     [ -e "$f" ] || continue
     name=$(basename "$f" .t)
-    if grep -q needs-items "$f" && ! test -f items.txt; then
+    if { grep -q needs-items "$f" && ! test -f items.txt; } ||
+       { [ "${f##*.}" = bytes ] && ! cmp -s "$f" items.txt; }; then
       echo "<testcase classname=\\"accept\\" name=\\"$name\\"><failure message=\\"no items\\"/></testcase>"
       status=1
     else
@@ -118,7 +119,7 @@ class AcceptanceTestsTest(PublicationFixture):
         self.git("push", "-q", "origin", self.base)
         self.calls: list[tuple[str, ChecksState]] = []
 
-    def deliver(self, item, tests):
+    def deliver(self, item, tests, *, built_content=None):
         """Run the issue with the slice. Each acceptance test writer call takes the next (path, content) from tests."""
         self.slice = item
         script, written = ScriptHandler(), iter(tests)
@@ -128,13 +129,18 @@ class AcceptanceTestsTest(PublicationFixture):
             self.calls.append((node, ChecksState.model_validate(state["checks"])))
             if node == "implement_tests":
                 self.assertIn("Write the acceptance tests", instruction)
+                self.assertIn("read back the assertions and fixture values", instruction)
+                criterion = state["plan"].slice["criteria"][0]["text"]
+                self.assertEqual(criterion, item["criteria"][0]["text"])
                 path, content = next(written)
                 (self.checkout / path).parent.mkdir(parents=True, exist_ok=True)
                 (self.checkout / path).write_text(content)
-                return Outcome("ran", {"tests": [{"path": path, "criterion": item["criteria"][0]["text"], "test_id": None}]},
+                return Outcome("ran", {"tests": [{"path": path, "criterion": criterion, "test_id": None}]},
                                usage=SCRIPTED_USAGE)
             if node == "implement":
                 self.edit()
+                if built_content is not None:
+                    (self.checkout / "items.txt").write_text(built_content)
             return script(node, model, state, instruction)
 
         self.doctor_passed()
@@ -169,6 +175,18 @@ class AcceptanceTestsTest(PublicationFixture):
         self.assertEqual(self.nodes(), ["implement_tests"] * cap)
         self.assertEqual(result["checks"].verify_failures, cap)
         self.assertEqual(self.created, [])
+
+    def test_IM22_the_writer_gets_the_exact_proof_before_edit(self):
+        criterion = "In sh check.sh, compare the exact bytes of items.txt to smoke 72 followed by LF (eight bytes before the LF)."
+        item = {**TESTED, "criteria": [{"text": criterion, "proof": {"kind": "test"}}]}
+        expected = "smoke 72\n"
+        result = self.deliver(item, [("notes/smoke.bytes", expected), ("accept/smoke.bytes", expected)], built_content=expected)
+        self.assertEqual(result["stop"], "merged", result.get("halt_detail"))
+        self.assertEqual(self.nodes(), ["implement_tests", "implement_tests", "implement"])
+        _, retry = [checks for node, checks in self.calls if node == "implement_tests"]
+        self.assertIn("lists none of the new tests", retry.failure_output)
+        self.assertEqual(result["checks"].acceptance_tests, ["accept/smoke.bytes"])
+        self.assertEqual((self.checkout / "items.txt").read_bytes(), expected.encode())
 
     def test_prepare_runs_the_base_check_for_a_slice_without_test_criteria_and_keeps_its_report(self):
         result = self.deliver(DRIVEN, [])

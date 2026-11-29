@@ -9,12 +9,20 @@ from foreman.contracts import InvalidOutput
 from foreman.finding import blocks
 from foreman.stage_output import (
     Contract, PlanState, SettledRuling, SpecCandidate, SpecRound as SpecRound, SpecCheckOutput, SpecCitation, SpecFinding, SliceFinding,
+    SliceRecord,
 )
 
 
 class SpecHistory(Contract):
     rounds: list[SpecRound] = Field(default_factory=list[SpecRound])
     settled: list[SettledRuling] = Field(default_factory=list[SettledRuling])
+
+    def rulings_for(self, *slices: SliceRecord) -> list[SettledRuling]:
+        rulings = {ruling.id: ruling for ruling in self.settled}
+        for item in slices:
+            for ruling in item.get("settled_rulings", []):
+                rulings.setdefault(ruling["id"], SettledRuling.model_validate(ruling))
+        return list(rulings.values())
 
     def clears(self, revision: str) -> bool:
         """Whether the latest check of this revision found no blocking gap."""
