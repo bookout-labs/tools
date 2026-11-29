@@ -17,7 +17,7 @@ def run_suite(report: ET.Element, scratch: Path) -> bool:
         output = scratch / f"{pattern}.xml"
         result = subprocess.run(
             [sys.executable, "-m", "xmlrunner", "discover", "-s", "tests", "-p", pattern,
-             "--output-file", str(output)],
+             "--output-file", str(output), "--outsuffix", ""],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         )
         return output, result
