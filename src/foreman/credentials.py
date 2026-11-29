@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime
+import json
 import os
 from pathlib import Path
 import re
@@ -34,6 +35,7 @@ class Unanswered(CredentialFailure):
 
 
 TOKEN_MARGIN = COMMAND_TIMEOUT + 30
+_WAKE_TOKEN = "FOREMAN_WAKE_TOKEN"
 UNAVAILABLE = "App credential unavailable. Check Studio connectivity and key configuration, then resume."
 
 
@@ -59,6 +61,10 @@ class _Installation(Subscription):
 class _Token(BaseModel):
     token: SecretStr
     expires_at: datetime
+
+
+class _WakeToken(_Token):
+    repo: str
 
 
 @dataclass
@@ -89,10 +95,38 @@ class AppCredentials:
         return command_environment(token) if token is not None else None
 
     def token(self, repo: str) -> str | None:
+        token = self._token(repo)
+        return token.token.get_secret_value() if token is not None else None
+
+    def wake_environment(self, repo: str) -> dict[str, str]:
+        token = self._token(repo)
+        if token is None:
+            return {}
+        return {_WAKE_TOKEN: json.dumps({"repo": repo, "token": token.token.get_secret_value(),
+                                        "expires_at": token.expires_at.isoformat()})}
+
+    def take_wake_token(self, repo: str) -> None:
+        """Move the receiver's credential into the wake's cache before any child can inherit it."""
+        raw = os.environ.pop(_WAKE_TOKEN, None)
+        if raw is None:
+            return
+        try:
+            token = _WakeToken.model_validate_json(raw)
+        except ValidationError:
+            return
+        if token.repo.lower() == repo.lower() and (app := self._app(repo)) is not None:
+            entry = self._entry(app, repo)
+            with entry.lock:
+                entry.token = token
+
+    def _entry(self, app: tuple[str, str], repo: str) -> _Entry:
+        with self._lock:
+            return self._entries.setdefault((*app, repo.lower()), _Entry())
+
+    def _token(self, repo: str) -> _Token | None:
         if (app := self._app(repo)) is None:
             return None
-        with self._lock:
-            entry = self._entries.setdefault((*app, repo.lower()), _Entry())
+        entry = self._entry(app, repo)
         with entry.lock:
             token = entry.token
             if token is None or token.expires_at.timestamp() <= time.time() + TOKEN_MARGIN:
@@ -102,7 +136,7 @@ class AppCredentials:
                 if token.expires_at.timestamp() <= time.time() + TOKEN_MARGIN:
                     raise CredentialFailure("App returned an expired credential. Restore App access and resume.")
                 entry.token = token
-        return token.token.get_secret_value()
+        return token
 
     def subscription(self, repo: str) -> Subscription | None:
         """The App's installation on the repository as GitHub reports it now, or None on a host that has no App."""
