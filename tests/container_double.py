@@ -5,6 +5,7 @@ what Workspace asked of it, so a test can read which containers were built, wher
 """
 
 from collections.abc import Callable, Sequence
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
@@ -40,7 +41,8 @@ class HostContainers:
         self.live.add(name)
         return name
 
-    def run(self, name: str, command: str, *, cwd: Path, log: CheckLog | None, timeout: float) -> int | TimedOut:
+    def run(self, name: str, command: str, *, cwd: Path, log: CheckLog | None, timeout: float,
+            cancel: Future[None] | None = None) -> int | TimedOut:
         self.ran.append(Ran(name, cwd, command, timeout))
         if name not in self.live:
             return 1
