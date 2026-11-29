@@ -28,8 +28,8 @@ from foreman.state import SCHEMA_VERSION, checkpoint_serializer
 from foreman.status import shows
 from foreman.steps import CANCELLATION
 from foreman.workspace import WorkspaceError
-from publication_fixture import BRANCH
-from test_runner import APPROVE, EMPTY_SLICE, FINDING, MERGE_COMMIT, FakeGitHub, FakeWorkspace, WakeTest, comment, priced_quota, refusal, slice_body
+from publication_fixture import BRANCH, REPO, PublicationFixture
+from test_runner import APPROVE, EMPTY_SLICE, FINDING, MERGE_COMMIT, FakeGitHub, FakeWorkspace, WakeTest, checker_reply, comment, priced_quota, refusal, slice_body, worker_reply
 
 
 def delivery(label="Ready", action="labeled", **issue):
@@ -276,6 +276,72 @@ class RevertAdmissionTest(WakeTest):
         load_issue = self.github.load_issue
         with patch.object(self.github, "load_issue", side_effect=lambda repo, issue: {**load_issue(repo, issue), "author": "octocat"}):
             self.admit_stops(number)
+
+
+class ReplacementCheckoutTest(PublicationFixture):
+    def test_ready_after_cancelling_a_dirty_halted_run_prepares_a_clean_checkout(self):
+        self.set_contract("test \"$(cat items.txt)\" != 'cancelled edit'")
+        (self.checkout / "items.txt").write_text("base\n")
+        self.git("add", "items.txt")
+        self.git("commit", "-m", "Track the file the builder will edit")
+        self.git("push", "origin", self.base)
+        self.doctor_passed()
+        self.enterContext(patch.dict(os.environ, {
+            "FOREMAN_APP_ID": "1", "XDG_STATE_HOME": str(self.checkpoint.parent / "state"),
+            "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"url.{self.remote}.insteadOf",
+            "GIT_CONFIG_VALUE_0": f"https://github.com/{REPO}",
+        }))
+        self.enterContext(patch("foreman.cli.credentials.environment", return_value={**os.environ, "GH_TOKEN": "synthetic"}))
+        self.enterContext(patch("foreman.workspace.validate_remote", return_value=[]))
+
+        results = []
+
+        def run(command, builder=None):
+            def worker(args, cwd, env):
+                reply = checker_reply(args)
+                if reply is None:
+                    if "TriageOutput" in " ".join(args):
+                        reply = {"triage": "plan"}
+                    else:
+                        self.assertIsNotNone(builder)
+                        reply = builder(cwd)
+                return worker_reply(args, reply)
+
+            with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+                main([command, "--repo", REPO, "--issue", "8"], checkpoint=self.checkpoint, report=results.append,
+                     worker_runner=worker)
+            self.assertTrue(results, out.getvalue() + err.getvalue())
+            return results.pop()
+
+        def edit(cwd):
+            (cwd / "items.txt").write_text("cancelled edit\n")
+            return {"implementation": "edited"}
+
+        halted = run("start", edit)
+        self.assertEqual((halted["stop"], halted["steps"][-1]), ("failed_check_cap", "implement.edit"),
+                         halted.get("halt_detail"))
+        old_checkout = Path(halted["run"].workspace)
+        self.assertEqual((old_checkout / "items.txt").read_text(), "cancelled edit\n")
+        self.comments.append("foreman stop")
+        self.comment_times["foreman stop"] = "2026-11-28T00:00:01Z"
+        self.assertEqual(run("wake")["stop"], "cancelled")
+        self.assertIn("Done", self.labels)
+
+        head = self.advance_origin()
+        self.labels.append("Ready")
+        self.ready_at = "2026-11-28T00:00:02Z"
+
+        def ask(cwd):
+            self.assertEqual((cwd / "items.txt").read_text(), "base\n")
+            return {"implementation": "prepared", "human_question": "Keep this order?"}
+
+        with patch("foreman.delivery.uuid4", return_value=SimpleNamespace(hex="f" * 32)):
+            replacement = run("start", ask)
+        self.assertEqual((replacement["stop"], replacement["run"].base_sha), ("needs_human", head),
+                         replacement.get("halt_detail"))
+        self.assertNotEqual(replacement["run"].workspace, str(old_checkout))
+        self.assertNotEqual(replacement["work"].branch, halted["work"].branch)
+        self.assertEqual((old_checkout / "items.txt").read_text(), "cancelled edit\n")
 
 
 class AnswerWakeTest(WakeTest):

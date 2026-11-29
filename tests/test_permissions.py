@@ -224,7 +224,7 @@ class PermissionsTest(unittest.TestCase):
         """Every worker reads the shared clone's config, so the clone Foreman makes keeps credentials out of it."""
         with TemporaryDirectory() as directory, patch.dict(os.environ, {"GH_TOKEN": "ghs_secret-token"}), \
                 patch("foreman.workspace.LiveWorkspace._validate_remote", return_value=[]):
-            workspace = LiveWorkspace.managed(Path(directory), "Example/Engine", 7)
+            workspace = LiveWorkspace.for_run(Path(directory), "Example/Engine", 7)
             workspace.validate_origin("Example/Engine")
             assert workspace.clone is not None
             config = (workspace.clone / ".git/config").read_text() if (workspace.clone / ".git").is_dir() else (workspace.clone / "config").read_text()

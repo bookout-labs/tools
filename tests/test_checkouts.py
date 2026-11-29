@@ -1,4 +1,4 @@
-"""Managed checkouts: one shared clone per repository and one worktree per admitted issue, against real Git."""
+"""Managed checkouts: one shared clone per repository and one worktree per admitted run, against real Git."""
 
 import os
 from pathlib import Path
@@ -37,16 +37,16 @@ class ManagedCheckoutTest(unittest.TestCase):
         for patcher in (patch.dict(os.environ, environment), patch("foreman.workspace.validate_remote", return_value=[])):
             patcher.start()
             self.addCleanup(patcher.stop)
-        self.workspace = LiveWorkspace.managed(home / "state", REPO, 7)
+        self.workspace = LiveWorkspace.for_run(home / "state", REPO, 7)
 
     def admit(self) -> str:
         self.workspace.validate_origin(REPO)
         return self.workspace.pin_base("main")
 
-    def test_admission_allocates_the_issue_worktree_at_the_pinned_base(self):
+    def test_admission_allocates_the_run_worktree_at_the_pinned_base(self):
         state = Path(self.temp.name, "state").resolve()
-        self.assertEqual((self.workspace.root, self.workspace.clone),
-                         (state / "foreman/runs/acme/widgets/7", state / "foreman/checkouts/acme/widgets"))
+        self.assertEqual((self.workspace.root.parent, self.workspace.clone),
+                         (state / "foreman/runs/acme/widgets", state / "foreman/checkouts/acme/widgets"))
         self.assertFalse(self.workspace.root.exists())
         self.assertEqual(self.admit(), self.base)
         assert self.workspace.clone is not None
@@ -56,8 +56,16 @@ class ManagedCheckoutTest(unittest.TestCase):
 
     def test_a_crash_before_the_admission_checkpoint_reuses_the_worktree(self):
         self.admit()
-        self.assertEqual(LiveWorkspace.managed(Path(self.temp.name, "state"), REPO, 7).pin_base("main"), self.base)
+        resumed = LiveWorkspace.for_run(Path(self.temp.name, "state"), REPO, 7, saved=str(self.workspace.root))
+        self.assertEqual(resumed.pin_base("main"), self.base)
+        self.assertEqual(resumed.root, self.workspace.root)
         self.assertEqual(self.workspace.inspect().head, self.base)
+
+    def test_a_saved_issue_only_checkout_keeps_its_managed_paths(self):
+        legacy = self.workspace.root.with_name("7")
+        resumed = LiveWorkspace.for_run(Path(self.temp.name, "state"), REPO, 7, saved=str(legacy))
+        self.assertEqual((resumed.root, resumed.clone), (legacy, self.workspace.clone))
+        self.assertEqual((resumed.related, resumed.scratch), (legacy.with_suffix(".related"), legacy.with_suffix(".scratch")))
 
     def test_an_unregistered_empty_directory_becomes_the_worktree(self):
         # A crash between creating the directory and registering the worktree leaves an empty directory.
@@ -105,12 +113,12 @@ class ManagedCheckoutTest(unittest.TestCase):
 
     def test_a_related_repository_is_checked_out_read_only_at_its_default_branch_head(self):
         """The run's checkout of a related repository is a detached worktree of that repository's shared clone, beside the
-        issue's own worktree, at the head the default branch had when the run was admitted."""
+        run's own worktree, at the head the default branch had when the run was admitted."""
         origin, seed, pinned = self.related_origin()
         self.admit()
         related = self.workspace.check_out_related("Acme/Api", "main")
         state = Path(self.temp.name, "state").resolve()
-        checkout = state / "foreman/runs/acme/widgets/7.related/acme/api"
+        checkout = self.workspace.root.with_suffix(".related") / "acme/api"
         self.assertEqual((related.repository, related.commit, related.checkout), ("Acme/Api", pinned, str(checkout)))
         self.assertEqual(git(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir"), str(state / "foreman/checkouts/acme/api/.git"))
         self.assertEqual(git(checkout, "status", "--porcelain", "--branch"), "## HEAD (no branch)")

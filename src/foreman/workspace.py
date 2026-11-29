@@ -17,6 +17,7 @@ import tarfile
 from tempfile import TemporaryDirectory
 import time
 from typing import Annotated, Literal, NewType, Protocol, TextIO
+from uuid import uuid4
 from typing_extensions import TypedDict
 from pydantic import BaseModel, BeforeValidator, ConfigDict, TypeAdapter, with_config
 from unidiff.errors import UnidiffParseError
@@ -342,13 +343,22 @@ class LiveWorkspace:
         self._lock: TextIO | None = None
 
     @classmethod
-    def managed(cls, state_home: Path, repo: str, issue: int) -> "LiveWorkspace":
-        """The issue's own worktree of one shared clone per repository. Admission creates the worktree at the pinned base."""
+    def for_run(cls, state_home: Path, repo: str, issue: int, *, saved: str | None = None,
+                source: Path | None = None) -> "LiveWorkspace":
+        """Select the run's checkout. Admission creates a new managed worktree at the pinned base."""
         owner, name = repo.lower().split("/")
         home = (state_home / "foreman").resolve()
         runs = home / "runs" / owner / name
-        return cls(runs / str(issue), repo, clone=home / "checkouts" / owner / name, clones=home / "checkouts",
-                   related=runs / f"{issue}.related", scratch=runs / f"{issue}.scratch")
+        clones = home / "checkouts"
+        checkout = Path(saved) if saved else source
+        if checkout is None:
+            checkout = runs / f"{issue}-{uuid4().hex}"
+        # A saved managed checkout can also have the old issue-only name.
+        managed = ((bool(saved) or source is None) and checkout.parent == runs
+                   and re.fullmatch(rf"{issue}(?:-[0-9a-f]{{32}})?", checkout.name) is not None)
+        stem = checkout.name if managed else str(issue)
+        return cls(checkout if managed else source or checkout, repo, clone=clones / owner / name if managed else None,
+                   clones=clones, related=runs / f"{stem}.related", scratch=runs / f"{stem}.scratch")
 
     @property
     def _home(self) -> Path:
@@ -594,7 +604,7 @@ class LiveWorkspace:
         with self._shared():
             pinned = self.base_head(base)
             if self.clone is not None:
-                # Only admission pins a base, so this allocates the issue's checkout exactly once.
+                # Only admission pins a base, so this allocates the run's checkout exactly once.
                 listed = self._git("worktree", "list", "--porcelain", "-z", cwd=self.clone).split(b"\0")
                 if self.root.exists() and os.fsencode(f"worktree {self.root}") in listed:
                     # A crash before the admission checkpoint left the worktree. Nothing has edited it yet.
