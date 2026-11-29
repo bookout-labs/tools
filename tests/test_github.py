@@ -476,7 +476,8 @@ class LiveForgeTest(unittest.TestCase):
     def test_comment_issue_posts_literal_body_and_redacts_secrets(self, run):
         run.return_value = gh_result((GITHUB_FIXTURES / "created-comment.json").read_text())
         forge = LiveForge()
-        self.assertIsNone(forge.comment_issue(REPO, 1347, "@draft {repo}\nMe too", marker=""))
+        self.assertEqual(forge.comment_issue(REPO, 1347, "@draft {repo}\nMe too", marker=""),
+                         json.loads(run.return_value.stdout)["id"])
         run.assert_called_once()
         self.assertEqual(run.call_args.args[0], [
             "gh", "api", f"repos/{REPO}/issues/1347/comments", "--method", "POST", "-f", "body=@draft {repo}\nMe too",

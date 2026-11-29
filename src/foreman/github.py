@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 import json
 import os
 import re
@@ -400,7 +400,8 @@ class Forge(Protocol):
     def update_issue_body(self, repo: str, number: int, body: str) -> None: ...
     def issue_comment_records(self, repo: str, number: int) -> list[IssueComment]: ...
     def ready_labeled_at(self, repo: str, number: int) -> AwareDatetime | None: ...
-    def comment_issue(self, repo: str, number: int, body: str, *, marker: str) -> None: ...
+    def comment_issue(self, repo: str, number: int, text: str, *, marker: str, facts: Sequence[str] = (),
+                      existing: IssueComment | None = None) -> int | None: ...
     def upsert_comment(self, repo: str, number: int, text: str, facts: list[str], *, marker: str) -> int | None: ...
     def create_issue(
         self, repo: str, title: str, body: str, labels: list[str], *, marker: str, child: StoredSlice | None = None,
@@ -426,10 +427,21 @@ class Forge(Protocol):
     def arm_auto_merge(self, repo: str, issue: int, branch: str, sha: str, observation: Observation) -> MergeReceipt | None: ...
 
 
-def owned_comment(comments: list[IssueComment], marker: str) -> IssueComment | None:
-    """The first comment Foreman itself posted with this marker. A comment by anyone else never counts."""
-    return next((comment for comment in comments if comment.user is not None
-                 and comment.user.login.casefold() == BOT_LOGIN.casefold() and (comment.body or "").endswith(marker)), None)
+def owned_comments(forge: Forge, repo: str, number: int, marker: str) -> list[IssueComment]:
+    return [comment for comment in forge.issue_comment_records(repo, number) if comment.user is not None
+            and comment.user.login.casefold() == BOT_LOGIN.casefold() and (comment.body or "").endswith(marker)]
+
+
+def find_or_create_issue(
+    forge: Forge, repo: str, title: str, body: str, labels: list[str], *, marker: str, child: StoredSlice | None = None,
+) -> list[int]:
+    if found := forge.marked_issues(repo, marker):
+        return found
+    try:
+        # The list can lag creation. The caller can confirm the returned issue by number.
+        return [forge.create_issue(repo, title, body, labels, marker=marker, child=child)]
+    except ForgeError:
+        return forge.marked_issues(repo, marker)
 
 
 def merge_queue_policy(rules: Rules) -> QueuePolicy | None:
@@ -516,7 +528,7 @@ def human_comments(forge: "Forge", login: str, repo: str, issue: int) -> list[st
     return [(comment.body or "").strip() for comment in human_comment_records(forge, login, repo, issue)]
 
 
-def status_body(text: str, facts: list[str], marker: str) -> str:
+def status_body(text: str, facts: Sequence[str], marker: str) -> str:
     """Foreman's status comment. The text is redacted, while facts keep validated SHAs, which full redaction would wipe."""
     return marked("\n\n".join(part for part in (redact(text), *(redact(fact, credentials_only=True) for fact in facts)) if part), marker)
 
@@ -838,25 +850,22 @@ class LiveForge:
             "gh", "api", f"repos/{repo}/issues/{number}", "--method", "PATCH", "-f", f"body={body}",
         ])
 
-    def comment_issue(self, repo: str, number: int, body: str, *, marker: str) -> None:
-        repo, body = (redact(value) for value in (repo, body))
-        body = marked(body, marker)
-        self._run_command(repo, [
-            "gh", "api", f"repos/{repo}/issues/{number}/comments", "--method", "POST", "-f", f"body={body}",
-        ])
+    def comment_issue(self, repo: str, number: int, text: str, *, marker: str, facts: Sequence[str] = (),
+                      existing: IssueComment | None = None) -> int | None:
+        repo, body = redact(repo), status_body(text, facts, marker)
+        if existing is None:
+            return self._read(repo, PostedComment, ["gh", "api", f"repos/{repo}/issues/{number}/comments", "--method", "POST", "-f", f"body={body}"]).id
+        if existing.body != body:
+            if existing.id is None:
+                raise ForgeError("GitHub returned Foreman's marked comment without its id.")
+            self._run_command(repo, ["gh", "api", f"repos/{repo}/issues/comments/{existing.id}", "--method", "PATCH", "-f", f"body={body}"])
+        return existing.id
 
     def upsert_comment(self, repo: str, number: int, text: str, facts: list[str], *, marker: str) -> int | None:
         """Converge Foreman's one marked comment: patch the first one it posted when its body differs, or post it. Returns
         the comment's id as GitHub gave it."""
-        body = status_body(text, facts, marker)
-        owned = owned_comment(self.issue_comment_records(repo, number), marker)
-        if owned is None:
-            return self._read(repo, PostedComment, ["gh", "api", f"repos/{repo}/issues/{number}/comments", "--method", "POST", "-f", f"body={body}"]).id
-        if owned.body != body:
-            if owned.id is None:
-                raise ForgeError("GitHub returned Foreman's status comment without its id.")
-            self._run_command(repo, ["gh", "api", f"repos/{repo}/issues/comments/{owned.id}", "--method", "PATCH", "-f", f"body={body}"])
-        return owned.id
+        owned = owned_comments(self, repo, number, marker)
+        return self.comment_issue(repo, number, text, marker=marker, facts=facts, existing=next(iter(owned), None))
 
     def create_issue(
         self, repo: str, title: str, body: str, labels: list[str], *, marker: str, child: StoredSlice | None = None,

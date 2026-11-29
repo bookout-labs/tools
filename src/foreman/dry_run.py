@@ -367,10 +367,14 @@ class DryRun:
     def ready_labeled_at(self, repo: str, number: int) -> datetime | None:
         return None  # The dry run's issue has no label history, so every stop on it counts.
 
-    def comment_issue(self, repo: str, number: int, body: str, *, marker: str) -> None:
-        body = marked(body, marker)
-        self.commands.append(["gh", "issue", "comment", str(number), "--repo", repo, "--body", body])
-        self.comments.append(IssueComment.model_validate({"body": body, "user": {"login": BOT_LOGIN}}))
+    def comment_issue(self, repo: str, number: int, text: str, *, marker: str, facts: Sequence[str] = (),
+                      existing: IssueComment | None = None) -> int | None:
+        body = status_body(text, facts, marker)
+        if existing is None or existing.body != body:
+            item = "pr" if self.pull_request is not None and self.pull_request.number == number else "issue"
+            self.commands.append(["gh", item, "comment", str(number), "--repo", repo, "--body", body])
+            self.comments.append(IssueComment.model_validate({"body": body, "user": {"login": BOT_LOGIN}}))
+        return None
 
     def upsert_comment(self, repo: str, number: int, text: str, facts: list[str], *, marker: str) -> None:
         self.commands.append(["gh", "pr", "comment", str(number), "--repo", repo, "--body", status_body(text, facts, marker)])

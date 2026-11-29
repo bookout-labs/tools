@@ -15,7 +15,7 @@ from foreman.config import load_config
 from foreman.delivery import LiveRun, compile_delivery, stage_text
 from foreman.dry_run import DryRun, ScriptHandler
 from foreman.dispatch import InvalidOutput
-from foreman.github import BOT_LOGIN, CommandTimedOut, ForgeError, IssueComment, PublishedPullRequest, status_body
+from foreman.github import BOT_LOGIN, CommandTimedOut, ForgeError, IssueComment, LiveForge, PublishedPullRequest, status_body
 from foreman.readiness import Escape
 from foreman.stage_output import HumanAnswer, VerifyOutput
 from foreman.stages import STAGES, Acceptance
@@ -64,7 +64,7 @@ class Forge:
         if self.reads and (failure := self.reads.pop(0)) is not None:
             raise failure
         return [*(IssueComment.model_validate({"user": {"login": LOGIN}, "body": body}) for body in self.human),
-                *(IssueComment.model_validate({"user": {"login": BOT_LOGIN}, "body": body}) for body in self.posted)]
+                *(IssueComment(id=number, user={"login": BOT_LOGIN}, body=body) for number, body in enumerate(self.posted, 91))]
 
     def ready_labeled_at(self, repo, number):
         return None
@@ -79,15 +79,17 @@ class Forge:
             raise head
         return head
 
-    def upsert_comment(self, repo, number, text, facts, *, marker):
+    def comment_issue(self, repo, number, text, *, marker, facts=(), existing=None):
         body = status_body(text, facts, marker)
         if self.error:
             if self.lands:
                 self.posted.append(body)
             raise self.error
-        if body not in self.posted:
+        if existing is None:
             self.posted.append(body)
-        return 91
+            return 90 + len(self.posted)
+        self.posted[existing.id - 91] = body
+        return existing.id
 
 
 @dataclass
@@ -334,7 +336,23 @@ class VerifyTest(unittest.TestCase):
                 self.assertEqual(verify.post(driven, stage(forge))["halt"], halt)
         # An error after the comment landed adopts it, as the re-read shows, and routes on the failed criterion.
         landed = Forge(error=ForgeError("502"), lands=True)
-        self.assertEqual(verify.post(driven, stage(landed))["stop"], "failed")
+        adopted = verify.post(driven, stage(landed))
+        self.assertEqual(adopted["stop"], "failed")
+        self.assertTrue(adopted["verify"].evidence_url.endswith("#issuecomment-91"))
+        landed.posted.append(landed.posted[0])
+        self.assertEqual(verify.post(driven, stage(landed))["halt"], "publication_unreconciled")
+
+    def test_vf4_reads_the_comment_list_once_on_success(self):
+        forge = LiveForge()
+        driven = state(verify=VerifyState(outcome="driven", tested_head=HEAD, criteria=[CRITERION]))
+        with (patch.object(forge, "pull_request_for", return_value=pr()),
+              patch.object(forge, "_run_command", side_effect=["[[]]", '{"id":91}']) as github):
+            posted = verify.post(driven, stage(forge))
+        self.assertEqual(posted["stop"], "failed")
+        self.assertEqual(posted["verify"].evidence_url, "https://github.com/a/b/pull/7#issuecomment-91")
+        read, write = [call.args[1] for call in github.call_args_list]
+        self.assertEqual(read[2], "repos/a/b/issues/7/comments?per_page=100")
+        self.assertEqual(write[2:5], ["repos/a/b/issues/7/comments", "--method", "POST"])
 
     def test_vf5_a_changed_checkout_stops_before_posting(self):
         dirty = Workspace([WorktreeState(HEAD, True, "8-items"), WorktreeState(HEAD, False, "8-items")])
