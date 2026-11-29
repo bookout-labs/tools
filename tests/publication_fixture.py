@@ -234,6 +234,10 @@ class PublicationFixture(unittest.TestCase):
             case ["api", "graphql"] if "dequeuePullRequest" in command[4]:
                 self.queued = False
                 response = {}
+            case ["api", "graphql"] if "enablePullRequestAutoMerge" in command[4]:
+                self.queued = True
+                self.assertEqual(command[5:], ["-f", "id=PR_12", "-f", f"head={self.remote_head()}"])
+                response = {}
             case ["api", "graphql"]:
                 response = dict(id="PR_12", number=12, state="MERGED" if self.merged else "OPEN", headRefOid=self.remote_head(),
                     baseRefName=self.base, baseRefOid=self.git("--git-dir", str(self.remote), "rev-parse", self.base),
@@ -262,10 +266,6 @@ class PublicationFixture(unittest.TestCase):
                     app=dict(id=15368), check_suite=dict(id=30), status="completed", conclusion="success")])]
             case ["api", url] if "/statuses" in url:
                 response = [[]]
-            case ["pr", "merge"]:
-                self.queued = True
-                self.assertEqual(command[-2:], ["--match-head-commit", self.remote_head()])
-                return subprocess.CompletedProcess(command, 0, "", "")
             case _:
                 self.fail(f"Unexpected command: {command}")
         return subprocess.CompletedProcess(command, 0, json.dumps(response), "")

@@ -4,6 +4,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
+from html import unescape
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,8 @@ from urllib.request import Request, urlopen
 
 import jwt
 from pydantic import BaseModel, SecretStr
+
+from foreman.redaction import redact
 
 
 class CredentialFailure(RuntimeError):
@@ -37,7 +40,6 @@ class Unanswered(CredentialFailure):
 COMMAND_TIMEOUT = 30
 TOKEN_MARGIN = COMMAND_TIMEOUT + 30
 UNAVAILABLE = "App credential unavailable. Check Studio connectivity and key configuration, then resume."
-UNANSWERED = "App credentials: GitHub gave no answer to the token request. Resume once GitHub answers."
 
 
 def failure(status: int, rate_limited: bool = False) -> str:
@@ -45,6 +47,13 @@ def failure(status: int, rate_limited: bool = False) -> str:
              422: "installation or repository scope denied", 429: "rate limit"}
     kind = "rate limit" if rate_limited and status in {403, 429} else kinds.get(status)
     return UNAVAILABLE if kind is None else f"App credentials: {kind}. Restore App access, then resume the same run."
+
+
+def html_error(text: str) -> str | None:
+    if not re.search(r"<!doctype\s+html\b|<html\b", text, re.I):
+        return None
+    title = re.search(r"<title\b[^>]*>([^<]*)</title\s*>", text, re.I)
+    return f"Unexpected HTML response ({' '.join(unescape(title[1]).split())[:200]})." if title else "Unexpected HTML response."
 
 
 class Subscription(BaseModel):
@@ -96,11 +105,11 @@ class AppCredentials:
             token = entry.token
             if token is None or token.expires_at.timestamp() <= time.time() + TOKEN_MARGIN:
                 headers = _signed(*app)
-                with _answered():
-                    request = Request(
-                        f"https://api.github.com/app/installations/{_installation(repo, headers).id}/access_tokens",
-                        data=json.dumps({"repositories": [repo.split('/')[1]]}).encode(), headers=headers,
-                    )
+                request = Request(
+                    f"https://api.github.com/app/installations/{_installation(repo, headers).id}/access_tokens",
+                    data=json.dumps({"repositories": [repo.split('/')[1]]}).encode(), headers=headers,
+                )
+                with _answered(request):
                     with urlopen(request, timeout=15) as response:
                         token = _Token.model_validate_json(response.read())
                     if token.expires_at.timestamp() <= time.time() + TOKEN_MARGIN:
@@ -112,9 +121,7 @@ class AppCredentials:
         """The App's installation on the repository as GitHub reports it now, or None on a host that has no App."""
         if (app := self._app(repo)) is None:
             return None
-        headers = _signed(*app)
-        with _answered():
-            installation = _installation(repo, headers)
+        installation = _installation(repo, _signed(*app))
         return Subscription(events=installation.events, permissions=installation.permissions)
 
     def _app(self, repo: str) -> tuple[str, str] | None:
@@ -145,17 +152,19 @@ def _signed(app: str, key_path: str) -> dict[str, str]:
 
 def _installation(repo: str, headers: dict[str, str]) -> _Installation:
     """The installation that covers this repository, on an organization or a personal account."""
+    request = Request(f"https://api.github.com/repos/{repo}/installation", headers=headers)
     try:
-        with urlopen(Request(f"https://api.github.com/repos/{repo}/installation", headers=headers), timeout=15) as response:
-            return _Installation.model_validate_json(response.read())
-    except HTTPError as exc:
-        if exc.code == 404:
-            raise NotInstalled(f"The App is not installed on {repo}. Install it on that account, then resume.") from None
+        with _answered(request):
+            with urlopen(request, timeout=15) as response:
+                return _Installation.model_validate_json(response.read())
+    except CredentialFailure as exc:
+        if exc.status == 404:
+            raise NotInstalled(f"{exc} The App is not installed on {repo}. Install it on that account, then resume.", 404) from None
         raise
 
 
 @contextmanager
-def _answered() -> Generator[None]:
+def _answered(request: Request) -> Generator[None]:
     """GitHub's refusal keeps its status, and no answer at all is Unanswered."""
     try:
         yield
@@ -163,9 +172,17 @@ def _answered() -> Generator[None]:
         raise
     except HTTPError as exc:
         limited = exc.headers.get("X-RateLimit-Remaining") == "0" or bool(exc.headers.get("Retry-After"))
-        raise CredentialFailure(failure(exc.code, limited), exc.code, rate_limited=limited) from None
+        operation = f"{request.get_method()} {request.selector}"
+        detail = None
+        if exc.headers.get("Content-Type", "").lower().startswith("text/html"):
+            try:
+                detail = html_error(exc.read(8192).decode(errors="replace"))
+            except OSError:
+                pass
+        message = redact(f"{operation} (HTTP {exc.code}). {detail or failure(exc.code, limited)}", credentials_only=True)
+        raise CredentialFailure(message, exc.code, rate_limited=limited) from None
     except Exception:
-        raise Unanswered(UNANSWERED) from None
+        raise Unanswered(f"{request.get_method()} {request.selector}. GitHub gave no answer. Resume once GitHub answers.") from None
 
 
 credentials = AppCredentials()

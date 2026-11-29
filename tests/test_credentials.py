@@ -3,6 +3,7 @@ import tests
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timezone
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -102,6 +103,15 @@ class CredentialsTest(CredentialFixture):
             run.return_value = subprocess.CompletedProcess([], 1, '', 'HTTP 401')
             with self.assertRaisesRegex(CommandFailed, 'unauthorized'):
                 LiveForge()._run_command('org/repo', command)
+
+    def test_app_token_error_names_the_failed_rest_call_and_keeps_the_html_title(self):
+        page = b"<!DOCTYPE html><html><title>Gateway Timeout</title><body>Omit this body.</body></html>"
+        self.http.side_effect = [self.respond(MagicMock(full_url="/installation"), 15),
+                                 HTTPError("", 504, "Gateway Timeout", {"Content-Type": "text/html"}, BytesIO(page))]
+        with self.assertRaises(CredentialFailure) as caught:
+            self.owner.environment("org/repo")
+        self.assertEqual(str(caught.exception),
+                         "POST /app/installations/2/access_tokens (HTTP 504). Unexpected HTML response (Gateway Timeout).")
 
     def test_git_rejects_other_transport_and_uses_run_repository(self):
         with patch('foreman.workspace.credentials', self.owner), patch('foreman.workspace.subprocess.run') as run:

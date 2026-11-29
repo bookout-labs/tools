@@ -180,7 +180,13 @@ class SmokeForgeTest(unittest.TestCase):
                 getattr(LiveForge(), method)(REPO, *args)
 
     def test_transport_failures_surface_for_every_operation(self):
-        for method in ('ensure_label', 'close_issue', 'close_pull_request', 'smoke_issues', 'smoke_pull_requests'):
+        for method, operation in (
+            ('ensure_label', f'gh api repos/{REPO}/labels/smoke'),
+            ('close_issue', f'gh api repos/{REPO}/issues/1'),
+            ('close_pull_request', 'GraphQL repository.pullRequest'),
+            ('smoke_issues', f'gh api repos/{REPO}/issues'),
+            ('smoke_pull_requests', 'GraphQL repository.pullRequests'),
+        ):
             args = ["smoke", "ededed"] if method == 'ensure_label' else [] if method.startswith('smoke') else closing(method, 1)[2]
             for env in (None, {'GH_TOKEN': 'app-token'}):
                 for error, expected in ((OSError('offline'), CommandFailed),
@@ -196,8 +202,10 @@ class SmokeForgeTest(unittest.TestCase):
                         with self.assertRaises(expected) as caught:
                             getattr(LiveForge(), method)(REPO, *args)
                         if isinstance(error, subprocess.CompletedProcess):
-                            self.assertEqual(caught.exception.status, int(error.stderr[-4:-1]))
-                            if env is not None:
+                            status = int(error.stderr[-4:-1])
+                            self.assertEqual(caught.exception.status, status)
+                            self.assertTrue(str(caught.exception).startswith(f'{operation} (HTTP {status}).'))
+                            if env is not None and status < 500:
                                 self.assertIn('App credential', str(caught.exception))
                         self.assertEqual(invalidate.call_count, int(env is not None and isinstance(error, subprocess.CompletedProcess) and '401' in error.stderr))
                         self.assertEqual(run.call_args_list[0].kwargs['env'], env)

@@ -20,8 +20,9 @@ from foreman.steps import merge
 from test_readiness import MERGE, READINESS, REVIEWED, ProductionWorkspace, published, stage_run
 
 FIXTURES = Path(__file__).with_name("fixtures") / "github"
-QUEUED = json.loads((FIXTURES / "queue-queued.json").read_text())
-SNAPSHOT = json.loads((FIXTURES / "queue-dequeued.json").read_text())
+NODE_ID = "PR_fixture"
+QUEUED = {**json.loads((FIXTURES / "queue-queued.json").read_text()), "id": NODE_ID}
+SNAPSHOT = {**json.loads((FIXTURES / "queue-dequeued.json").read_text()), "id": NODE_ID}
 HEAD, BASE, NUMBER = SNAPSHOT["headRefOid"], SNAPSHOT["baseRefOid"], SNAPSHOT["number"]
 REPO, BRANCH = "bookout-labs/tools", "82-receipt-fixture"
 RULES = json.loads((FIXTURES / "queue-rules.json").read_text())
@@ -44,22 +45,22 @@ class MergeReceiptTest(unittest.TestCase):
         def command(repo, argv, **kwargs):
             self.assertEqual(repo, REPO)
             self.commands.append(argv)
-            if argv[1:3] == ["api", "graphql"]:
-                result = next(snapshots)
-                if isinstance(result, Exception):
-                    raise result
-                return json.dumps(result)
-            if argv[1:3] == ["pr", "merge"]:
+            if argv[1:3] != ["api", "graphql"]:
+                self.fail(f"Unexpected command: {argv}")
+            if "enablePullRequestAutoMerge" in argv[4]:
                 if error:
                     raise error
                 return ""
-            self.fail(f"Unexpected second policy read: {argv}")
+            result = next(snapshots)
+            if isinstance(result, Exception):
+                raise result
+            return json.dumps(result)
         with (patch.object(LiveForge, "_run_command", side_effect=command),
               patch("foreman.github.sleep") as self.lag_wait):
             return LiveForge().arm_auto_merge(REPO, 82, BRANCH, HEAD, OBSERVATION)
 
     def writes(self):
-        return [argv for argv in self.commands if argv[1:3] == ["pr", "merge"]]
+        return [argv for argv in self.commands if "enablePullRequestAutoMerge" in argv[4]]
 
     def test_captures_establish_schema_and_queue_contract(self):
         schema = json.loads((FIXTURES / "queue-schema.json").read_text())["data"]
@@ -68,7 +69,7 @@ class MergeReceiptTest(unittest.TestCase):
         fields = json.loads((FIXTURES / "queue-pr-schema.json").read_text())["data"]
         self.assertTrue({"mergeMethod", "enabledAt"} <= {field["name"] for field in fields["auto"]["fields"]})
         self.assertIsNone(QUEUED["mergeQueueEntry"]["headCommit"])
-        awaiting = json.loads((FIXTURES / "queue-awaiting.json").read_text())
+        awaiting = {**json.loads((FIXTURES / "queue-awaiting.json").read_text()), "id": NODE_ID}
         self.assertNotEqual(awaiting["mergeQueueEntry"]["headCommit"]["oid"], HEAD)
         self.assertEqual(interpret(awaiting).status, "AWAITING_CHECKS")
         self.assertIn("no merge strategy is required", (FIXTURES / "merge-queue-help.txt").read_text())
@@ -76,7 +77,9 @@ class MergeReceiptTest(unittest.TestCase):
     def test_normal_success_requires_observed_receipt_and_policy_method(self):
         receipt = self.arm()
         self.assertEqual((receipt.pr, receipt.source_head, receipt.method, receipt.identity), (NUMBER, HEAD, POLICY.merge_method, QUEUED["mergeQueueEntry"]["id"]))
-        self.assertEqual(self.writes(), [["gh", "pr", "merge", str(NUMBER), "--repo", REPO, "--auto", "--squash", "--match-head-commit", HEAD]])
+        write, = self.writes()
+        self.assertIn("pullRequestId:$id, expectedHeadOid:$head", write[4])
+        self.assertEqual(write[5:], ["-f", f"id={NODE_ID}", "-f", f"head={HEAD}"])
         self.assertEqual(interpret(AUTO).status, "AUTO_MERGE_ENABLED")
         with self.assertRaisesRegex(MergeNotArmed, "not confirmed"):
             self.arm(after=(SNAPSHOT, SNAPSHOT))
@@ -96,12 +99,23 @@ class MergeReceiptTest(unittest.TestCase):
             self.assertTrue(self.arm(before=snapshot).identity)
             self.assertEqual(self.writes(), [])
 
-    def test_timeout_confirmation_and_rejected_write_stderr(self):
-        self.assertEqual(self.arm(error=CommandTimedOut("gh pr merge")).status, "QUEUED")
-        with self.assertRaisesRegex(MergeNotArmed, "not confirmed"):
-            self.arm(after=(SNAPSHOT, SNAPSHOT), error=CommandTimedOut("gh pr merge"))
+    def test_unanswered_arm_is_adopted_from_github_without_repeating_the_write(self):
+        for error in (CommandTimedOut("GraphQL enablePullRequestAutoMerge"),
+                      CommandFailed("invalid character '<' looking for beginning of value"),
+                      CommandFailed("GraphQL enablePullRequestAutoMerge (HTTP 504)", 504)):
+            for snapshot, status in ((QUEUED, "QUEUED"), (AUTO, "AUTO_MERGE_ENABLED"),
+                                     ({**SNAPSHOT, "state": "MERGED"}, "MERGED")):
+                with self.subTest(error=error, status=status):
+                    self.assertEqual(self.arm(after=(snapshot,), error=error).status, status)
+                    self.assertEqual(len(self.writes()), 1)
+            with self.assertRaisesRegex(MergeNotArmed, "not confirmed") as halted:
+                self.arm(after=(SNAPSHOT, SNAPSHOT), error=error)
+            self.assertIn(str(error), str(halted.exception))
+            self.assertEqual(len(self.writes()), 1)
+
+    def test_definitive_write_refusal_skips_readback(self):
         with self.assertRaisesRegex(MergeNotArmed, "GraphQL: admission rejected") as error:
-            self.arm(error=CommandFailed("GraphQL: admission rejected"))
+            self.arm(after=(), error=CommandFailed("GraphQL: admission rejected"))
         self.assertIsInstance(error.exception.__cause__, CommandFailed)
 
     def test_locked_at_reviewed_base_is_eligible(self):

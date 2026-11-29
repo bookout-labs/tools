@@ -53,16 +53,13 @@ class Reviewed:
     def answers(self) -> list[str]:  # The human's saved answers at the head_unverified gate. The last one may cancel the run.
         return [saved["answer"] for saved in self.state["plan"].human_qa if saved["stage"] == "merge"]
 
-    def observe(self, merge: MergeState) -> tuple[Observation | None, MergeState]:
+    def observe(self, merge: MergeState) -> tuple[Observation, MergeState]:
         repo, issue, branch, head = self.target
         assert issue is not None
         deadline = time.monotonic() + MERGEABILITY_SECONDS
-        try:
-            while (observation := reread(lambda: self.run.forge.readiness(repo, issue, branch, head))).outcome == "uncomputed" and (
-                    left := deadline - time.monotonic()) > 0:
-                time.sleep(min(REREAD_SECONDS, left))
-        except ForgeError:
-            return None, merge
+        while (observation := reread(lambda: self.run.forge.readiness(repo, issue, branch, head))).outcome == "uncomputed" and (
+                left := deadline - time.monotonic()) > 0:
+            time.sleep(min(REREAD_SECONDS, left))
         return observation, merge.model_copy(update={"observation": observation.model_dump(mode="json")})
 
     @staticmethod
@@ -93,7 +90,7 @@ def arm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return {"stop": "closed_or_merged", **late, "merge": state.get("merge", MergeState())}
     pull, receipt, forge, saved_merge = Reviewed(state, run), state["review"].review_receipt, run.forge, state.get("merge", MergeState())
     (repo, issue, branch, head), (report, number) = pull.target, pull.report
-    merge = MergeState(status="not_armed", receipt=saved_merge.receipt, command=merge_command(repo, "<number>", head or "<sha>"),
+    merge = MergeState(status="not_armed", receipt=saved_merge.receipt, command=merge_command("<node-id>", head or "<sha>"),
                        escapes=saved_merge.escapes)
     if (not head or issue is None or not branch or report is None or number is None or report.blockers or report.reviewed_head != head
             or not receipt or receipt["state"] != "COMMENTED" or receipt["commit_id"] != head):
@@ -106,7 +103,7 @@ def arm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             return {"stop": "already_armed", "merge": saved_merge}
         # An arm that may have landed before an interruption is adopted once and never written again.
         try:
-            confirmed = reread(lambda: forge.reconcile_merge(saved))
+            confirmed = forge.reconcile_merge(saved)
         except QueueRejected as exc:
             return pull.repair(merge, str(exc))
         except HandoffChanged:
@@ -121,9 +118,10 @@ def arm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return pull.halt(merge, Halt.merge_held, f"could not read {MERGE_HOLD_VARIABLE}: {exc}")
     if hold:
         return pull.halt(merge, Halt.merge_held, f"{MERGE_HOLD_VARIABLE} is set" + (f": {hold}" if hold.strip() else "."))
-    observation, merge = pull.observe(merge)
-    if observation is None:
-        return pull.halt(merge, Halt.readiness_unavailable, "GitHub merge readiness could not be read.")
+    try:
+        observation, merge = pull.observe(merge)
+    except ForgeError as exc:
+        return pull.halt(merge, Halt.readiness_unavailable, f"GitHub merge readiness could not be read. {exc}")
     pr = observation.pr
     if pr.merged or observation.outcome == "closed":
         return {"stop": "closed_or_merged", "merge": merge}
@@ -147,7 +145,7 @@ def arm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return pull.repair(merge, str(exc))
     except MergeNotArmed as exc:
         return pull.halt(merge, Halt.merge_not_armed, str(exc))
-    update = ({"status": "skipped", "command": merge_command(repo, "<number>", head)} if armed is None
+    update = ({"status": "skipped"} if armed is None
               else {"status": "armed", "receipt": armed.model_dump(mode="json")})
     return {"stop": "armed", "merge": merge.model_copy(update=update)}
 
@@ -159,9 +157,10 @@ def observe(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     late: DeliveryUpdate = cancel(state, run, Halt.readiness_unavailable, merging=True) if pull.answers[-1:] == ["cancel"] else {}
     if late.get("stop"):
         return {**late, "merge": merge}
-    observation, merge = pull.observe(merge)
-    if observation is None:
-        return pull.halt(merge, Halt.readiness_unavailable, "GitHub could not report the pull request.")
+    try:
+        observation, merge = pull.observe(merge)
+    except ForgeError as exc:
+        return pull.halt(merge, Halt.readiness_unavailable, f"GitHub could not report the pull request. {exc}")
     pr = observation.pr
     if pr.merged:
         if (pr.number, pr.head.sha) != (number, head):
@@ -198,7 +197,7 @@ def observe(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         # The queue tests the head on top of the latest base, so the head and queue entry bind the receipt now.
         try:
             receipt = MergeReceipt.model_validate(merge.receipt).model_copy(update={"base": pr.base.sha})
-            status = reread(lambda: forge.reconcile_merge(receipt)).status
+            status = forge.reconcile_merge(receipt).status
         except QueueRejected as exc:
             return pull.repair(merge, str(exc))
         except HandoffChanged as exc:
