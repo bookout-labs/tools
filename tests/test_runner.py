@@ -552,9 +552,6 @@ class FakeGitHub:
         self._fail("create_issue", after_write=True)
         return number
 
-    def is_merged(self, repo, number, *, contains=None):
-        return number in self.merged and (contains is None or contains(self.base))
-
     def add_blocker(self, repo, number, blocker):
         self._fail("add_blocker", after_write=False)
         self.dependencies.setdefault(number, []).append(blocker)
@@ -1537,33 +1534,37 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
         self.github.dependencies = {101: [8]}
         self.github.create_issue("Example/Engine", "Dependent", "Body", ["slice"], marker="")
         listed = self.github.blocking
-        with patch.object(self.github, "blocking", side_effect=[ForgeError("HTTP 503"), *[listed("Example/Engine", 8)] * 2]):
+        with (patch.object(self.github, "blocking", side_effect=[ForgeError("HTTP 503"), SystemExit, listed("Example/Engine", 8)]),
+              patch("foreman.steps.merge.run_production_check", return_value=(0, "")) as confirm):
             failed = self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE])
             self.assertEqual((failed["stop"], run_exit_code(failed)), ("readiness_unavailable", 75))
             self.assertIn("Dependent release could not read GitHub", failed["halt_detail"])
+            with self.assertRaises(SystemExit):
+                self.walk([])
             resumed = self.walk([])
+        confirm.assert_called_once()
+        self.assertEqual(resumed["merge"].production_check, failed["merge"].production_check)
         self.assertEqual((resumed["stop"], resumed["released"], run_exit_code(resumed)), ("merged", ["Example/Engine#101"], 0))
         self.assertEqual(len(self.github.merge_calls), 1)
         self.assertEqual(len(self.github.reviews), 1)
 
-    def test_prerequisites_merged_together_both_count_before_their_issues_close(self):
-        first, second = (self.github.create_issue("Example/Engine", title, slice_body({**EMPTY_SLICE, "title": title}), ["slice"], marker="")
-                         for title in ("First", "Second"))
-        self.github.bodies[("Example/Engine", 8)] = slice_body(
-            {**EMPTY_SLICE, "depends_on": ["First", "Second"], "blocker_numbers": [first, second]})
-        self.github.dependencies = {8: [first, second]}
-        merged_pulls = set()
-        is_merged = self.github.is_merged
-        # GitHub reports each closing pull request merged while its issue is still open.
-        with patch.object(self.github, "is_merged", side_effect=lambda repo, number, contains=None:
-                          number in merged_pulls or is_merged(repo, number, contains=contains)):
-            merged_pulls.add(first)
-            blocked = self.walk([])
+    def test_ready_dependent_requires_owned_prerequisite_confirmation_even_after_github_closes_it(self):
+        dependent = self.github.create_issue("Example/Engine", "Dependent", "Waiting for the prerequisite.", ["Ready"], marker="")
+        self.github.dependencies = {dependent: [8]}
+        replies = [{"triage": "question"}, {"research": "The feature is ready."}]
+
+        def confirm(_check, _sha, _checkout):
+            self.github.closed.add(8)
+            blocked = self.walk([], issue=dependent)
             self.assertEqual(blocked["stop"], "blocked")
-            self.assertEqual(blocked["halt_detail"], f"Open blockers: https://github.com/Example/Engine/issues/{second}")
-            merged_pulls.add(second)
-            result = self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE])
-        self.assertEqual(result["stop"], "merged")
+            self.assertIn("confirm its merge in production", blocked["halt_detail"])
+            self.github.closed.remove(8)
+            return 0, ""
+
+        with patch("foreman.steps.merge.run_production_check", side_effect=confirm):
+            parent = self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE])
+        self.assertEqual(parent["released"], [f"Example/Engine#{dependent}"])
+        self.assertEqual(self.walk(replies, issue=dependent)["stop"], "answered")
 
     def test_unverified_head_answer_is_saved_and_never_answers_the_next_question(self):
         observe, foreign = self.github.readiness, "c" * 40
@@ -2339,8 +2340,8 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
                                    run=LiveRun(self.github, active))
         self.assertEqual(paused["stop"], "worker_unavailable")
         recorded = [RelatedCheckout(repository="Example/Api", commit=pinned, checkout=str(active.related_checkout))]
-        # Doctor's full check checks the related repository out at its default-branch head, then admission pins it for the run.
-        admission = [("Example/Api", "main")] * 2
+        # The full check sees the same checkout that admission records.
+        admission = [("Example/Api", "main")]
         self.assertEqual((paused["related"], active.pins), (recorded, admission))
         active.related_head = moved
         resumed = self.walk([{"implementation": "built"}, APPROVE], workspace=active)
@@ -2455,8 +2456,6 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
         self.assertEqual(code, 1)
         self.assertEqual(transcript(stdout.getvalue()), "claude spend $0 of $3\nadmit\ndone blocked\nOpen blockers: https://github.com/Example/Engine/issues/101\n")
         self.github.closed.add(101)
-        self.assertIn("no merged pull request", self.walk([], issue=102)["halt_detail"])
-        self.github.merged.add(101)
         # The finished parent run files and labels nothing more. Merge release names the dependents to admit.
         self.assertEqual(self.walk([])["stop"], "children_filed")
         self.assertEqual(self.github.dependencies, {102: [101]})
@@ -2773,7 +2772,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
         self.assertEqual(self.github.label_calls, [])
         self.assertEqual(self.github.load_issue("Example/Engine", 8)["labels"], ["slice", "Ready"])
         self.assertIn("Foreman halted with git_failed.", self.github.status["Example/Engine", 8])
-        self.assertIn("Rerun Foreman on this issue to resume.", self.github.status["Example/Engine", 8])
+        self.assertIn("Remove and add Ready to resume at the halted step.", self.github.status["Example/Engine", 8])
         self.assertEqual(self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE])["stop"], "merged")
         self.assertEqual(self.run_labels(), ["Done"])
 
@@ -5007,8 +5006,8 @@ class HaltedRunTest(unittest.TestCase):
         self.assertGreater(len(again["attempts"]), len(paused["attempts"]))
         self.assertEqual([attempt["stage"] for attempt in again["attempts"]].count("triage"), 1)
         reads = [call.args[-1] for call in self.forge.load_issue.call_args_list]
-        # Admission reads the blocker for batch membership. Resuming spec does not read it again.
-        self.assertEqual([issue for issue in reads if issue != 8], [number])
+        # Each admission reads batch membership once. Resuming spec reads no blocker.
+        self.assertEqual([issue for issue in reads if issue != 8], [number, number])
         self.assertEqual({attempt["stage"] for attempt in again["attempts"]}, {"triage", "spec_check"})
 
     def test_a_skill_failure_keeps_a_resumable_checkpoint(self):

@@ -62,8 +62,8 @@ def status_of(result: DeliveryResult, stage: str | None, prompt: HumanPrompt | N
         return None  # An unfinished invocation keeps the stage's Doing, and an unadmitted issue keeps Ready.
     if (code := result.get("halt")) is not None:
         policy = HALTS[Halt(code)]
-        retry = " Rerun Foreman on this issue to resume." if policy.recovery == "retry" else ""
-        # Before admission Foreman owns no label, so Ready stays for the rerun that admits the issue.
+        retry = " Remove and add Ready to resume at the halted step." if policy.recovery == "retry" else ""
+        # Before admission Foreman owns no label, so Ready stays for the next start that admits the issue.
         label = STOPPED_LABEL if result["run"].base_sha else None
         return Status(label, f"Foreman halted with {code}. {policy.reason}{retry}\n\n{detail}")
     if stop == "needs_human":

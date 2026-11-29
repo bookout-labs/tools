@@ -88,15 +88,6 @@ class PullRequestStatus(BaseModel, strict=True):
     state: PullRequestState
 
 
-class MergeCommit(BaseModel, strict=True):
-    oid: str
-
-
-class ClosingPullRequestStatus(PullRequestStatus):
-    baseRefName: str
-    mergeCommit: MergeCommit | None = None
-
-
 class DefaultBranch(BaseModel, strict=True):
     name: str
 
@@ -158,18 +149,6 @@ class IssueView(BaseModel, strict=True):
 class RepositoryReference(BaseModel, strict=True):
     name: str
     owner: RepositoryOwner
-
-
-class ClosingPullRequest(BaseModel, strict=True):
-    id: str
-    number: PositiveInt
-    repository: RepositoryReference
-    url: str
-
-
-class IssueClosure(BaseModel, strict=True):
-    stateReason: Literal["", "COMPLETED", "NOT_PLANNED", "DUPLICATE", "REOPENED"]
-    closedByPullRequestsReferences: list[ClosingPullRequest]
 
 
 class CreatedIssue(BaseModel, strict=True):
@@ -409,7 +388,6 @@ class Forge(Protocol):
     def add_blocker(self, repo: str, number: int, blocker: int) -> None: ...
     def blockers(self, repo: str, number: int) -> list[IssueBlocker]: ...
     def blocking(self, repo: str, number: int) -> list[IssueBlocker]: ...
-    def is_merged(self, repo: str, number: int, *, contains: Callable[[str], bool] | None = None) -> bool: ...
     def descends(self, repo: str, ancestor: str, head: str) -> bool: ...
     def foreign_commits(self, repo: str, ancestor: str, head: str) -> list[tuple[str, str]]: ...
     def ensure_label(self, repo: str, name: str, color: str) -> None: ...
@@ -484,35 +462,29 @@ def redact_slice(child: StoredSlice) -> StoredSlice:
     })
 
 
-# True for a confirmed batch, False for an unconfirmed batch, None if the run has no such batch.
-BatchConfirmation = Callable[[str, int, int | None], bool | None]
+# True for a confirmed prerequisite, False for an unconfirmed run, and None for an issue without a run.
+ProductionConfirmation = Callable[[str, int, int | None], bool | None]
 
 
 def unmet_prerequisites(forge: "Forge", repo: str, blockers: list[IssueBlocker], item: StoredSlice | None,
-                        batch_confirmation: BatchConfirmation) -> str:
-    """Why triage cannot admit an issue yet, or "" once it can.
-
-    A blocker can count before GitHub closes its issue. A batch also needs its parent's production confirmation."""
-    merged = {(blocker.repo.lower(), blocker.number) for blocker in blockers if forge.is_merged(blocker.repo, blocker.number)}
-    if open_urls := [blocker.html_url for blocker in blockers
-                     if blocker.state == "open" and (blocker.repo.lower(), blocker.number) not in merged]:
-        return "Open blockers: " + ", ".join(open_urls)
+                        production_confirmation: ProductionConfirmation) -> str:
+    """Foreman-owned prerequisites need a production receipt. Other issues need GitHub closure."""
     if item is not None:
         local, planned = {blocker.number for blocker in blockers if blocker.in_repo(repo)}, item.blocker_numbers
         if len(planned) != len(item.depends_on) or not set(planned) <= local:
             return "Planned blocker links are missing."
-        if unmerged := [number for number in planned if (repo.lower(), number) not in merged]:
-            return "Blockers have no merged pull request: " + ", ".join(f"#{number}" for number in unmerged)
     for blocker in blockers:
-        prerequisite = forge.load_issue(blocker.repo, blocker.number)
-        if is_batch_child(prerequisite["author"], prerequisite["body"]):
-            parent = forge.parent_issue(blocker.repo, blocker.number)
-            confirmed = parent is not None and parent.in_repo(blocker.repo) and batch_confirmation(
-                blocker.repo, parent.number, blocker.number) is True
-        else:
-            confirmed = batch_confirmation(blocker.repo, blocker.number, None) is not False
-        if not confirmed:
-            return f"Waiting for the batch containing {blocker.html_url} to confirm its merge in production."
+        confirmed = production_confirmation(blocker.repo, blocker.number, None)
+        if confirmed is None:
+            prerequisite = forge.load_issue(blocker.repo, blocker.number)
+            if is_batch_child(prerequisite["author"], prerequisite["body"]):
+                parent = forge.parent_issue(blocker.repo, blocker.number)
+                confirmed = parent is not None and parent.in_repo(blocker.repo) and production_confirmation(
+                    blocker.repo, parent.number, blocker.number) is True
+        if confirmed is False:
+            return f"Waiting for {blocker.html_url} to confirm its merge in production."
+        if confirmed is None and blocker.state == "open":
+            return "Open blockers: " + blocker.html_url
     return ""
 
 
@@ -898,33 +870,6 @@ class LiveForge:
             "gh", "api", f"repos/{repo}/issues/{number}/dependencies/{relation}", "--paginate", "--slurp",
         ])
         return [blocker for page in pages.root for blocker in page]
-
-    def is_merged(self, repo: str, number: int, *, contains: Callable[[str], bool] | None = None) -> bool:
-        issue = self._read(
-            repo, IssueClosure, ["gh", "issue", "view", str(number), "--repo", repo, "--json",
-                           "stateReason,closedByPullRequestsReferences"],
-        )
-        # A reopened issue is unfinished whatever its earlier pull request merged.
-        if issue.stateReason == "REOPENED":
-            return False
-        # GitHub closes the issue after its pull request merges, so the merged pull request decides.
-        for pr in issue.closedByPullRequestsReferences:
-            closing_repo = f"{pr.repository.owner.login}/{pr.repository.name}"
-            if contains is not None and closing_repo.lower() != repo.lower():
-                continue
-            fields = "state,baseRefName,mergeCommit" if contains is not None else "state,baseRefName"
-            status = self._read(
-                closing_repo, ClosingPullRequestStatus, ["gh", "pr", "view", str(pr.number), "--repo", closing_repo, "--json", fields],
-            )
-            if status.state == "MERGED":
-                repository = self._read(
-                    closing_repo, RepositoryDefaultBranch, ["gh", "repo", "view", closing_repo, "--json", "defaultBranchRef"],
-                )
-                if status.baseRefName == repository.defaultBranchRef.name and (
-                    contains is None or (status.mergeCommit is not None and contains(status.mergeCommit.oid))
-                ):
-                    return True
-        return False
 
     def descends(self, repo: str, ancestor: str, head: str) -> bool:
         comparison = self._read(repo, Comparison, ["gh", "api", f"repos/{repo}/compare/{ancestor}...{head}"])

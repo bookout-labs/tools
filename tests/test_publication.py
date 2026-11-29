@@ -699,11 +699,13 @@ class PublicationTest(PublicationFixture):
 
     def test_rerun_retries_publication_without_rerunning_the_worker(self):
         self.create_error = True
-        failed = self.walk()
-        self.assertEqual(failed.get("stop"), "publish_failed")
-        self.assertEqual(failed.get("work", WorkState()).head_sha, self.remote_head())
-        self.create_error = False
-        result = self.walk(lambda: self.fail("The committed change should be reused"))
+        with patch.object(implement, "survived", wraps=implement.survived) as mutation:
+            failed = self.walk()
+            self.assertEqual(failed.get("stop"), "publish_failed")
+            self.assertEqual(failed.get("work", WorkState()).head_sha, self.remote_head())
+            self.create_error = False
+            result = self.walk(lambda: self.fail("The committed change should be reused"))
+        mutation.assert_called_once()
         self.assertEqual(result.get("merge", MergeState()).status, "merged")
         self.assertEqual(self.created, [failed.get("work", WorkState()).head_sha])
 
