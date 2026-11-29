@@ -525,13 +525,11 @@ class LiveForgeTest(unittest.TestCase):
         posted = {"id": 42, "state": "COMMENTED", "commit_id": PR["headRefOid"],
                   "body": "Graph verdict: changes.\n\n<!-- foreman-review:run:2:head -->"}
         timeout = subprocess.TimeoutExpired(["gh", "api"], 30)
-        with patch("foreman.github_http.sleep") as sleep:
-            run.side_effect = [pr_result(), pr_result(), gh_result("[[]]"), timeout, gh_result(json.dumps([[posted]]))]
-            forge = LiveForge()
-            target = forge.review_target(REPO, 8, BRANCH, HEAD)
-            receipt = forge.post_review(REPO, target, "Graph verdict: changes.", [], marker="run:2:head")
+        run.side_effect = [pr_result(), pr_result(), gh_result("[[]]"), timeout, gh_result(json.dumps([[posted]]))]
+        forge = LiveForge()
+        target = forge.review_target(REPO, 8, BRANCH, HEAD)
+        receipt = forge.post_review(REPO, target, "Graph verdict: changes.", [], marker="run:2:head")
         self.assertEqual(receipt, {k: posted[k] for k in ("id", "state", "commit_id")})
-        sleep.assert_called_once_with(2)
         self.assertEqual(sum("POST" in c.args[0] for c in run.call_args_list), 1)
 
     @patch_github()

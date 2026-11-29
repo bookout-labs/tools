@@ -37,23 +37,15 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         found = observe()
     except ForgeError as exc:
         return stopped(Halt.git_failed, f"The issue comments could not be read ({exc}).")
-    detail = ""
     if not found:
-        error = None
         try:
             run.forge.comment_issue(repo, issue, text, marker=marker)
-        except ForgeError as exc:
-            if exc.rejected:
-                return stopped(Halt.publication_unreconciled, f"GitHub shows 0 comments with the App's answer marker. The write failed ({exc}).")
-            error = exc
-            detail = f" The write failed ({exc})."
-        try:
-            found = observe_write(observe, lagging=lambda comments: not comments) if error is None else observe()
+            found = observe_write(observe, lagging=lambda comments: not comments)
         except ForgeError as exc:
             return stopped(Halt.publication_unreconciled, f"The answer could not be confirmed ({exc}).")
     if len(found) == 1:
         return {"stop": "answered"}
-    return stopped(Halt.publication_unreconciled, f"GitHub shows {len(found)} comments with the App's answer marker.{detail}")
+    return stopped(Halt.publication_unreconciled, f"GitHub shows {len(found)} comments with the App's answer marker.")
 
 
 def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, StageInput, DeliveryState]:

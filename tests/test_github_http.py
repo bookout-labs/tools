@@ -118,6 +118,8 @@ class GitHubHttpTest(unittest.TestCase):
                 self.server.requests.append("read")
                 if self.server.readback_status != 200:
                     return self.reply(self.server.readback_status, b'{"message":"Forbidden"}')
+                if self.server.stale_first and self.server.requests.count("read") == 1:
+                    return self.reply(200, b"[]")
                 self.reply(200, json.dumps(self.server.comments).encode())
 
             def do_POST(self):
@@ -130,15 +132,17 @@ class GitHubHttpTest(unittest.TestCase):
                     return self.reply(504, b"gateway", **{"Retry-After": "6"})
                 self.reply(201, b'{"id":7}')
 
-        for land_first, status, requests in (
-            (True, 200, ["write", "read"]),
-            (False, 200, ["write", "read", "write"]),
-            (False, 403, ["write", "read"]),
+        for land_first, stale_first, status, requests, waits in (
+            (True, False, 200, ["write", "read"], [6]),
+            (True, True, 200, ["write", "read", "read"], [6, 2]),
+            (False, False, 200, ["write", *["read"] * 5, "write"], [6, 2, 5, 15, 30]),
+            (False, False, 403, ["write", "read"], [6]),
         ):
-            with self.subTest(land_first=land_first, status=status):
+            with self.subTest(land_first=land_first, stale_first=stale_first, status=status):
                 server = ThreadingHTTPServer(("127.0.0.1", 0), Comments)
                 server.requests, server.comments = [], []
                 server.land_first, server.readback_status = land_first, status
+                server.stale_first = stale_first
                 with transport(server) as clock:
                     if status == 200:
                         comment = LiveForge().comment_issue(REPO, 8, "Result.", marker="<!-- result -->")
@@ -148,6 +152,30 @@ class GitHubHttpTest(unittest.TestCase):
                             LiveForge().comment_issue(REPO, 8, "Result.", marker="<!-- result -->")
                         self.assertEqual(failure.exception.status, 403)
                         self.assertEqual(failure.exception.__cause__.status, 504)
-                clock.assert_called_once_with(6)
+                self.assertEqual([call.args[0] for call in clock.call_args_list], waits)
                 self.assertEqual(server.requests, requests)
                 self.assertEqual(len(server.comments), int(status == 200))
+
+    def test_research_post_with_persistent_504_uses_one_read_schedule(self):
+        class UnavailableAfterPost(Handler):
+            def do_GET(self):
+                if not self.server.requests:
+                    self.server.requests.append("GET")
+                    return self.reply(200, b"[]")
+                self.server.requests.append("GET")
+                self.reply(504, b"gateway")
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.server.requests.append("POST")
+                self.reply(504, b"gateway")
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), UnavailableAfterPost)
+        server.requests = []
+        with transport(server) as clock:
+            result = post({"run": RunState(repo=REPO, issue=8), "research": "Result."},
+                          SimpleNamespace(forge=LiveForge()))
+        self.assertEqual(result["halt"], "publication_unreconciled")
+        self.assertIn("HTTP 504", result["halt_detail"])
+        self.assertEqual(server.requests, ["GET", "POST", *["GET"] * 5])
+        self.assertEqual([call.args[0] for call in clock.call_args_list], [2, 5, 15, 30])

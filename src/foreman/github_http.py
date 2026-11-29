@@ -149,14 +149,16 @@ def retry_write(write: Callable[[], Result], readback: Callable[[], Result | Non
         except CommandFailed as exc:
             if readback is None or not exc.unanswered:
                 raise
-            if delay is not None:
-                sleep(exc.retry_after if exc.retry_after is not None else delay)
+            if delay is not None and exc.retry_after is not None:
+                sleep(exc.retry_after)
             try:
-                result = readback()
+                result = observe_write(readback, lagging=lambda found: found is None)
             except ForgeError as unread:
                 raise unread from exc
             if result is not None:
                 return result
             if delay is None:
                 raise
+            if exc.retry_after is None:
+                sleep(delay)
     raise AssertionError("Expected a final write attempt.")
