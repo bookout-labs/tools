@@ -283,7 +283,9 @@ class StartTest(unittest.TestCase):
         self.assertEqual(self.forge.status_writes, writes)
         self.assertEqual(self.forge.load_issue("Example/Engine", 8)["labels"], ["slice", "Doing"])
         # One status comment on the issue; the pull request carries Verify's evidence comment.
-        self.assertEqual(list(self.forge.status), [("Example/Engine", 8), ("Example/Engine", 12)])
+        self.assertEqual(list(self.forge.status), [("Example/Engine", 8)])
+        evidence, = self.forge.comments[("Example/Engine", 12)]
+        self.assertTrue(evidence.startswith("Verify evidence."))
 
     def test_ready_again_resumes_a_budget_halt_with_the_raised_repository_cap(self):
         replies = [{"triage": "plan"}, {"triage": "plan"}, {"implementation": "built"}, APPROVE]
@@ -838,13 +840,13 @@ class InterruptedRunTest(WakeTest):
     def test_ready_resumes_a_run_interrupted_between_calls_and_its_later_calls_keep_their_methods(self):
         """A run killed while verify posts its evidence on the repair's PR resumes at that post with its skills: the review call
         that follows gets its methods, and the run merges."""
-        post = self.github.upsert_comment
+        post = self.github.comment_issue
 
         def killed(repo, number, *args, **kwargs):
             if number == 12 and len(self.github.reviews) == 1:
                 raise KeyboardInterrupt("Foreman's process was killed.")
             return post(repo, number, *args, **kwargs)
-        with patch.object(self.github, "upsert_comment", killed), self.assertRaises(KeyboardInterrupt):
+        with patch.object(self.github, "comment_issue", killed), self.assertRaises(KeyboardInterrupt):
             self.walk([{"triage": "plan"}, {"implementation": "built"}, {**APPROVE, "findings": [FINDING]}, {"implementation": "built"}])
         self.assertTrue(ready_resumes(self.checkpoint, THREAD))
         self.github.ready_again(8)
