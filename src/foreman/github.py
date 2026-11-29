@@ -1158,7 +1158,9 @@ class LiveForge:
 
     def reconcile_merge(self, receipt: MergeReceipt) -> MergeReceipt:
         try:
-            confirmed = queue_receipt(self._queue_snapshot(receipt.repo, receipt.pr), receipt.repo, receipt.pr,
+            snapshot = reread(lambda: self._queue_snapshot(receipt.repo, receipt.pr),
+                              lagging=lambda snapshot: snapshot.mergeQueueEntry is None and snapshot.state == "OPEN")
+            confirmed = queue_receipt(snapshot, receipt.repo, receipt.pr,
                                       receipt.source_head, receipt.base, receipt.base_ref, receipt.queue_policy)
             if confirmed is None:
                 raise QueueRejected(f"Queue receipt {receipt.identity} disappeared. Inspect rejection and repair before a new admission.")

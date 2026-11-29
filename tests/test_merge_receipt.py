@@ -121,16 +121,29 @@ class MergeReceiptTest(unittest.TestCase):
         self.assertEqual(len(self.writes()), 1)
 
         saved = interpret(QUEUED)
-        with patch.object(LiveForge, "_queue_snapshot", return_value=QueueSnapshot.model_validate(moved)):
+        with (patch.object(LiveForge, "_queue_snapshot", return_value=QueueSnapshot.model_validate(moved)),
+              patch("foreman.github.sleep")):
             with self.assertRaises(HandoffChanged):
                 LiveForge().reconcile_merge(saved)
 
     def test_saved_receipt_missing_entry_is_rejection_not_reenqueue(self):
         receipt = interpret(QUEUED)
-        with patch.object(LiveForge, "_queue_snapshot", return_value=QueueSnapshot.model_validate(SNAPSHOT)), patch.object(LiveForge, "_run_command") as command:
+        with (patch.object(LiveForge, "_run_command", side_effect=[json.dumps(SNAPSHOT)] * 2) as command,
+              patch("foreman.github.sleep") as wait):
             with self.assertRaisesRegex(QueueRejected, receipt.identity):
                 LiveForge().reconcile_merge(receipt)
-            command.assert_not_called()
+        self.assertEqual([call.args[1][1:3] for call in command.call_args_list], [["api", "graphql"]] * 2)
+        wait.assert_called_once_with(30)
+
+    def test_saved_receipt_with_queue_entry_or_merged_state_reads_once(self):
+        receipt = interpret(QUEUED)
+        for snapshot, status in ((QUEUED, "QUEUED"), ({**SNAPSHOT, "state": "MERGED"}, "MERGED")):
+            with (self.subTest(status=status),
+                  patch.object(LiveForge, "_run_command", side_effect=[json.dumps(snapshot)]) as command,
+                  patch("foreman.github.sleep") as wait):
+                self.assertEqual(LiveForge().reconcile_merge(receipt).status, status)
+                command.assert_called_once()
+                wait.assert_not_called()
 
     def test_identity_closure_draft_and_queue_rejection(self):
         for change in (dict(headRefOid="d"*40), dict(state="CLOSED"), dict(baseRefName="release"), dict(isDraft=True),

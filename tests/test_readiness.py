@@ -404,6 +404,29 @@ class MergeWaitTest(WakeTest):
         code, _, armed = self.wake()
         self.assertEqual((code, armed["merge"].status, len(self.github.merge_calls)), (0, "merged", 1))
 
+    def test_queue_removal_before_merge_waits_for_merge_delivery(self):
+        self.github.queue_merges = False
+        live = LiveForge()
+        snapshot = dict(number=12, state="OPEN", headRefOid=HEAD, baseRefOid=BASE, baseRefName="main",
+                        isDraft=False, autoMergeRequest=None, mergeQueueEntry=None)
+        with (patch.object(self.github, "reconcile_merge", live.reconcile_merge),
+              patch.object(live, "_run_command", side_effect=[json.dumps(snapshot),
+                                json.dumps({**snapshot, "state": "MERGED"})]) as read,
+              patch("foreman.github.sleep") as wait):
+            waiting = self.walk([{"triage": "plan"}, {"implementation": "built"}, test_runner.APPROVE])
+            self.assertEqual((waiting["stop"], waiting["merge"].status), ("merge_pending", "armed"))
+            self.assertIn("MERGED. Waiting for GitHub to report the merge.", waiting["halt_detail"])
+            wait.assert_called_once_with(30)
+
+            self.github.queue_merges = True
+            delivery = test_runner.pull_delivery(12, "closed")
+            delivery["pull_request"]["merged"] = True
+            self.assertEqual(self.deliver("pull_request", delivery), "wake Example/Engine#8")
+            code, _, merged = self.wake()
+            self.assertEqual((code, merged["stop"], merged["merge"].merge_commit_sha), (0, "merged", test_runner.MERGE_COMMIT))
+        self.assertEqual(read.call_count, 2)
+        self.assertEqual(len(self.github.merge_calls), 1)
+
 
 class MergeStopWakeTest(WakeTest):
     """ME13: a stop that wakes a run halted in merge or paused at merge's gate reads the PR first, as arm does. A stop after
