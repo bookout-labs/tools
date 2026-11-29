@@ -54,15 +54,8 @@ calls = []
 passes = []
 before_rejection = None
 posts_before_rejection = None
-def forbidden(*args, **kwargs):
-    raise AssertionError("terminal resume attempted an external effect")
-if legacy == "reject_resume":
-    forge.post_review = forbidden
-    forge.arm_auto_merge = forbidden
 def worker(node, model, state, instruction):
     global before_rejection, posts_before_rejection
-    if legacy == "reject_resume":
-        forbidden()
     if node == "implement":
         builder = ("claude" if state["review"].review == "changes" else "gpt") if author == "mixed" else author
         if model.family != builder:
@@ -206,16 +199,16 @@ class ReviewerAvailabilityTest(unittest.TestCase):
                 self.assertEqual((ready["posts"], ready["merges"]), (1, 1))
                 self.assertEqual(ready["result"]["steps"].count("implement.edit"), 1)
 
-    def test_failover_recovers_but_invalid_or_failed_reviews_are_terminal(self):
+    def test_failover_recovers_and_invalid_or_failed_reviews_halt_until_resumed(self):
         for author, outcomes, code, rounds, posts, models in (
             ("gpt", ["cli_missing", "ran"], 0, 1, 1, ["claude-opus-5-5-high", "gpt-6.2-sol-high"]),
             ("gpt", ["quota", "ran"], 0, 1, 1, ["claude-opus-5-5-high", "gpt-6.2-sol-high"]),
-            ("claude", ["failed"], 1, 0, 0, ["gpt-6.2-sol-high"]),
-            ("claude", ["invalid"], 1, 0, 0, ["gpt-6.2-sol-high"]),
-            ("grok", ["quota", "failed"], 1, 0, 0, ["claude-opus-5-5-high", "gpt-6.2-sol-high"]),
-            ("grok", ["cli_missing", "invalid"], 1, 0, 0, ["claude-opus-5-5-high", "gpt-6.2-sol-high"]),
-            ("claude", ["changes", "failed"], 1, 1, 1, ["gpt-6.2-sol-high"] * 2),
-            ("grok", ["changes", "quota", "invalid"], 1, 1, 1, ["claude-opus-5-5-high"] * 2 + ["gpt-6.2-sol-high"]),
+            ("claude", ["failed"], 75, 0, 0, ["gpt-6.2-sol-high"]),
+            ("claude", ["invalid"], 75, 0, 0, ["gpt-6.2-sol-high"]),
+            ("grok", ["quota", "failed"], 75, 0, 0, ["claude-opus-5-5-high", "gpt-6.2-sol-high"]),
+            ("grok", ["cli_missing", "invalid"], 75, 0, 0, ["claude-opus-5-5-high", "gpt-6.2-sol-high"]),
+            ("claude", ["changes", "failed"], 75, 1, 1, ["gpt-6.2-sol-high"] * 2),
+            ("grok", ["changes", "quota", "invalid"], 75, 1, 1, ["claude-opus-5-5-high"] * 2 + ["gpt-6.2-sol-high"]),
         ):
             with self.subTest(outcomes=outcomes), TemporaryDirectory(dir=self.root) as directory:
                 result = self.invoke(Path(directory), author, outcomes, code)
@@ -243,7 +236,10 @@ class ReviewerAvailabilityTest(unittest.TestCase):
                     self.assertIn(f"review output from {models[-1]}:", result["result"]["halt_detail"])
                     self.assertEqual(len(result["result"]["review"].review_findings), rounds)
                     self.assertEqual((result["posts"], result["merges"]), (posts, 0))
-                    self.assertEqual(self.invoke(Path(directory), author, [], 1)["calls"], [])
+                    resumed = self.invoke(Path(directory), author, ["ran"], 0)
+                    self.assertEqual(resumed["calls"], models[:1])
+                    self.assertEqual(resumed["result"]["stop"], "merged")
+                    self.assertEqual(resumed["result"]["steps"].count("implement.edit"), rounds + 1)
 
     def test_mixed_history_completes_and_single_family_can_run(self):
         for author, outcomes, mode, calls, rounds in (
@@ -319,7 +315,7 @@ class ReviewerAvailabilityTest(unittest.TestCase):
             again = self.invoke(root, "claude", ["ran"], 75)
             self.assertEqual((again["calls"], again["result"]["attempts"]), ([], result["result"]["attempts"]))
 
-    def test_rejected_reviews_preserve_accepted_state_and_resume_terminally(self):
+    def test_rejected_reviews_preserve_accepted_state_across_retries(self):
         fields = ("review",)
         cases = ((["placeholder"], 0), (["changes", "placeholder"], 1),
                  (["changes", "unresolved"], 1), (["changes", "rejected_failed"], 1),
@@ -328,7 +324,7 @@ class ReviewerAvailabilityTest(unittest.TestCase):
         for outcomes, rounds in cases:
             with self.subTest(outcomes=outcomes), TemporaryDirectory(dir=self.root) as directory:
                 root = Path(directory)
-                first = self.invoke(root, "grok", outcomes, 1)
+                first = self.invoke(root, "grok", outcomes, 75)
                 result, before = first["result"], first["before_rejection"]
                 self.assertIsNotNone(before)
                 for field in fields:
@@ -373,7 +369,11 @@ class ReviewerAvailabilityTest(unittest.TestCase):
                 else:
                     self.assertNotIn("review", result["models_used"])
                     self.assertEqual(result["review"], ReviewState(review_run_id=result["review"].review_run_id))
-                resumed = self.invoke(root, "grok", [], 1, "reject_resume")
-                self.assertEqual(resumed["result"], result)
+                resumed = self.invoke(root, "grok", [outcomes[-1]], 75)
+                again = resumed["result"]
+                self.assertEqual(again["halt"], "invalid_output")
+                self.assertEqual(again["review"], result["review"])
+                self.assertEqual(again["attempts"][:-1], result["attempts"])
+                self.assertEqual(again["steps"], [*result["steps"], "review.inspect"])
                 self.assertEqual((resumed["calls"], resumed["posted"], resumed["posts"], resumed["merges"]),
-                                 ([], [], 0, 0))
+                                 (["claude-opus-5-5-high"], [], 0, 0))

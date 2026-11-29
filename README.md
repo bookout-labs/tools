@@ -328,6 +328,10 @@ and `properties`. Remove those keys from an existing slice issue's JSON before a
 release. Use the release that saved a run to read or continue it. Drain the host before installing schema 47, as for
 schema 33.
 
+Release note (#369). After an `invalid_output` halt, remove and add `Ready` to rerun the halted step with its original
+inputs. If the new worker answer fails validation, Foreman allows one repair turn within the run's remaining budget.
+If the repair answer also fails validation, the run halts again with `invalid_output`.
+
 If every qualified model is out of quota or has no CLI, the run halts with `worker_unavailable` and Foreman schedules no wake. Once a provider has capacity, add Ready to the issue again. Foreman makes the interrupted call again, tries its qualified models again in order and retains its earlier attempt records. A builder continues its partial edits only on the saved branch, parent and worktree fingerprint. A worker whose usage cannot be confirmed is charged the remaining allowance and logged as `usage_unknown`.
 
 Before commit, Foreman uses the reconciled candidate's saved size against the work base's merge base, including root files, docs, and logs. Use Git 2.43 or later.
