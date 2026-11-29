@@ -7,6 +7,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import quote
 
 from foreman.adapters import NativeUsage, Outcome, Usage
 from foreman.check_output import CheckEvidence
@@ -15,9 +16,10 @@ from foreman.credentials import Subscription
 from foreman.doctor import EVENTS
 from foreman.stage_output import PlanState, DispatchPlan, SpecCheckOutput, StoredSlice, WorkKind
 from foreman.github import (
-    BOT_LOGIN, AppInstallation, Permission, PullRequest, PublishedPullRequest, Issue, IssueComment, LinkedIssue, IssueBlocker, ReviewComment, ReviewReceipt,
-    GitHubRead, marked, pull_request_command, render_slice_body, status_body,
+    BOT_LOGIN, CLOSE_MARKER, AppInstallation, Permission, PullRequest, PublishedPullRequest, Issue, IssueComment, LinkedIssue, IssueBlocker, ReviewComment, ReviewReceipt,
+    GitRead, marked, pull_request_payload, render_slice_body, status_body,
 )
+from foreman.redaction import redact
 from foreman.readiness import MergeReceipt, Observation, PullSnapshot, QueuePolicy, Ref
 from foreman.review_context import ReviewContext, SCRIPTED_REVIEW_CONTEXT
 from foreman.review_round import PASS_LABELS
@@ -188,7 +190,7 @@ class DryRun:
     def validate_origin(self, repo: str) -> None:
         pass
 
-    def pin_base(self, base: str, *, observe: GitHubRead | None = None) -> str:
+    def pin_base(self, base: str, *, observe: GitRead | None = None) -> str:
         return self.head
 
     def check_out_related(self, repo: str, branch: str) -> RelatedCheckout:
@@ -237,7 +239,7 @@ class DryRun:
         return "<default-branch>"
 
     def open_pull_request(self, repo: str, head: str, base: str, title: str, body: str) -> None:
-        self.commands.append(pull_request_command(repo, head, base, title, body))
+        self.commands.append(["POST", f"/repos/{redact(repo)}/pulls", json.dumps(pull_request_payload(head, base, title, body))])
         self.pull_request = PublishedPullRequest(
             state="OPEN", number=1, headRefOid=self.head, headRefName=head, baseRefName=base,
             baseRefOid="<base>", autoMergeRequest=None, body=body)
@@ -245,8 +247,9 @@ class DryRun:
     def pull_request_for(self, repo: str, branch: str) -> PublishedPullRequest | None:
         return self.pull_request
 
-    def close_pull_request(self, repo: str, number: int, comment: str, *, observe: GitHubRead | None = None) -> None:
-        self.commands.append(["gh", "pr", "close", str(number), "--repo", repo, "--comment", comment])
+    def close_pull_request(self, repo: str, number: int, comment: str) -> None:
+        self.upsert_comment(repo, number, comment, [], marker=CLOSE_MARKER)
+        self.commands.append(["PATCH", f"/repos/{repo}/pulls/{number}", json.dumps({"state": "closed"})])
         if self.pull_request is not None:
             self.pull_request = self.pull_request.model_copy(update={"state": "CLOSED"})
 
@@ -353,7 +356,7 @@ class DryRun:
                                            html_url=f"https://github.com/{repo}/issues/{parent}", state="open")
 
     def add_sub_issue(self, repo: str, number: int, child: int) -> None:
-        self.commands.append(["gh", "api", f"repos/{repo}/issues/{number}/sub_issues", "--method", "POST", "-F", f"sub_issue_id=<#{child}>"])
+        self.commands.append(["POST", f"/repos/{repo}/issues/{number}/sub_issues", json.dumps({"sub_issue_id": f"<#{child}>"})])
         self.links[child] = (number, [])
 
     def update_issue_body(self, repo: str, number: int, body: str) -> None:
@@ -369,26 +372,24 @@ class DryRun:
                       existing: IssueComment | None = None) -> int | None:
         body = status_body(text, facts, marker)
         if existing is None or existing.body != body:
-            item = "pr" if self.pull_request is not None and self.pull_request.number == number else "issue"
-            self.commands.append(["gh", item, "comment", str(number), "--repo", repo, "--body", body])
+            self.commands.append(["POST", f"/repos/{repo}/issues/{number}/comments", json.dumps({"body": body})])
             self.comments.append(IssueComment.model_validate({"body": body, "user": {"login": BOT_LOGIN}}))
         return None
 
     def upsert_comment(self, repo: str, number: int, text: str, facts: list[str], *, marker: str) -> None:
-        self.commands.append(["gh", "pr", "comment", str(number), "--repo", repo, "--body", status_body(text, facts, marker)])
+        self.comment_issue(repo, number, text, marker=marker, facts=facts)
 
     def create_issue(self, repo: str, title: str, body: str, labels: list[str], *, marker: str, child: StoredSlice | None = None) -> int:
         body = marked(body, marker)
         if child is not None:
             body = render_slice_body(body, child)
         number = len(self.issues) + 1
-        self.commands.append(["gh", "issue", "create", "--repo", repo, "--title", title, "--body", body,
-                              *(argument for label in labels for argument in ("--label", label))])
+        self.commands.append(["POST", f"/repos/{repo}/issues", json.dumps({"title": title, "body": body, "labels": labels})])
         self.issues[number] = {"repo": repo, "number": number, "title": title, "body": body, "labels": list(labels), "author": BOT_LOGIN}
         return number
 
     def add_blocker(self, repo: str, number: int, blocker: int) -> None:
-        self.commands.append(["gh", "api", f"repos/{repo}/issues/{number}/dependencies/blocked_by", "--method", "POST", "-F", f"issue_id=<#{blocker}>"])
+        self.commands.append(["POST", f"/repos/{repo}/issues/{number}/dependencies/blocked_by", json.dumps({"issue_id": f"<#{blocker}>"})])
         self.links[number][1].append(blocker)
 
     def blockers(self, repo: str, number: int) -> list[IssueBlocker]:
@@ -407,13 +408,14 @@ class DryRun:
     def foreign_commits(self, repo: str, ancestor: str, head: str) -> list[tuple[str, str]]:
         raise NotImplementedError("Not used by dry delivery")
 
-    def ensure_label(self, repo: str, name: str, color: str, *, observe: GitHubRead | None = None) -> None:
+    def ensure_label(self, repo: str, name: str, color: str) -> None:
         pass  # The dry run's issues carry any label.
 
     def edit_labels(self, repo: str, number: int, add: list[str], remove: list[str]) -> None:
-        self.commands.append(["gh", "issue", "edit", str(number), "--repo", repo,
-                              *(argument for label in add for argument in ("--add-label", label)),
-                              *(argument for label in remove for argument in ("--remove-label", label))])
+        path = f"/repos/{repo}/issues/{number}/labels"
+        if add:
+            self.commands.append(["POST", path, json.dumps({"labels": add})])
+        self.commands.extend(["DELETE", f"{path}/{quote(name, safe='')}"] for name in remove)
         labels = self.issues[number]["labels"]
         labels[:] = [label for label in labels if label not in remove] + [label for label in add if label not in labels]
 

@@ -1,6 +1,8 @@
 """The publication fixture: a real checkout and bare origin with GitHub faked, and the target repository's contract file."""
 
 import tests
+
+from github_transport_fixture import patch_github
 from tests import RUN_ID
 
 from contextlib import ExitStack, closing
@@ -102,7 +104,7 @@ class PublicationFixture(unittest.TestCase):
 
     def reset_fixture(self, check=CHECK):
         self.fixture.close()
-        self.lag_wait = self.fixture.enter_context(patch("foreman.github.sleep"))
+
         # GitHub is faked below the App's credentials, so the App's installation is too.
         self.fixture.enter_context(patch.object(LiveForge, "app_installation", return_value="installed"))
         self.fixture.enter_context(patch.object(LiveForge, "app_subscription", return_value=SUBSCRIBED))
@@ -154,7 +156,10 @@ class PublicationFixture(unittest.TestCase):
         self.pr_comments: list[str] = []
         # The queue merges an armed pull request unless a test holds it.
         self.queue_merges = True
-        self.fixture.enter_context(patch("foreman.github.subprocess.run", side_effect=self.subprocess))
+        self.fixture.enter_context(patch("subprocess.run", side_effect=self.subprocess))
+        self.fixture.enter_context(patch_github.transport(self.subprocess))
+        self.lag_wait = self.fixture.enter_context(patch("foreman.github_http.sleep"))
+        self.git_wait = self.fixture.enter_context(patch("foreman.github.sleep"))
 
     def git(self, *args):
         return run_subprocess(["git", *args], cwd=self.checkout, check=True, capture_output=True, text=True).stdout.strip()
@@ -176,7 +181,7 @@ class PublicationFixture(unittest.TestCase):
         if command[1] != "api":
             self.assertEqual(command[command.index("--repo") + 1], REPO)
         match command[1:3]:
-            case ["api", "repos/bookout-labs/tools/issues?state=open&per_page=100"]:
+            case ["api", "repos/bookout-labs/tools/issues?state=open&per_page=100" | "repos/bookout-labs/tools/issues?state=all&per_page=100"]:
                 response = [[]]
             case ["api", "repos/bookout-labs/tools/issues"]:
                 response = {"number": 101}
@@ -194,10 +199,10 @@ class PublicationFixture(unittest.TestCase):
                 response = [[{"id": 2, "user": {"login": BOT_LOGIN}, "body": body} for body in self.pr_comments]]
             case ["api", "repos/Example/Engine/issues/12/comments"]:
                 self.pr_comments.append(next(arg.removeprefix("body=") for arg in command if arg.startswith("body=")))
-                response = {}
+                response = {"id": 2}
             case ["api", "repos/Example/Engine/issues/8/comments" | "repos/Example/Engine/issues/comments/1"]:
                 self.status = next(arg.removeprefix("body=") for arg in command if arg.startswith("body="))
-                response = {}
+                response = {"id": 1}
             case ["api", url] if url.startswith("repos/Example/Engine/labels"):
                 response = {}
             case ["issue", "edit"]:
@@ -218,7 +223,7 @@ class PublicationFixture(unittest.TestCase):
                     "--title", " ".join(redact(self.slice["title"]).split()), "--body", "Closes #8",
                 ])
                 if self.create_error:
-                    return subprocess.CompletedProcess(command, 1, "", "Temporary failure")
+                    return subprocess.CompletedProcess(command, 1, "", "HTTP 504 Temporary failure")
                 self.created.append(self.remote_head())
                 return subprocess.CompletedProcess(command, 0, f"https://github.com/{REPO}/pull/12\n", "")
             case ["variable", "list"]:

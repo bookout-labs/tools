@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from itertools import chain
 import json
-import os
 import re
 import subprocess
 from time import sleep
@@ -12,10 +12,15 @@ from typing import TYPE_CHECKING, Generic, Iterator, Literal, Protocol, TypeVar
 from typing_extensions import TypedDict, NotRequired
 from urllib.parse import quote
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, PositiveInt, RootModel, ValidationError, with_config
+import httpx
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, PositiveInt, RootModel, TypeAdapter, ValidationError, with_config
 
 from foreman.readiness import BranchPolicy, CheckEvidence, CheckPages, Commit, Observation, PullSnapshot, Outcome, Rules, StatusPages, QueueSnapshot, QueueEntry, MergeReceipt, QueuePolicy, AutoMergeRequest, PullRequestState
-from foreman.credentials import CredentialFailure, NotInstalled, Subscription, Unanswered, credentials, failure, html_error, COMMAND_TIMEOUT
+from foreman.credentials import CredentialFailure, NotInstalled, Subscription, Unanswered, credentials, failure
+from foreman.github_http import (
+    CommandFailed as CommandFailed, CommandTimedOut as CommandTimedOut, ForgeError as ForgeError,
+    observe_write, request, response_error, retry_read, retry_write,
+)
 from foreman.redaction import redact
 if TYPE_CHECKING:
     from foreman.stage_output import StoredSlice
@@ -45,39 +50,6 @@ AppInstallation = Literal["installed", "not_installed", "unconfigured"]
 Permission = Literal["admin", "write", "read", "none"]
 
 
-class ForgeError(RuntimeError):
-    """A failed GitHub operation, with the HTTP status GitHub answered and whether it was a rate-limit answer."""
-
-    def __init__(self, message: str, status: int | None = None, *, rate_limited: bool = False):
-        super().__init__(message)
-        self.status, self.rate_limited = status, rate_limited or status == 429
-
-    @property
-    def answer(self) -> str:
-        """What GitHub answered, in words: its status, its rate limit, or no answer."""
-        if self.status is None:
-            return "answered with its rate limit" if self.rate_limited else "gave no answer"
-        return f"answered HTTP {self.status}" + (" for its rate limit" if self.rate_limited else "")
-
-    @property
-    def unanswered(self) -> bool:
-        if self.rate_limited:
-            return False
-        if self.status is not None:
-            return self.status >= 500
-        return isinstance(self, CommandTimedOut) or isinstance(self.__cause__, Unanswered) or (
-            isinstance(self, CommandFailed) and NO_RESPONSE.search(str(self)) is not None) or (
-            isinstance(self.__cause__, ForgeError) and self.__cause__.unanswered)
-
-    @property
-    def rejected(self) -> bool:
-        if self.rate_limited:
-            return False
-        if self.status is not None:
-            return 400 <= self.status < 500
-        return isinstance(self, CommandFailed) and not self.unanswered
-
-
 class MergeNotArmed(ForgeError):
     pass
 
@@ -104,50 +76,22 @@ class PublicationReadFailed(ForgeError):
     """A preflight read failed before the publication could send a write."""
 
 
-class CommandFailed(ForgeError):
-    pass
-
-
-class CommandTimedOut(ForgeError):
-    def __init__(self, operation: str):
-        self.operation = operation
-        super().__init__(f"{operation} timed out.")
-
-
 NO_RESPONSE = re.compile(r"\b(?:timeout|timed out|connection (?:reset|refused)|could not resolve host|"
                          r"network is unreachable|unexpected eof|no such host|eof|"
                          r"unexpected HTML response|invalid character '<' looking for beginning of value)\b", re.I)
 
 
-def _github_operation(command: list[str]) -> str:
-    if command[1] != "api":
-        return " ".join(command[:3])
-    endpoint_index = 4 if command[2:3] == ["--method"] else 2
-    endpoint = command[endpoint_index] if len(command) > endpoint_index else ""
-    if endpoint == "graphql":
-        query = next((arg.removeprefix("query=") for arg in command if arg.startswith("query=")), "")
-        name = re.match(r"(?:query\s+|mutation\s*\([^)]*\)\s*\{\s*)(\w+)", query)
-        if name:
-            return f"GraphQL {name[1]}"
-        projection = command[command.index("--jq") + 1].removeprefix(".data.") if "--jq" in command else ""
-        return f"GraphQL {projection}" if projection else "gh api graphql"
-    return f"gh api {endpoint.partition('?')[0]}" if endpoint else "gh api"
-
-
-class GitHubRead(Protocol):
+class GitRead(Protocol):
     def __call__(self, read: Callable[[], ReadResult], /, *,
                  lagging: Callable[[ReadResult], bool] | None = None) -> ReadResult: ...
 
 
-def reread(read: Callable[[], ReadResult], *, lagging: Callable[[ReadResult], bool] | None = None,
+def reread_git(read: Callable[[], ReadResult], *, lagging: Callable[[ReadResult], bool] | None = None,
            wait: Callable[[float], None] | None = None) -> ReadResult:
-    """Read once more before a halt caused by no answer or by an expected write that is not visible yet."""
+    """Keep Git transport readback behavior for a failed or unconfirmed Git command."""
     first = None
     try:
         first = read()
-    except ForgeError as exc:
-        if not exc.unanswered:
-            raise
     except WorkspaceError as exc:
         if isinstance(exc, WorktreeInspectionFailed) and exc.status is not None:
             if exc.status < 500 or exc.rate_limited:
@@ -167,12 +111,8 @@ class PullRequestStatus(BaseModel, strict=True):
     state: PullRequestState
 
 
-class DefaultBranch(BaseModel, strict=True):
-    name: str
-
-
 class RepositoryDefaultBranch(BaseModel, strict=True):
-    defaultBranchRef: DefaultBranch
+    default_branch: str
 
 
 @with_config(ConfigDict(extra="forbid"))
@@ -205,6 +145,18 @@ class PullRequest(PullRequestStatus):
 
 class PublishedPullRequest(PullRequest):
     body: str
+
+
+class BranchPullRequest(PublishedPullRequest):
+    headRepositoryOwner: "RepositoryOwner | None"
+
+
+class BranchPullRequests(RootModel[list[BranchPullRequest]]):
+    pass
+
+
+PR_FIELDS = """number state headRefOid headRefName baseRefName baseRefOid isCrossRepository body
+               autoMergeRequest { enabledAt mergeMethod }"""
 
 
 class IssueLabel(BaseModel, strict=True):
@@ -318,12 +270,21 @@ class ActionsVariable(BaseModel, strict=True):
     value: str
 
 
-class ActionsVariables(RootModel[list[ActionsVariable]], strict=True):
-    # gh variable list --json name,value, v2.102.0:
-    # https://github.com/cli/cli/blob/v2.102.0/pkg/cmd/variable/list/list_test.go#L112-L122
-    # gh fetches every page with per_page=100 and RESTWithNext.
-    # https://github.com/cli/cli/blob/v2.102.0/pkg/cmd/variable/list/list.go#L237-L250
-    pass
+class ActionsVariables(BaseModel, strict=True):
+    variables: list[ActionsVariable]
+
+
+class GraphQLError(BaseModel):
+    type: str | None = None
+
+
+class GraphQLResponse(BaseModel):
+    data: JsonValue = None
+    errors: tuple[GraphQLError, ...] = ()
+
+
+class LabelledItem(BaseModel, strict=True):
+    labels: list[IssueLabel]
 
 
 class IssueIdentity(BaseModel, strict=True):
@@ -434,22 +395,11 @@ class RepositoryPermission(BaseModel, strict=True):
     permission: Permission
 
 
-# The variables through which gh reads a token instead of its own stored session.
-TOKEN_VARIABLES = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
-
-
-
-def human_gh(args: list[str]) -> subprocess.CompletedProcess[str]:
-    """Run gh with the host's own stored session. Foreman never reads its token, and no token in Foreman's environment reaches it."""
-    environment = {name: value for name, value in os.environ.items() if name not in TOKEN_VARIABLES}
-    return subprocess.run(["gh", *args], env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
-
-
 class Forge(Protocol):
     def default_branch(self, repo: str) -> str: ...
     def open_pull_request(self, repo: str, head: str, base: str, title: str, body: str) -> None: ...
     def pull_request_for(self, repo: str, branch: str) -> PublishedPullRequest | None: ...
-    def close_pull_request(self, repo: str, number: int, comment: str, *, observe: GitHubRead | None = None) -> None: ...
+    def close_pull_request(self, repo: str, number: int, comment: str) -> None: ...
     def load_issue(self, repo: str, number: int) -> Issue: ...
     def marked_issues(self, repo: str, marker: str) -> list[int]: ...
     def sub_issues(self, repo: str, number: int) -> list[LinkedIssue]: ...
@@ -469,7 +419,7 @@ class Forge(Protocol):
     def blocking(self, repo: str, number: int) -> list[IssueBlocker]: ...
     def descends(self, repo: str, ancestor: str, head: str) -> bool: ...
     def foreign_commits(self, repo: str, ancestor: str, head: str) -> list[tuple[str, str]]: ...
-    def ensure_label(self, repo: str, name: str, color: str, *, observe: GitHubRead | None = None) -> None: ...
+    def ensure_label(self, repo: str, name: str, color: str) -> None: ...
     def edit_labels(self, repo: str, number: int, add: list[str], remove: list[str]) -> None: ...
     def review_target(self, repo: str, issue: int, branch: str, sha: str) -> PullRequest: ...
     def post_review(self, repo: str, target: PullRequest, body: str, comments: list[ReviewComment], *, marker: str) -> ReviewReceipt: ...
@@ -495,7 +445,7 @@ def find_or_create_issue(
     def observe() -> list[int]:
         return forge.marked_issues(repo, marker)
 
-    if found := reread(observe):
+    if found := observe():
         return found
     try:
         # The list can lag creation. The caller can confirm the returned issue by number.
@@ -503,7 +453,7 @@ def find_or_create_issue(
     except ForgeError as exc:
         if exc.rejected:
             raise
-        return reread(observe, lagging=(lambda found: not found) if exc.unanswered else None)
+        return observe()
 
 
 def merge_queue_policy(rules: Rules) -> QueuePolicy | None:
@@ -514,15 +464,17 @@ def merge_queue_policy(rules: Rules) -> QueuePolicy | None:
     return QueuePolicy(merge_method=policies[0].merge_method, grouping_strategy=policies[0].grouping_strategy)
 
 
-def pull_request_command(repo: str, head: str, base: str, title: str, body: str) -> list[str]:
-    return ["gh", "pr", "create", "--repo", redact(repo), "--base", redact(base), "--head", redact(head),
-            "--title", redact(" ".join(title.split())), "--body", redact(body)]
+def pull_request_payload(head: str, base: str, title: str, body: str) -> dict[str, str]:
+    return {"head": redact(head), "base": redact(base), "title": redact(" ".join(title.split())), "body": redact(body)}
+
+
+ARM_QUERY = """mutation enablePullRequestAutoMerge($id:ID!, $head:GitObjectID!) {
+  enablePullRequestAutoMerge(input:{pullRequestId:$id, expectedHeadOid:$head}) { clientMutationId }
+}"""
 
 
 def merge_command(pull_request_id: str, head: str) -> list[str]:
-    query = ("mutation($id:ID!, $head:GitObjectID!) { "
-             "enablePullRequestAutoMerge(input:{pullRequestId:$id, expectedHeadOid:$head}) { clientMutationId } }")
-    return ["gh", "api", "graphql", "-f", f"query={query}", "-f", f"id={pull_request_id}", "-f", f"head={head}"]
+    return ["POST", "/graphql", json.dumps({"query": ARM_QUERY, "variables": {"id": pull_request_id, "head": head}})]
 
 
 def redact_slice(child: StoredSlice) -> StoredSlice:
@@ -556,9 +508,9 @@ def unmet_prerequisites(forge: "Forge", repo: str, blockers: list[IssueBlocker],
     for blocker in blockers:
         confirmed = production_confirmation(blocker.repo, blocker.number, None)
         if confirmed is None:
-            prerequisite = reread(lambda: forge.load_issue(blocker.repo, blocker.number))
+            prerequisite = forge.load_issue(blocker.repo, blocker.number)
             if is_batch_child(prerequisite["author"], prerequisite["body"]):
-                parent = reread(lambda: forge.parent_issue(blocker.repo, blocker.number))
+                parent = forge.parent_issue(blocker.repo, blocker.number)
                 confirmed = parent is not None and parent.in_repo(blocker.repo) and production_confirmation(
                     blocker.repo, parent.number, blocker.number) is True
         if confirmed is False:
@@ -670,17 +622,15 @@ class LiveForge:
         self._defaults: dict[str, str] = {}
 
     def bot_identity(self, repo: str) -> dict[str, str]:
-        user_id = self._read(repo, IssueIdentity, [
-            "gh", "api", f"users/{quote(BOT_LOGIN, safe='')}",
-        ]).id
+        user_id = self._rest(repo, IssueIdentity, f"users/{quote(BOT_LOGIN, safe='')}").id
         email = f"{user_id}+{BOT_LOGIN}@users.noreply.github.com"
         return {f"GIT_{role}_{field}": value for role in ("AUTHOR", "COMMITTER")
                 for field, value in (("NAME", BOT_LOGIN), ("EMAIL", email))}
 
     def smoke_identity(self, repo: str, pr: int, head: str, review: int) -> tuple[bool, bool, bool]:
-        pull = self._read(repo, SmokePull, ["gh", "api", f"repos/{repo}/pulls/{pr}"])
-        commit = self._read(repo, SmokeGitHubCommit, ["gh", "api", f"repos/{repo}/commits/{head}"])
-        observed = self._read(repo, SmokeReview, ["gh", "api", f"repos/{repo}/pulls/{pr}/reviews/{review}"])
+        pull = self._rest(repo, SmokePull, f"repos/{repo}/pulls/{pr}")
+        commit = self._rest(repo, SmokeGitHubCommit, f"repos/{repo}/commits/{head}")
+        observed = self._rest(repo, SmokeReview, f"repos/{repo}/pulls/{pr}/reviews/{review}")
         identity = self.bot_identity(repo)
         return (
             pull.user.login == BOT_LOGIN and pull.head.sha.lower() == head.lower(),
@@ -693,28 +643,33 @@ class LiveForge:
 
     def default_branch(self, repo: str) -> str:
         if repo not in self._defaults:
-            self._defaults[repo] = self._read(
-                repo, RepositoryDefaultBranch, ["gh", "repo", "view", repo, "--json", "defaultBranchRef"],
-            ).defaultBranchRef.name
+            self._defaults[repo] = self._rest(
+                repo, RepositoryDefaultBranch, f"repos/{repo}",
+            ).default_branch
         return self._defaults[repo]
 
     def open_pull_request(self, repo: str, head: str, base: str, title: str, body: str) -> None:
-        self._run_command(repo, pull_request_command(repo, head, base, title, body))
+        repo = redact(repo)
+        payload = pull_request_payload(head, base, title, body)
+        self._write(repo, "POST", f"repos/{repo}/pulls", payload, lambda: self.pull_request_for(repo, head) is not None)
 
     def pull_request_for(self, repo: str, branch: str) -> PublishedPullRequest | None:
-        command = ["gh", "pr", "view", "--repo", repo, "--json",
-                   "number,state,headRefOid,headRefName,baseRefName,baseRefOid,isCrossRepository,autoMergeRequest,body", "--", branch]
-        try:
-            return self._read(repo, PublishedPullRequest, command)
-        except CommandFailed as exc:
-            if "no pull requests found for branch" in str(exc):
-                return None
-            raise
+        owner, name = repo.split("/", 1)
+        query = f"""query pullRequestForBranch($owner:String!, $name:String!, $branch:String!) {{
+          repository(owner:$owner, name:$name) {{
+            pullRequests(headRefName:$branch, first:30, orderBy:{{field:CREATED_AT, direction:DESC}}) {{
+              nodes {{ {PR_FIELDS} headRepositoryOwner {{ login }} }}
+            }}
+          }}
+        }}"""
+        pulls = self._graphql(repo, BranchPullRequests, query, {"owner": owner, "name": name, "branch": branch},
+                              "repository", "pullRequests", "nodes")
+        same_repo = [pull for pull in pulls.root
+                     if pull.headRepositoryOwner is not None and pull.headRepositoryOwner.login.casefold() == owner.casefold()]
+        return next((pull for pull in same_repo if pull.state == "OPEN"), next(iter(same_repo), None))
 
     def load_issue(self, repo: str, number: int) -> Issue:
-        issue = self._read(
-            repo, IssueView, ["gh", "api", f"repos/{repo}/issues/{number}"],
-        )
+        issue = self._rest(repo, IssueView, f"repos/{repo}/issues/{number}")
         canonical = issue.repository_url.removeprefix("https://api.github.com/repos/")
         if issue.pull_request is not None or issue.number != number or canonical.lower() != repo.lower():
             raise ForgeError("GitHub returned an issue outside the requested repository and number.")
@@ -722,9 +677,7 @@ class LiveForge:
                 "labels": [label.name for label in issue.labels], "author": issue.user.login}
 
     def smoke_issues(self, repo: str) -> list[SmokeIssue]:
-        pages = self._read(repo, SmokeIssuePages, [
-            "gh", "api", f"repos/{repo}/issues?state=all&labels=smoke&per_page=100", "--paginate", "--slurp",
-        ])
+        pages = self._pages(repo, SmokeIssuePages, f"repos/{repo}/issues?state=all&labels=smoke&per_page=100")
         return [item for page in pages.root for item in page if "pull_request" not in item.model_fields_set
                 and item.repository_url.lower() == f"https://api.github.com/repos/{repo.lower()}"
                 and any(label.name.lower() == "smoke" for label in item.labels)]
@@ -732,7 +685,7 @@ class LiveForge:
     def smoke_pull_requests(self, repo: str) -> list[SmokeOpenPull]:
         owner, name = repo.split("/", 1)
         fields = "number repository { name owner { login } }"
-        query = """query($owner:String!, $name:String!, $endCursor:String) {
+        query = """query smokePullRequests($owner:String!, $name:String!, $endCursor:String) {
           repository(owner:$owner, name:$name) {
             pullRequests(states:OPEN, first:100, after:$endCursor) {
               pageInfo { hasNextPage endCursor }
@@ -742,30 +695,30 @@ class LiveForge:
             }
           }
         }""".replace("FIELDS", fields)
-        args = ["gh", "api", "graphql", "-f", f"owner={owner}", "-f", f"name={name}"]
-        pulls = [pull for page in self._smoke_pages(repo, SmokeOpenPull, [
-            *args, "-f", f"query={query}", "--jq", ".data.repository.pullRequests",
-        ]) for pull in page.nodes]
+        variables: dict[str, str | int] = {"owner": owner, "name": name}
+        pulls = [pull for page in self._smoke_pages(repo, SmokeOpenPull, query, variables,
+                 ("repository", "pullRequests")) for pull in page.nodes]
         for pull in pulls:
-            query = """query($owner:String!, $name:String!, $number:Int!, $endCursor:String) {
+            query = """query smokeClosingIssues($owner:String!, $name:String!, $number:Int!, $endCursor:String) {
               repository(owner:$owner, name:$name) { pullRequest(number:$number) {
                 closingIssuesReferences(first:100, after:$endCursor) {
                   nodes { FIELDS } pageInfo { hasNextPage endCursor }
                 }
               } }
             }""".replace("FIELDS", fields)
-            for connection in self._smoke_pages(repo, SmokeLinkedIssue, [
-                *args, "-f", f"query={query}", "-F", f"number={pull.number}",
-                "--jq", ".data.repository.pullRequest.closingIssuesReferences",
-            ], first=pull.closingIssuesReferences):
+            for connection in self._smoke_pages(
+                repo, SmokeLinkedIssue, query, {**variables, "number": pull.number},
+                ("repository", "pullRequest", "closingIssuesReferences"), first=pull.closingIssuesReferences,
+            ):
                 if connection is not pull.closingIssuesReferences:
                     pull.closingIssuesReferences.nodes.extend(connection.nodes)
                 pull.closingIssuesReferences.pageInfo = connection.pageInfo
         return pulls
 
-    def _smoke_pages(self, repo: str, model: type[Model], command: list[str], *,
+    def _smoke_pages(self, repo: str, model: type[Model], query: str, variables: dict[str, str | int],
+                     projection: tuple[str, ...], *,
                      first: SmokeConnection[Model] | None = None) -> Iterator[SmokeConnection[Model]]:
-        page = first if first is not None else self._read(repo, SmokeConnection[model], command)
+        page = first if first is not None else self._graphql(repo, SmokeConnection[model], query, variables, *projection)
         seen: set[str] = set()
         while True:
             yield page
@@ -775,25 +728,25 @@ class LiveForge:
             if not cursor or cursor in seen:
                 raise ForgeError("Missing or repeated smoke pagination cursor.")
             seen.add(cursor)
-            page = self._read(repo, SmokeConnection[model], [*command, "-f", f"endCursor={cursor}"])
+            page = self._graphql(repo, SmokeConnection[model], query, {**variables, "endCursor": cursor}, *projection)
 
     def has_label(self, repo: str, name: str) -> bool:
         try:
-            self._run_command(repo, ["gh", "api", f"repos/{repo}/labels/{quote(name, safe='')}"])
+            self._send(repo, "GET", f"repos/{repo}/labels/{quote(name, safe='')}")
             return True
         except CommandFailed as exc:
             if exc.status != 404:
                 raise
             return False
 
-    def ensure_label(self, repo: str, name: str, color: str, *, observe: GitHubRead | None = None) -> None:
+    def ensure_label(self, repo: str, name: str, color: str) -> None:
         """Create the label only when it is missing, so an existing label keeps its color."""
         repo, name = (redact(value) for value in (repo, name))
-        if (self._publication_preflight(lambda: self.has_label(repo, name), observe)
-                if observe is not None else self.has_label(repo, name)):
+        if self._publication_preflight(lambda: self.has_label(repo, name)):
             return
         try:
-            self._run_command(repo, ["gh", "api", f"repos/{repo}/labels", "--method", "POST", "-f", f"name={name}", "-f", f"color={color}"])
+            self._write(repo, "POST", f"repos/{repo}/labels", {"name": name, "color": color},
+                        lambda: self.has_label(repo, name))
         except CommandFailed as exc:
             if exc.status != 422:  # Another writer created it first.
                 raise
@@ -801,123 +754,138 @@ class LiveForge:
     def close_issue(self, repo: str, number: int) -> None:
         self._close_item(repo, f"repos/{repo}/issues/{number}")
 
-    def close_pull_request(self, repo: str, number: int, comment: str, *, observe: GitHubRead | None = None) -> None:
+    def close_pull_request(self, repo: str, number: int, comment: str) -> None:
         """Take the pull request out of the merge queue when it is queued, comment and close it. The branch stays in place.
 
         A PR that GitHub merged or closed first is left alone, and a merge that beats the dequeue wins (DQ1)."""
         owner, name = repo.split("/", 1)
-        query = """query($owner:String!, $name:String!, $number:Int!) {
+        query = """query queuedPullRequest($owner:String!, $name:String!, $number:Int!) {
           repository(owner:$owner, name:$name) { pullRequest(number:$number) { id state mergeQueueEntry { id state } } }
         }"""
 
         def read() -> QueuedPullRequest:
-            return self._read(repo, QueuedPullRequest, ["gh", "api", "graphql", "-f", f"query={query}", "-f", f"owner={owner}",
-                              "-f", f"name={name}", "-F", f"number={number}", "--jq", ".data.repository.pullRequest"])
+            return self._graphql(repo, QueuedPullRequest, query, {"owner": owner, "name": name, "number": number},
+                                 "repository", "pullRequest")
 
-        queued = observe(read) if observe is not None else read()
+        queued = read()
         if queued.state != "OPEN":
             return
         if queued.mergeQueueEntry is not None:
+            def dequeue() -> bool:
+                self._graphql(repo, GraphQLResponse,
+                              """mutation dequeuePullRequest($id:ID!) {
+                                dequeuePullRequest(input:{id:$id}) { clientMutationId }
+                              }""", {"id": queued.id}, write=True)
+                return True
+
+            def dequeued() -> bool | None:
+                current = read()
+                if current.state != "OPEN":
+                    return False
+                return True if current.mergeQueueEntry is None else None
+
             try:
-                self._run_command(repo, ["gh", "api", "graphql", "-f",
-                                         "query=mutation($id:ID!) { dequeuePullRequest(input:{id:$id}) { clientMutationId } }",
-                                         "-f", f"id={queued.id}"])
+                if not retry_write(dequeue, dequeued):
+                    return
             except CommandFailed:
-                if (observe(read) if observe is not None else read()).state != "OPEN":
+                if read().state != "OPEN":
                     return
                 raise
-        if observe is None:
-            self.upsert_comment(repo, number, comment, [], marker=CLOSE_MARKER)
-        else:
-            owned = observe(lambda: owned_comments(self, repo, number, CLOSE_MARKER))
-            self.comment_issue(repo, number, comment, marker=CLOSE_MARKER, existing=next(iter(owned), None))
-        self._close_item(repo, f"repos/{repo}/pulls/{number}", observe=observe)
+        self.upsert_comment(repo, number, comment, [], marker=CLOSE_MARKER)
+        self._close_item(repo, f"repos/{repo}/pulls/{number}")
 
-    def _close_item(self, repo: str, endpoint: str, *, observe: GitHubRead | None = None) -> None:
-        def read() -> ItemState:
-            return self._read(repo, ItemState, ["gh", "api", endpoint])
-
-        try:
-            item = self._read(repo, ItemState, ["gh", "api", endpoint, "--method", "PATCH", "-f", "state=closed"])
-        except (CommandFailed, CommandTimedOut) as original:
-            if isinstance(original, CommandFailed) and original.status not in {404, 422}:
-                raise
+    def _close_item(self, repo: str, endpoint: str) -> None:
+        def closed() -> ItemState | None:
             try:
-                item = (observe(read, lagging=(lambda result: result.state != "closed") if original.unanswered else None)
-                        if observe is not None else read())
+                item = self._rest(repo, ItemState, endpoint)
             except CommandFailed as exc:
-                if exc.status == 404:
+                if exc.status != 404:
+                    raise
+                self._send(repo, "GET", f"repos/{repo}")
+                return ItemState(state="closed")
+            return item if item.state == "closed" else None
+
+        def close() -> ItemState:
+            try:
+                return self._rest(repo, ItemState, endpoint, method="PATCH", payload={"state": "closed"})
+            except CommandFailed as exc:
+                if exc.status in {404, 422}:
                     try:
-                        self._run_command(repo, ["gh", "api", f"repos/{repo}"])
+                        if item := closed():
+                            return item
                     except ForgeError:
-                        raise original from None
-                    return
-                raise original from None
-            except ForgeError:
-                raise original from None
-            if item.state != "closed":
-                raise original
-        if item.state != "closed":
+                        pass
+                raise
+
+        if retry_write(close, closed).state != "closed":
             raise ForgeError(f"{endpoint} did not close.")
 
     def issue_comment_records(self, repo: str, number: int) -> list[IssueComment]:
-        pages = self._read(repo, IssueCommentPages, [
-            "gh", "api", f"repos/{repo}/issues/{number}/comments?per_page=100", "--paginate", "--slurp",
-        ])
+        pages = self._pages(repo, IssueCommentPages, f"repos/{repo}/issues/{number}/comments?per_page=100")
         return [comment for page in pages.root for comment in page]
 
     def ready_labeled_at(self, repo: str, number: int) -> AwareDatetime | None:
         """When the issue's latest Ready label event happened, or None when it never had one."""
-        pages = self._read(repo, IssueEventPages, [
-            "gh", "api", f"repos/{repo}/issues/{number}/events?per_page=100", "--paginate", "--slurp",
-        ])
+        pages = self._pages(repo, IssueEventPages, f"repos/{repo}/issues/{number}/events?per_page=100")
         return max((event.created_at for page in pages.root for event in page
                     if event.event == "labeled" and event.label is not None and event.label.name == READY_LABEL), default=None)
 
     def marked_issues(self, repo: str, marker: str) -> list[int]:
-        pages = self._read(repo, OpenIssuePages, [
-            "gh", "api", f"repos/{repo}/issues?state=all&per_page=100", "--paginate", "--slurp",
-        ])
+        pages = self._pages(repo, OpenIssuePages, f"repos/{repo}/issues?state=all&per_page=100")
         return [issue.number for page in pages.root for issue in page
                 if "pull_request" not in issue.model_fields_set and marker in (issue.body or "")]
 
     def sub_issues(self, repo: str, number: int) -> list[LinkedIssue]:
-        pages = self._read(repo, LinkedIssuePages, [
-            "gh", "api", f"repos/{repo}/issues/{number}/sub_issues?per_page=100", "--paginate", "--slurp",
-        ])
+        pages = self._pages(repo, LinkedIssuePages, f"repos/{repo}/issues/{number}/sub_issues?per_page=100")
         return [issue for page in pages.root for issue in page]
 
     def parent_issue(self, repo: str, number: int) -> LinkedIssue | None:
         try:
-            return self._read(repo, LinkedIssue, ["gh", "api", f"repos/{repo}/issues/{number}/parent"])
+            return self._rest(repo, LinkedIssue, f"repos/{repo}/issues/{number}/parent")
         except CommandFailed as exc:
-            if exc.status == 404 and str(exc).endswith(". gh: No parent issue found (HTTP 404)"):
+            if exc.status == 404 and "No parent issue found" in exc.detail:
                 return None
             raise
 
     def add_sub_issue(self, repo: str, number: int, child: int) -> None:
         repo = redact(repo)
-        identity = self._publication_preflight(lambda: self._read(repo, IssueIdentity, ["gh", "api", f"repos/{repo}/issues/{child}"]), reread)
-        self._run_command(repo, [
-            "gh", "api", f"repos/{repo}/issues/{number}/sub_issues",
-            "--method", "POST", "-F", f"sub_issue_id={identity.id}",
-        ])
+        identity = self._publication_preflight(lambda: self._rest(repo, IssueIdentity, f"repos/{repo}/issues/{child}"))
+
+        def linked() -> bool:
+            parent = self.parent_issue(repo, child)
+            if parent is not None and (parent.number != number or not parent.in_repo(repo)):
+                raise ForgeError("The sub-issue has a different parent.")
+            return parent is not None
+
+        self._write(repo, "POST", f"repos/{repo}/issues/{number}/sub_issues", {"sub_issue_id": identity.id}, linked)
 
     def update_issue_body(self, repo: str, number: int, body: str) -> None:
         repo, body = (redact(value) for value in (repo, body))
-        self._run_command(repo, [
-            "gh", "api", f"repos/{repo}/issues/{number}", "--method", "PATCH", "-f", f"body={body}",
-        ])
+        self._write(repo, "PATCH", f"repos/{repo}/issues/{number}", {"body": body},
+                    lambda: self.load_issue(repo, number)["body"] == body)
 
     def comment_issue(self, repo: str, number: int, text: str, *, marker: str, facts: Sequence[str] = (),
                       existing: IssueComment | None = None) -> int | None:
         repo, body = redact(repo), status_body(text, facts, marker)
+        payload = {"body": body}
         if existing is None:
-            return self._read(repo, PostedComment, ["gh", "api", f"repos/{repo}/issues/{number}/comments", "--method", "POST", "-f", f"body={body}"]).id
+            def posted() -> int | None:
+                found = owned_comments(self, repo, number, marker)
+                if not found:
+                    return None
+                if len(found) != 1 or found[0].id is None:
+                    raise ForgeError("GitHub did not return one identifiable comment with Foreman's marker.")
+                return found[0].id
+
+            path = f"repos/{repo}/issues/{number}/comments"
+            return retry_write(lambda: self._rest(repo, PostedComment, path, method="POST", payload=payload).id,
+                               posted if marker else None)
         if existing.body != body:
             if existing.id is None:
                 raise ForgeError("GitHub returned Foreman's marked comment without its id.")
-            self._run_command(repo, ["gh", "api", f"repos/{repo}/issues/comments/{existing.id}", "--method", "PATCH", "-f", f"body={body}"])
+            path = f"repos/{repo}/issues/comments/{existing.id}"
+            self._write(repo, "PATCH", path, payload,
+                        lambda: self._rest(repo, IssueComment, path).body == body)
         return existing.id
 
     def upsert_comment(self, repo: str, number: int, text: str, facts: list[str], *, marker: str) -> int | None:
@@ -933,23 +901,26 @@ class LiveForge:
         body = marked(body, marker)
         if child is not None:
             body = render_slice_body(body, child)
-        args = ["gh", "api", f"repos/{repo}/issues", "--method", "POST", "-f", f"title={title}", "-f", f"body={body}"]
-        for label in labels:
-            args.extend(["-f", f"labels[]={label}"])
-        return self._read(repo, CreatedIssue, args, timeout=None).number
+        def created() -> int | None:
+            found = self.marked_issues(repo, marker)
+            if len(found) > 1:
+                raise ForgeError("Multiple issues carry Foreman's marker.")
+            return found[0] if found else None
+
+        payload = {"title": title, "body": body, "labels": labels}
+        return retry_write(lambda: self._rest(repo, CreatedIssue, f"repos/{repo}/issues",
+                                              method="POST", payload=payload).number, created if marker else None)
 
     def add_blocker(self, repo: str, number: int, blocker: int) -> None:
         repo = redact(repo)
-        identity = self._publication_preflight(lambda: self._read(repo, IssueIdentity, ["gh", "api", f"repos/{repo}/issues/{blocker}"]), reread)
-        self._run_command(repo, [
-            "gh", "api", f"repos/{repo}/issues/{number}/dependencies/blocked_by",
-            "--method", "POST", "-F", f"issue_id={identity.id}",
-        ])
+        identity = self._publication_preflight(lambda: self._rest(repo, IssueIdentity, f"repos/{repo}/issues/{blocker}"))
+        self._write(repo, "POST", f"repos/{repo}/issues/{number}/dependencies/blocked_by", {"issue_id": identity.id},
+                    lambda: any(link.number == blocker and link.in_repo(repo) for link in self.blockers(repo, number)))
 
     @staticmethod
-    def _publication_preflight(read: Callable[[], ReadResult], observe: GitHubRead) -> ReadResult:
+    def _publication_preflight(read: Callable[[], ReadResult]) -> ReadResult:
         try:
-            return observe(read)
+            return read()
         except ForgeError as exc:
             raise PublicationReadFailed(str(exc), exc.status, rate_limited=exc.rate_limited) from exc
 
@@ -960,40 +931,52 @@ class LiveForge:
         return self._dependencies(repo, number, "blocking")
 
     def _dependencies(self, repo: str, number: int, relation: str) -> list[IssueBlocker]:
-        pages = self._read(repo, BlockerPages, [
-            "gh", "api", f"repos/{repo}/issues/{number}/dependencies/{relation}", "--paginate", "--slurp",
-        ])
+        pages = self._pages(repo, BlockerPages, f"repos/{repo}/issues/{number}/dependencies/{relation}")
         return [blocker for page in pages.root for blocker in page]
 
     def descends(self, repo: str, ancestor: str, head: str) -> bool:
-        comparison = self._read(repo, Comparison, ["gh", "api", f"repos/{repo}/compare/{ancestor}...{head}"])
+        comparison = self._rest(repo, Comparison, f"repos/{repo}/compare/{ancestor}...{head}")
         return comparison.status in ("ahead", "identical")
 
     def foreign_commits(self, repo: str, ancestor: str, head: str) -> list[tuple[str, str]]:
         """Each commit after the ancestor up to the head that the App did not make, with its author's login or name."""
-        comparison = self._read(repo, Comparison, ["gh", "api", f"repos/{repo}/compare/{ancestor}...{head}"])
+        comparison = self._rest(repo, Comparison, f"repos/{repo}/compare/{ancestor}...{head}")
         return [(commit.sha, commit.author.login if commit.author else commit.commit.author.name) for commit in comparison.commits
                 if commit.author is None or commit.author.login.casefold() != BOT_LOGIN.casefold()]
 
     def edit_labels(self, repo: str, number: int, add: list[str], remove: list[str]) -> None:
-        """One edit adds and removes labels, and leaves every other label on the issue."""
+        """Add and remove only the named labels."""
         repo, *labels = (redact(value) for value in (repo, *add, *remove))
-        command = ["gh", "issue", "edit", str(number), "--repo", repo]
-        for flag, names in (("--add-label", labels[:len(add)]), ("--remove-label", labels[len(add):])):
-            if names:
-                command.extend([flag, ",".join(names)])
-        self._run_command(repo, command)
+        path = f"repos/{repo}/issues/{number}"
+        additions = labels[:len(add)]
+
+        def present(name: str) -> bool:
+            return any(label.name.casefold() == name.casefold() for label in self._rest(repo, LabelledItem, path).labels)
+
+        if additions:
+            folded = {name.casefold() for name in additions}
+            self._write(repo, "POST", f"{path}/labels", {"labels": additions},
+                        lambda: folded <= {label.name.casefold() for label in self._rest(repo, LabelledItem, path).labels})
+        for name in labels[len(add):]:
+            try:
+                self._write(repo, "DELETE", f"{path}/labels/{quote(name, safe='')}", None, lambda: not present(name))
+            except CommandFailed as exc:
+                if exc.status != 404 or present(name):
+                    raise
 
     def post_review(self, repo: str, target: PullRequest, body: str, comments: list[ReviewComment], *, marker: str) -> ReviewReceipt:
-        current = reread(lambda: self._view_pr(repo, str(target.number)))
-        if current.state != "OPEN" or current.baseRefName != target.baseRefName:
-            raise ForgeError("The pull request changed during review.")
-        if current.headRefOid != target.headRefOid or current.baseRefOid != target.baseRefOid:
-            raise ReviewMoved(current.headRefOid if current.headRefOid != target.headRefOid else None)
+        def reviewed_head() -> None:
+            current = self._view_pr(repo, str(target.number))
+            if current.state != "OPEN" or current.baseRefName != target.baseRefName:
+                raise ForgeError("The pull request changed during review.")
+            if current.headRefOid != target.headRefOid or current.baseRefOid != target.baseRefOid:
+                raise ReviewMoved(current.headRefOid if current.headRefOid != target.headRefOid else None)
+
+        reviewed_head()
         endpoint = f"repos/{redact(repo)}/pulls/{target.number}/reviews"
         tag = f"<!-- foreman-review:{marker} -->"
         def observe() -> ReviewReceipt | None:
-            pages = self._read(repo, ReviewPages, ["gh", "api", endpoint, "--paginate", "--slurp"])
+            pages = self._pages(repo, ReviewPages, endpoint)
             for page in pages.root:
                 for review in page:
                     if tag in review.body:
@@ -1004,35 +987,32 @@ class LiveForge:
                         return posted.receipt(target.headRefOid)
             return None
 
-        if receipt := reread(observe):
+        if receipt := observe():
             return receipt
         payload = {
             "commit_id": target.headRefOid, "event": "COMMENT", "body": redact(body) + "\n\n" + tag,
             "comments": [{**comment, "body": redact(comment["body"]), "path": redact(comment["path"])} for comment in comments],
         }
-        try:
-            posted = self._read(repo, PostedReview,
-                ["gh", "api", endpoint, "--method", "POST",
-                 "-H", "X-GitHub-Api-Version: 2022-11-28", "--input", "-"],
-                body=json.dumps(payload),
-            )
-        except ForgeError as exc:
-            if exc.unanswered:
-                try:
-                    if receipt := reread(observe, lagging=lambda found: found is None):
-                        return receipt
-                except ForgeError:
-                    pass
-            raise
-        return posted.receipt(target.headRefOid)
+        def readback() -> ReviewReceipt | None:
+            if (receipt := observe()) is not None:
+                return receipt
+            reviewed_head()
+            return None
+
+        return retry_write(
+            lambda: self._rest(repo, PostedReview, endpoint, method="POST", payload=payload).receipt(target.headRefOid),
+            readback,
+        )
 
     def variables(self, repo: str) -> dict[str, str]:
         """The repository's GitHub Actions variables, which hold its merge hold and run settings."""
         try:
-            variables = self._read(repo, ActionsVariables, ["gh", "variable", "list", "--repo", repo, "--json", "name,value"])
+            endpoint = f"repos/{repo}/actions/variables"
+            variables = [variable for response in self._responses(repo, f"{endpoint}?per_page=30")
+                         for variable in self._validate(ActionsVariables, response, f"GET /{endpoint}").variables]
         except ForgeError as exc:
             raise VariablesUnreadable(str(exc), exc.status, rate_limited=exc.rate_limited) from exc
-        return {variable.name: variable.value for variable in variables.root}
+        return {variable.name: variable.value for variable in variables}
 
     def app_installation(self, repo: str) -> AppInstallation:
         """GitHub's answer for the App's installation on the repository and its token request.
@@ -1041,13 +1021,13 @@ class LiveForge:
         CredentialFailure.
         """
         try:
-            return "installed" if credentials.environment(repo) is not None else "unconfigured"
+            return "installed" if credentials.token(repo) is not None else "unconfigured"
         except NotInstalled:
             return "not_installed"
         except CredentialFailure as exc:
             if exc.status is None and not isinstance(exc, Unanswered):
                 raise
-            raise ForgeError(str(exc), exc.status, rate_limited=exc.rate_limited) from None
+            raise self._credential_error(exc) from None
 
     def app_subscription(self, repo: str) -> Subscription:
         """The App's installation on the repository, its events and permissions, read from GitHub now. A failure is a
@@ -1057,26 +1037,24 @@ class LiveForge:
         except CredentialFailure as exc:
             if exc.status is None and not isinstance(exc, Unanswered):
                 raise
-            raise ForgeError(str(exc), exc.status, rate_limited=exc.rate_limited) from None
+            raise self._credential_error(exc) from None
 
     def permission(self, repo: str, login: str) -> Permission | None:
         """The login's base role on the repository, or None when GitHub answers 404 because it does not know the login."""
         try:
-            return self._read(repo, RepositoryPermission, [
-                "gh", "api", f"repos/{repo}/collaborators/{quote(login, safe='')}/permission",
-            ]).permission
+            return self._rest(repo, RepositoryPermission, f"repos/{repo}/collaborators/{quote(login, safe='')}/permission").permission
         except CommandFailed as exc:
             if exc.status != 404:
                 raise
             return None
 
     def merge_queue(self, repo: str, branch: str) -> QueuePolicy | None:
-        return merge_queue_policy(self._read(repo, Rules, ["gh", "api", f"repos/{repo}/rules/branches/{quote(branch, safe='')}"]))
+        return merge_queue_policy(self._rest(repo, Rules, f"repos/{repo}/rules/branches/{quote(branch, safe='')}"))
 
     def readiness(self, repo: str, issue: int, branch: str, sha: str) -> Observation:
         target = self._view_pr(repo, branch)
         endpoint = f"repos/{repo}"
-        pr = self._read(repo, PullSnapshot, ["gh", "api", f"{endpoint}/pulls/{target.number}"])
+        pr = self._rest(repo, PullSnapshot, f"{endpoint}/pulls/{target.number}")
         queue_policy: QueuePolicy | None = None
         def observed(outcome: Outcome, recovery: str,
                      checks: list[CheckEvidence] | None = None) -> Observation:
@@ -1093,12 +1071,12 @@ class LiveForge:
             return observed("conflict", "Foreman merges the base head into the owned branch, then verification and review run again.")
         if not pr.merged and (pr.mergeable is None or pr.mergeable_state == "unknown"):
             return observed("uncomputed", "GitHub has not computed mergeability. Add Ready again to read the PR again.")
-        rules = self._read(repo, Rules, ["gh", "api", f"{endpoint}/rules/branches/{pr.base.ref}"])
+        rules = self._rest(repo, Rules, f"{endpoint}/rules/branches/{pr.base.ref}")
         if (queue_policy := merge_queue_policy(rules)) is None:
             return observed("policy", "Effective merge queue policy is missing or ambiguous. Restore readable queue policy.")
         if pr.merged:
             return observed("ready", "Verified head has merged. Reconcile the handoff receipt.")
-        legacy = self._read(repo, BranchPolicy, ["gh", "api", f"{endpoint}/branches/{pr.base.ref}"])
+        legacy = self._rest(repo, BranchPolicy, f"{endpoint}/branches/{pr.base.ref}")
         requirements = [check for rule in rules.root if rule.type == "required_status_checks"
                         for check in rule.parameters.required_status_checks]
         classic = legacy.protection.required_status_checks
@@ -1109,13 +1087,13 @@ class LiveForge:
             return observed("policy", "Effective required-check policy is empty. Restore readable policy.")
         commits = [pr.head.sha]
         if pr.merge_commit_sha:
-            merge = self._read(repo, Commit, ["gh", "api", f"{endpoint}/commits/{pr.merge_commit_sha}"])
+            merge = self._rest(repo, Commit, f"{endpoint}/commits/{pr.merge_commit_sha}")
             if {parent.sha for parent in merge.parents} == {pr.head.sha, legacy.commit.sha}:
                 commits.insert(0, pr.merge_commit_sha)
         evidence: list[CheckEvidence] = []
         for commit in commits:
-            runs = self._read(repo, CheckPages, ["gh", "api", f"{endpoint}/commits/{commit}/check-runs?filter=latest&per_page=100", "--paginate", "--slurp"])
-            statuses = self._read(repo, StatusPages, ["gh", "api", f"{endpoint}/commits/{commit}/statuses?per_page=100", "--paginate", "--slurp"])
+            runs = self._pages(repo, CheckPages, f"{endpoint}/commits/{commit}/check-runs?filter=latest&per_page=100")
+            statuses = self._pages(repo, StatusPages, f"{endpoint}/commits/{commit}/statuses?per_page=100")
             for page in runs.root:
                 evidence.extend(CheckEvidence(context=run.name, app=run.app.id, run=run.id,
                     source_commit=commit, suite=run.check_suite.id, tested_commit=commit if commit != pr.head.sha else None, state=(run.conclusion or "pending") if run.status == "completed" else "pending")
@@ -1132,7 +1110,7 @@ class LiveForge:
             latest = [c for c in candidates if c.source_commit == tested]
             effective.append(max(latest, key=lambda c: c.run or 0) if latest else CheckEvidence(
                 context=required.context, app=required.integration_id, run=None, source_commit=tested, state="missing"))
-        current = self._read(repo, PullSnapshot, ["gh", "api", f"{endpoint}/pulls/{target.number}"])
+        current = self._rest(repo, PullSnapshot, f"{endpoint}/pulls/{target.number}")
         if current != pr:
             return observed("pending", "PR changed during observation. Resume with fresh evidence.", effective)
         if any(c.state not in ("success", "pending", "missing") for c in effective):
@@ -1147,7 +1125,7 @@ class LiveForge:
         except MergeNotArmed:
             raise
         except ForgeError as exc:
-            raise MergeNotArmed(str(exc)) from exc
+            raise MergeNotArmed(str(exc), exc.status, rate_limited=exc.rate_limited) from exc
 
     def review_target(self, repo: str, issue: int, branch: str, sha: str) -> PullRequest:
         pr = self._view_pr(repo, branch)
@@ -1170,13 +1148,12 @@ class LiveForge:
             mergeQueueEntry { id state }
           } }
         }"""
-        return self._read(repo, QueueSnapshot, ["gh", "api", "graphql", "-f", f"query={query}",
-            "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}",
-            "--jq", ".data.repository.pullRequest"])
+        return self._graphql(repo, QueueSnapshot, query, {"owner": owner, "name": name, "number": number},
+                             "repository", "pullRequest")
 
     def reconcile_merge(self, receipt: MergeReceipt) -> MergeReceipt:
         try:
-            snapshot = reread(lambda: self._queue_snapshot(receipt.repo, receipt.pr),
+            snapshot = observe_write(lambda: self._queue_snapshot(receipt.repo, receipt.pr),
                               lagging=lambda snapshot: snapshot.mergeQueueEntry is None and snapshot.state == "OPEN")
             confirmed = queue_receipt(snapshot, receipt.repo, receipt.pr,
                                       receipt.source_head, receipt.base, receipt.base_ref, receipt.queue_policy)
@@ -1186,7 +1163,7 @@ class LiveForge:
         except MergeNotArmed:
             raise
         except ForgeError as exc:
-            raise MergeNotArmed(str(exc)) from exc
+            raise MergeNotArmed(str(exc), exc.status, rate_limited=exc.rate_limited) from exc
 
     def _arm_auto_merge(self, repo: str, issue: int, branch: str, sha: str, observation: Observation) -> MergeReceipt:
         head = commit_sha(sha)
@@ -1201,72 +1178,121 @@ class LiveForge:
         def receipt(snapshot: QueueSnapshot) -> MergeReceipt | None:
             return queue_receipt(snapshot, repo, pr.number, head, pr.base.sha, pr.base.ref, policy)
 
-        snapshot = reread(read)
+        snapshot = read()
         if (existing := receipt(snapshot)) is not None:
             return existing
-        unanswered: ForgeError | None = None
-        try:
-            self._run_command(repo, merge_command(snapshot.id, head))
-        except ForgeError as exc:
-            if not exc.unanswered:
-                raise
-            unanswered = exc
-        confirmed = reread(lambda: receipt(read()), lagging=lambda found: found is None)
+
+        def arm() -> bool:
+            self._graphql(repo, GraphQLResponse, ARM_QUERY, {"id": snapshot.id, "head": head}, write=True)
+            return True
+
+        adopted = retry_write(arm, lambda: receipt(read()))
+        if isinstance(adopted, MergeReceipt):
+            return adopted
+        confirmed = observe_write(lambda: receipt(read()), lagging=lambda found: found is None)
         if confirmed is None:
-            detail = f"{unanswered} " if unanswered is not None else ""
-            raise MergeNotArmed(f"{detail}Merge handoff was not confirmed. Inspect queue admission and resume.") from unanswered
+            raise MergeNotArmed("Merge handoff was not confirmed. Inspect queue admission and resume.")
         return confirmed
 
     def _view_pr(self, repo: str, selector: str) -> PullRequest:
-        command = [
-            "gh", "pr", "view", "--repo", repo,
-            "--json", "number,state,headRefOid,headRefName,baseRefName,baseRefOid,isCrossRepository,autoMergeRequest", "--", selector,
-        ]
-        return self._read(repo, PullRequest, command)
+        if selector.isdecimal():
+            owner, name = repo.split("/", 1)
+            query = f"""query pullRequestByNumber($owner:String!, $name:String!, $number:Int!) {{
+              repository(owner:$owner, name:$name) {{ pullRequest(number:$number) {{ {PR_FIELDS} }} }}
+            }}"""
+            return self._graphql(repo, PullRequest, query, {"owner": owner, "name": name, "number": int(selector)},
+                                 "repository", "pullRequest")
+        if (pull := self.pull_request_for(repo, selector)) is None:
+            raise ForgeError(f"No pull request found for branch {selector}.")
+        return pull
 
-    def _run_command(self, repo: str, command: list[str], *, timeout: float | None = COMMAND_TIMEOUT, body: str | None = None) -> str:
-        operation = _github_operation(command)
-        try:
-            env = credentials.environment(repo)
-            if env is not None:
-                timeout = min(timeout or COMMAND_TIMEOUT, COMMAND_TIMEOUT)
-        except Unanswered as exc:
-            raise CommandFailed(str(exc), exc.status, rate_limited=exc.rate_limited) from exc
-        except CredentialFailure as exc:
-            raise CommandFailed(str(exc), exc.status, rate_limited=exc.rate_limited) from None
-        try:
-            result = subprocess.run(
-                command, env=env, stdin=subprocess.DEVNULL if body is None else None, input=body,
-                capture_output=True, text=True, timeout=timeout,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise CommandTimedOut(operation) from exc
-        except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
-            raise CommandFailed(redact(f"{operation} failed ({exc}).", credentials_only=True)) from None
-        if result.returncode:
-            status_text = re.split(r"<!doctype\s+html\b|<html\b", result.stderr, maxsplit=1, flags=re.I)[0]
-            match = re.search(r"(?:HTTP |non-200 OK status code: )(\d{3})\b", status_text)
-            status = int(match[1]) if match else None
-            rate_limited = "rate limit" in status_text.lower()
-            # GitHub answers an installation that can't see the repository with its bare Not Found. A 404 that names what is
-            # missing is its answer about that resource.
-            names_missing = status == 404 and "Not Found (HTTP 404)" not in result.stderr
-            detail = html_error(result.stderr) or html_error(result.stdout)
-            if env is not None and status is not None and 400 <= status < 500 and not names_missing:
-                if status == 401:
+    @staticmethod
+    def _credential_error(exc: CredentialFailure) -> ForgeError:
+        return ForgeError(str(exc), exc.status, rate_limited=exc.rate_limited)
+
+    def _send(self, repo: str, method: str, path: str, *, payload: object = None,
+              operation: str | None = None) -> httpx.Response:
+        def send() -> httpx.Response:
+            try:
+                token = credentials.token(repo)
+            except CredentialFailure as exc:
+                raise self._credential_error(exc) from None
+            try:
+                return request(method, path, token=token, payload=payload, operation=operation)
+            except CommandFailed as exc:
+                if token is not None and exc.status == 401:
                     credentials.invalidate()
-                detail = detail or failure(status, rate_limited)
-            detail = detail or result.stderr.strip() or f"Exited with code {result.returncode}."
-            response = f"HTTP {status}" if status is not None else "HTTP status unavailable"
-            raise CommandFailed(redact(f"{operation} ({response}). {detail}", credentials_only=True), status, rate_limited=rate_limited)
-        return result.stdout
+                if token is not None and exc.status in {401, 403, 404, 422, 429}:
+                    detail = failure(exc.status, exc.rate_limited)
+                    exc.args = (f"{exc} {detail}",)
+                raise
 
-    def _read(self, repo: str, model: type[Model], command: list[str], *, timeout: float | None = COMMAND_TIMEOUT, body: str | None = None) -> Model:
-        output = self._run_command(repo, command, timeout=timeout, body=body)
+        return retry_read(send) if method == "GET" else send()
+
+    @staticmethod
+    def _validate(model: type[Model], response: httpx.Response, operation: str, *, data: bytes | str | None = None) -> Model:
         try:
-            return model.model_validate_json(output)
-        except ValidationError as exc:
-            operation = _github_operation(command)
-            if detail := html_error(output):
-                raise CommandFailed(redact(f"{operation} (HTTP status unavailable). {detail}", credentials_only=True)) from None
-            raise ForgeError(f"{operation}. Invalid {model.__name__} response ({exc}).") from exc
+            return model.model_validate_json(response.content if data is None else data)
+        except ValidationError:
+            detail = response_error(response, f"{operation}: invalid {model.__name__} response")
+            raise ForgeError(str(detail), detail.status) from None
+
+    def _rest(self, repo: str, model: type[Model], path: str, *, method: str = "GET", payload: object = None) -> Model:
+        response = self._send(repo, method, path, payload=payload)
+        return self._validate(model, response, f"{method} /{path.partition('?')[0]}")
+
+    def _responses(self, repo: str, path: str) -> Iterator[httpx.Response]:
+        seen = {path}
+        while True:
+            response = self._send(repo, "GET", path)
+            yield response
+            if not (link := response.links.get("next")):
+                return
+            target = response.url.join(link["url"])
+            if target.userinfo or (target.scheme, target.host, target.port) != (
+                response.url.scheme, response.url.host, response.url.port,
+            ):
+                raise ForgeError("GitHub pagination linked outside the API.")
+            path = target.raw_path.decode().lstrip("/")
+            if path in seen:
+                raise ForgeError("GitHub returned a repeated pagination link.")
+            seen.add(path)
+
+    def _pages(self, repo: str, model: type[Model], path: str) -> Model:
+        operation = f"GET /{path.partition('?')[0]}"
+        responses = self._responses(repo, path)
+        first = next(responses)
+        adapter: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
+        pages: list[JsonValue] = []
+        for response in chain((first,), responses):
+            try:
+                pages.append(adapter.validate_json(response.content))
+            except ValidationError:
+                raise response_error(response, f"{operation}: invalid page") from None
+        return self._validate(model, first, operation, data=json.dumps(pages))
+
+    def _graphql(self, repo: str, model: type[Model], query: str, variables: dict[str, str | int],
+                 *projection: str, write: bool = False) -> Model:
+        operation = f"GraphQL {query.split()[1].partition('(')[0]}"
+
+        def send() -> httpx.Response:
+            return self._send(repo, "POST", "graphql", payload={"query": query, "variables": variables},
+                              operation=operation)
+
+        response = send() if write else retry_read(send)
+        envelope = self._validate(GraphQLResponse, response, operation)
+        if envelope.errors:
+            raise response_error(response, operation, rate_limited=any(error.type == "RATE_LIMITED" for error in envelope.errors))
+        if not projection:
+            return self._validate(model, response, operation)
+        value = envelope.data
+        for key in projection:
+            value = value.get(key) if isinstance(value, dict) else None
+        return self._validate(model, response, operation, data=json.dumps(value))
+
+    def _write(self, repo: str, method: str, path: str, payload: object, landed: Callable[[], bool]) -> None:
+        def write() -> bool:
+            self._send(repo, method, path, payload=payload)
+            return True
+
+        retry_write(write, lambda: True if landed() else None)

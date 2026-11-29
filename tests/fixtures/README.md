@@ -83,7 +83,7 @@ execute.
 
 ## GitHub issue dependency contract
 
-Foreman calls the GitHub REST API through `gh api`.
+These fixtures capture the GitHub REST API through `gh api`. Tests replay the captured data through Foreman's HTTP client.
 
 - `GET /repos/{owner}/{repo}/issues/{issue_number}/dependencies/blocked_by` returns issue objects. Foreman reads `number`, `title`, `repository_url`, `html_url`, and `state` from each page. [GitHub REST API 2026-03-10](https://docs.github.com/en/rest/issues/issue-dependencies?apiVersion=2026-03-10#list-dependencies-an-issue-is-blocked-by)
 - `GET /repos/{owner}/{repo}/issues/{issue_number}/dependencies/blocking` returns the issues it blocks, in any repository, as the same issue objects. Merge release reads it once. [List dependencies an issue is blocking](https://docs.github.com/en/rest/issues/issue-dependencies?apiVersion=2026-03-10#list-dependencies-an-issue-is-blocking)
@@ -169,7 +169,7 @@ git diff --no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --
 The synthetic checkout test runs `git fetch --no-tags origin <base-oid> <head-oid>`
 with Git 2.56.0 and checks that the fetched base commit becomes available.
 
-LiveForge uses gh 2.102.0. The [`gh pr view` manual](https://cli.github.com/manual/gh_pr_view)
+These fixtures were captured with gh 2.102.0. The [`gh pr view` manual](https://cli.github.com/manual/gh_pr_view)
 lists `baseRefOid` and `headRefOid` among its JSON fields. The
 [`gh api` manual](https://cli.github.com/manual/gh_api) documents `--input -`
 for sending a request body from stdin.
@@ -236,9 +236,9 @@ A Git 2.56.0 probe used a temporary checkout with a local `main` and a bare `ori
 
 A push repository can be a remote name or URL. An explicit source and destination ref publish that branch. Git rejects non-fast-forward branch updates by default. `--no-follow-tags` overrides `push.followTags`. [Git 2.56.0 push documentation](https://github.com/git/git/blob/v2.56.0/Documentation/git-push.adoc)
 
-Publication looks up the branch with `gh pr view BRANCH --repo OWNER/REPO --json number,state,headRefOid,headRefName,baseRefName,baseRefOid,isCrossRepository,autoMergeRequest`. Its captured response and command are recorded in [manifest.toml](manifest.toml).
+The branch lookup was captured with `gh pr view BRANCH --repo OWNER/REPO --json number,state,headRefOid,headRefName,baseRefName,baseRefOid,isCrossRepository,autoMergeRequest`. Its captured response and command are recorded in [manifest.toml](manifest.toml).
 
-GitHub CLI 2.102.0 documents that `gh pr create --repo OWNER/REPO --base main --head BRANCH --title TITLE --body BODY` selects the repo and both refs, supplies the title and body without prompting, and skips pushing or forking. Success prints the PR URL. Foreman leaves that output unparsed and uses `gh pr view` to resolve retries. The body uses the documented `Closes #N` syntax. [GitHub CLI 2.102.0 create command](https://github.com/cli/cli/blob/v2.102.0/pkg/cmd/pr/create/create.go)
+GitHub CLI 2.102.0 documents that `gh pr create --repo OWNER/REPO --base main --head BRANCH --title TITLE --body BODY` selects the repo and both refs, supplies the title and body without prompting, and skips pushing or forking. Success prints the PR URL. Foreman now creates the PR through the REST API and reads the branch through GraphQL to reconcile it. The body uses the documented `Closes #N` syntax. [GitHub CLI 2.102.0 create command](https://github.com/cli/cli/blob/v2.102.0/pkg/cmd/pr/create/create.go)
 
 ## Publication recovery probes, 2026-11-20
 

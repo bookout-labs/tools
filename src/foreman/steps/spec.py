@@ -10,7 +10,8 @@ from foreman.config import family
 from foreman.contracts import InvalidOutput
 from foreman.dispatch import DISPATCH
 from foreman.github import (BATCH_CHILD, READY_LABEL, RUN_LABELS, ForgeError, PublicationReadFailed, find_or_create_issue,
-                            marked, render_slice_body, reread, run_label)
+                            marked, render_slice_body, run_label)
+from foreman.github_http import observe_write
 from foreman.outcomes import Halt, stopped
 from foreman.spec_check import SpecHistory
 from foreman.stage_output import (
@@ -144,15 +145,15 @@ def file_children(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
 
     def ensure(observe: Callable[[], Observed], write: Callable[[], object]) -> Observed:
         """Write only when GitHub does not show the result. A failed write may have landed, so GitHub decides."""
-        if seen := reread(observe):
+        if seen := observe():
             return seen
         try:
             write()
         except ForgeError as exc:
             if isinstance(exc, PublicationReadFailed) or exc.rejected:
                 raise
-            return reread(observe, lagging=(lambda found: not found) if exc.unanswered else None)
-        return reread(observe, lagging=lambda found: not found)
+            return observe()
+        return observe_write(observe, lagging=lambda found: not found)
 
     try:
         # The candidate lists slices in checked dependency order, so every blocker is filed before its dependents.
@@ -168,7 +169,7 @@ def file_children(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                 return unreconciled(f"{len(found)} issues carry the marker for {child.title}." if found
                                     else f"GitHub does not show the child issue for {child.title} yet.")
             number = found[0]
-            issue = reread(lambda: forge.load_issue(repo, number))
+            issue = forge.load_issue(repo, number)
             if issue["repo"].lower() != repo.lower() or issue["body"] != render_slice_body(marked(prose, marker), child):
                 return unreconciled(f"Issue #{number} carries the marker for {child.title} with a different repository or body.")
             link = ensure(lambda: forge.parent_issue(repo, number), lambda: forge.add_sub_issue(repo, parent, number))
@@ -184,7 +185,7 @@ def file_children(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         for number in released:
 
             def release() -> None:
-                forge.ensure_label(repo, READY_LABEL, RUN_LABELS[READY_LABEL], observe=reread)
+                forge.ensure_label(repo, READY_LABEL, RUN_LABELS[READY_LABEL])
                 forge.edit_labels(repo, number, [READY_LABEL], [])
             if not ensure(lambda: any(map(run_label, forge.load_issue(repo, number)["labels"])), release):
                 return unreconciled(f"GitHub does not show #{number} released.")

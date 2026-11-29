@@ -1,4 +1,6 @@
 import tests
+
+from github_transport_fixture import patch_github
 from tests import RUN_ID
 
 from contextlib import ExitStack
@@ -203,7 +205,7 @@ class PublicationTest(PublicationFixture):
                     result = self.walk()
                 self.assertEqual(result["stop"], stop, result.get("halt_detail"))
                 self.assertEqual(fetches, responses)
-                self.assertEqual([call.args for call in self.lag_wait.call_args_list], [(30,)] * waits)
+                self.assertEqual([call.args for call in self.git_wait.call_args_list], [(30,)] * waits)
                 if stop == "merged":
                     self.assertEqual(result["run"].base_sha, base)
                 else:
@@ -747,9 +749,9 @@ class PublicationTest(PublicationFixture):
     def test_publication_waits_for_a_pr_or_its_checked_head_without_opening_again(self):
         for readings, stop, waits in (
             ([None, "confirmed"], "merged", 1),
-            ([None, None], "publication_unreconciled", 1),
+            ([None] * 5, "publication_unreconciled", 4),
             (["stale", "confirmed"], "merged", 1),
-            (["stale", None], "publication_unreconciled", 1),
+            (["stale", *([None] * 4)], "publication_unreconciled", 4),
             ([ForgeError("Missing PR", 404)], "publication_unreconciled", 0),
         ):
             with self.subTest(readings=readings):
@@ -772,7 +774,7 @@ class PublicationTest(PublicationFixture):
                     result = self.walk()
                 self.assertEqual(result["stop"], stop, result.get("halt_detail"))
                 self.assertEqual(len(self.created), 1)
-                self.assertEqual([call.args for call in self.lag_wait.call_args_list], [(30,)] * waits)
+                self.assertEqual([call.args for call in self.lag_wait.call_args_list], [(delay,) for delay in (2, 5, 15, 30)[:waits]])
                 self.assertEqual(list(remaining), [])
 
     def test_publication_distinguishes_a_remote_read_failure_from_a_refusal(self):
@@ -791,7 +793,7 @@ class PublicationTest(PublicationFixture):
                 with patch("foreman.workspace.subprocess.run", side_effect=run):
                     result = self.walk()
                 self.assertEqual(result["stop"], stop, result.get("halt_detail"))
-                self.assertEqual([call.args for call in self.lag_wait.call_args_list], [(30,)] * waits)
+                self.assertEqual([call.args for call in self.git_wait.call_args_list], [(30,)] * waits)
                 self.assertEqual(list(remaining), [])
 
     def test_crash_windows_resume_without_duplicate_completed_work(self):
@@ -1337,7 +1339,7 @@ class PublicationTest(PublicationFixture):
         from foreman.cli import _print_run
         from foreman.runner import RunPresentation
         from foreman.delivery import run_delivery
-        from foreman.github import pull_request_command
+        from foreman.github import pull_request_payload
         import re
         synthetic = "ghp_SECRETtoken123"
         for mode in ("dry", "live"):
@@ -1355,7 +1357,7 @@ class PublicationTest(PublicationFixture):
                         _print_run(result, presentation, dry_run=True)
                     self.assertNotIn(synthetic, output.getvalue())
                     self.assertNotIn(synthetic, json.dumps(presentation.commands))
-                    self.assertNotIn(synthetic, json.dumps(pull_request_command(REPO, self.branch, self.base, self.slice["title"], synthetic)))
+                    self.assertNotIn(synthetic, json.dumps(pull_request_payload(self.branch, self.base, self.slice["title"], synthetic)))
                 else:
                     self.assertEqual(self.walk().get("stop"), "merged")
                     message = self.git("show", "-s", "--format=%B", "HEAD")
@@ -1373,7 +1375,7 @@ class PublicationTest(PublicationFixture):
                     self.base = base
                     self.git("push", "origin", base)
                 original = self.subprocess
-                with patch("foreman.github.subprocess.run", side_effect=original) as call:
+                with patch_github(side_effect=original) as call:
                     result = self.walk()
                 self.assertEqual(result.get("work", WorkState()).base, base)
                 self.assertEqual(result.get("stop"), "merged")

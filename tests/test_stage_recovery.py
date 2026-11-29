@@ -2,8 +2,11 @@
 
 import tests
 
+import subprocess
 import unittest
 from unittest.mock import patch
+
+from github_transport_fixture import patch_github
 
 from foreman.contract import CONTRACT_PATH
 from foreman.github import ForgeError, LiveForge, owned_comments
@@ -85,10 +88,10 @@ class StageRecoveryTest(unittest.TestCase):
                 self.assertEqual(len(answers), 1)
                 self.assertTrue(answers[0].startswith("Only open items.\n\n<!-- foreman answer "))
 
-    def test_answer_comment_is_re_read_once_when_github_has_not_listed_it_yet(self):
+    def test_answer_comment_is_re_read_when_github_has_not_listed_it_yet(self):
         for case, hidden, stop, waits in (
             ("confirms", 1, "answered", 1),
-            ("still hidden", 2, "publication_unreconciled", 1),
+            ("still hidden", 5, "publication_unreconciled", 4),
             ("refusal", 0, "publication_unreconciled", 0),
         ):
             with self.subTest(case=case):
@@ -107,16 +110,16 @@ class StageRecoveryTest(unittest.TestCase):
                         raise ForgeError("Forbidden", 403)
                     return [record for record in records if record not in answer] if len(readbacks) <= hidden else records
 
-                with patch.object(github, "issue_comment_records", side_effect=read), patch("foreman.github.sleep") as sleep:
+                with patch.object(github, "issue_comment_records", side_effect=read), patch("foreman.github_http.sleep") as sleep:
                     self.assertEqual(self.walk(QUESTION)["stop"], stop)
                 self.assertEqual(readbacks, [8] * (1 + waits))
-                self.assertEqual([call.args for call in sleep.call_args_list], [(30,)] * waits)
+                self.assertEqual([call.args for call in sleep.call_args_list], [(delay,) for delay in (2, 5, 15, 30)[:waits]])
                 self.assertEqual(len(github.comments[REPO, 8]), 1)
 
-    def test_parent_link_is_re_read_once_when_github_has_not_listed_it_yet(self):
+    def test_parent_link_is_re_read_when_github_has_not_listed_it_yet(self):
         for case, hidden, stop, waits in (
             ("confirms", 1, "children_filed", 1),
-            ("still hidden", 2, "publication_unreconciled", 1),
+            ("still hidden", 5, "publication_unreconciled", 4),
             ("refusal", 0, "publication_unreconciled", 0),
         ):
             with self.subTest(case=case):
@@ -134,11 +137,11 @@ class StageRecoveryTest(unittest.TestCase):
                         raise ForgeError("Forbidden", 403)
                     return None if len(readbacks) <= hidden else parent
 
-                with (patch.object(github, "parent_issue", side_effect=read), patch("foreman.github.sleep") as sleep,
+                with (patch.object(github, "parent_issue", side_effect=read), patch("foreman.github_http.sleep") as sleep,
                       patch.object(github, "add_sub_issue", wraps=github.add_sub_issue) as writes):
                     self.assertEqual(self.walk(PLAN)["stop"], stop)
                 self.assertEqual(readbacks, [101] * (1 + waits))
-                self.assertEqual([call.args for call in sleep.call_args_list], [(30,)] * waits)
+                self.assertEqual([call.args for call in sleep.call_args_list], [(delay,) for delay in (2, 5, 15, 30)[:waits]])
                 self.assertEqual(sum(call.args[-1] == 101 for call in writes.call_args_list), 1)
                 if stop == "children_filed":
                     self.assert_children_filed()
@@ -146,21 +149,20 @@ class StageRecoveryTest(unittest.TestCase):
     def test_exhausted_link_preflight_does_not_wait_for_a_write_it_never_sent(self):
         self.github = FakeGitHub(["Ready"])
         forge = LiveForge()
-        unavailable = ForgeError("Bad gateway", 502)
+        unavailable = subprocess.CompletedProcess([], 1, "", "Bad gateway (HTTP 502)")
         with (patch.object(self.github, "add_sub_issue", side_effect=forge.add_sub_issue),
-              patch.object(forge, "_run_command", side_effect=[unavailable, unavailable]) as github,
-              patch("foreman.github.sleep") as sleep):
+              patch_github(return_value=unavailable) as github,
+              patch("foreman.github_http.sleep") as sleep):
             result = self.walk(PLAN)
         self.assertEqual(result["stop"], "publication_unreconciled")
-        self.assertEqual(github.call_count, 2)
-        self.assertTrue(all("POST" not in call.args[1] for call in github.call_args_list))
-        sleep.assert_called_once_with(30)
+        self.assertEqual(github.call_count, 5)
+        self.assertTrue(all("POST" not in call.args[0] for call in github.call_args_list))
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [2, 5, 15, 30])
 
-    def test_an_unanswered_github_read_that_would_halt_git_failed_is_re_read_once(self):
+    def test_a_final_github_read_failure_halts_git_failed(self):
         down = ForgeError("Bad gateway", 502)
         for responses, stop, waits in (
-            ([down, []], "answered", 1),
-            ([down, down], "git_failed", 1),
+            ([down], "git_failed", 0),
             ([ForgeError("Issue missing", 404)], "git_failed", 0),
             ([ForgeError("Rate limited", 403, rate_limited=True)], "git_failed", 0),
         ):
@@ -178,10 +180,10 @@ class StageRecoveryTest(unittest.TestCase):
                     return owned_comments(forge, repo, issue, marker) if answer is None else answer
 
                 with (patch("foreman.steps.research.owned_comments", side_effect=lookup),
-                      patch("foreman.github.sleep") as sleep):
+                      patch("foreman.github_http.sleep") as sleep):
                     self.assertEqual(self.walk(QUESTION)["stop"], stop)
                 self.assertEqual(len(reads), len(responses) + (stop == "answered"))
-                self.assertEqual([call.args for call in sleep.call_args_list], [(30,)] * waits)
+                self.assertEqual([call.args for call in sleep.call_args_list], [(delay,) for delay in (2, 5, 15, 30)[:waits]])
 
     def test_unconfirmed_child_evidence_halts_without_release(self):
         marker = f"<!-- foreman slice {spec_digest([REPO.lower(), 8, BUILDER['title']])} -->"

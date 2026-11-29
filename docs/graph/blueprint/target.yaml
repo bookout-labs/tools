@@ -175,12 +175,15 @@ rules:
   skills: Load each skill whole at its pinned commit (item 5). No skill is cut to a line range.
   publication_halt: publication_unreconciled
   github_read_before_halt: >-
-    Before a saved halt caused solely by a GitHub read that gives no response or a server error, or by an observation
-    that does not yet confirm Foreman's own write, wait thirty seconds and make that read once more. If it confirms the
-    result, continue from that result.
-    Otherwise use the existing halt. A definitive answer, including a refusal or a missing required object, takes its
-    existing route immediately. Rate limits and the existing mergeability check keep their own handling. The runner's
-    start and wake reports have no saved halt. Never repeat a write to make the re-read.
+    Foreman talks to GitHub's API through one HTTP client per process. It keeps its connections open and uses the
+    run's App token until shortly before it expires. A GitHub call that gives no response, fails to connect or to
+    complete its TLS handshake, or answers with a server error (any 5xx, including an HTML error page) is made again
+    after waits of 2, 5, 15 and 30 seconds. When GitHub names a wait (Retry-After), Foreman waits that long instead.
+    A read is simply made again. A write is made again only after a read shows it did not land, and a write that a
+    read shows landed is adopted. An observation that does not yet confirm Foreman's own write is read again on the
+    same waits. If the last try still fails, the existing halt is used. A definitive answer, including a refusal or
+    a missing required object, takes its existing route immediately. Rate limits and the existing mergeability check
+    keep their own handling. The runner's start and wake reports have no saved halt.
   paths: >-
     A slice's file list is advisory (item 6). Each listed existing path must name a Git-tracked regular file in the pinned
     target_checkout tree. A listed path may be absent when the slice adds the file. Reject absolute paths, traversal, directories

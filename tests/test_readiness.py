@@ -1,5 +1,7 @@
 import tests
 
+from github_transport_fixture import patch_github, projected_github
+
 from contextlib import nullcontext
 import json
 from pathlib import Path
@@ -72,21 +74,19 @@ def stage_run(forge, workspace=None):
 
 
 class ReadinessTest(unittest.TestCase):
-    def test_unanswered_merge_read_waits_once_and_a_definitive_answer_does_not_wait(self):
+    def test_a_final_read_failure_halts_merge(self):
         merged = Observation(repo=REPO, pr=PullSnapshot.model_validate(
             {**READINESS, "state": "closed", "merged": True}), checks=[], outcome="ready", recovery="Merged.")
         unavailable = ForgeError("Bad gateway", 502)
         html_error = CommandFailed("invalid character '<' looking for beginning of value")
         for readings, stop, waits in (
-            ([unavailable, merged], "merged", 1),
-            ([unavailable, unavailable], "readiness_unavailable", 1),
-            ([html_error, merged], "merged", 1),
-            ([html_error, html_error], "readiness_unavailable", 1),
+            ([unavailable], "readiness_unavailable", 0),
+            ([html_error], "readiness_unavailable", 0),
             ([ForgeError("Missing PR", 404)], "readiness_unavailable", 0),
             ([ForgeError("Forbidden", 403)], "readiness_unavailable", 0),
             ([ForgeError("Rate limited", 403, rate_limited=True)], "readiness_unavailable", 0),
         ):
-            with self.subTest(readings=readings), patch("foreman.github.sleep") as sleep:
+            with self.subTest(readings=readings), patch("foreman.github_http.sleep") as sleep:
                 forge = Mock(**{"readiness.side_effect": readings})
                 result = merge.observe(REVIEWED, stage_run(forge))
                 self.assertEqual(result["stop"], stop)
@@ -232,13 +232,13 @@ class ReadinessTest(unittest.TestCase):
                   [{"event": "labeled", "created_at": "2026-11-22T09:00:00Z", "label": {"name": "Doing", "color": "1d76db"}},
                    {"event": "closed", "created_at": "2026-11-23T09:00:00Z", "label": None}]]
         for pages, latest in ((events, "2026-11-21T09:00:00+00:00"), ([[]], None)):
-            with self.subTest(latest=latest), patch.object(LiveForge, "_run_command", return_value=json.dumps(pages)) as command:
+            with self.subTest(latest=latest), projected_github(REPO, return_value=json.dumps(pages)) as command:
                 found = LiveForge().ready_labeled_at(REPO, 8)
                 self.assertEqual(found.isoformat() if found else None, latest)
                 self.assertEqual(command.call_args.args[1], ["gh", "api", f"repos/{REPO}/issues/8/events?per_page=100", "--paginate", "--slurp"])
         comment = {"id": 3, "body": "foreman stop", "user": {"login": "fixture-owner"}, "created_at": "2026-11-21T09:00:01Z",
                    "updated_at": "2026-11-24T09:00:00Z"}
-        with patch.object(LiveForge, "_run_command", return_value=json.dumps([[comment]])):
+        with projected_github(REPO, return_value=json.dumps([[comment]])):
             [record] = LiveForge().issue_comment_records(REPO, 8)
         self.assertEqual(record.created_at and record.created_at.isoformat(), "2026-11-21T09:00:01+00:00")
 
@@ -253,7 +253,7 @@ class ReadinessTest(unittest.TestCase):
                         return json.dumps({"id": "PR_12", "state": "OPEN",
                                            "mergeQueueEntry": {"id": "queue-12", "state": "QUEUED"} if queued else None})
                     return json.dumps([[]] if command[2].endswith("comments?per_page=100") else {"state": "closed"})
-                with patch.object(LiveForge, "_run_command", side_effect=reply):
+                with projected_github(REPO, side_effect=reply):
                     LiveForge().close_pull_request(REPO, 12, CANCELLATION)
                 dequeue = [["gh", "api", "graphql", "-f", "query=mutation($id:ID!) { dequeuePullRequest(input:{id:$id}) { clientMutationId } }",
                             "-f", "id=PR_12"]] if queued else []
@@ -278,7 +278,7 @@ class ReadinessTest(unittest.TestCase):
                             raise CommandFailed("gh: Pull request is not in the merge queue.", status=1)
                         return "{}"
                     return json.dumps({"id": "PR_12", "state": next(states), "mergeQueueEntry": {"id": "queue-12", "state": "QUEUED"}})
-                with patch.object(LiveForge, "_run_command", side_effect=reply):
+                with projected_github(REPO, side_effect=reply):
                     if raises:
                         with self.assertRaises(CommandFailed):
                             LiveForge().close_pull_request(REPO, 12, CANCELLATION)
@@ -304,7 +304,7 @@ class ReadinessTest(unittest.TestCase):
                 value = dict(commit=dict(sha=tip), protection=dict(required_status_checks=legacy or dict(checks=[], contexts=[])))
             return json.dumps(value)
         reply.reads = 0
-        with patch.object(LiveForge, "default_branch", return_value="main"), patch.object(LiveForge, "_view_pr", return_value=PullRequest.model_validate(PR)), patch.object(LiveForge, "_run_command", side_effect=reply):
+        with patch.object(LiveForge, "default_branch", return_value="main"), patch.object(LiveForge, "_view_pr", return_value=PullRequest.model_validate(PR)), projected_github(REPO, side_effect=reply):
             return LiveForge().readiness(REPO, 8, BRANCH, HEAD)
 
     def run_check(self, **changes):
@@ -415,13 +415,13 @@ class MergeWaitTest(WakeTest):
         snapshot = dict(id="PR_12", number=12, state="OPEN", headRefOid=HEAD, baseRefOid=BASE, baseRefName="main",
                         isDraft=False, autoMergeRequest=None, mergeQueueEntry=None)
         with (patch.object(self.github, "reconcile_merge", live.reconcile_merge),
-              patch.object(live, "_run_command", side_effect=[json.dumps(snapshot),
+              projected_github(REPO, side_effect=[json.dumps(snapshot),
                                 json.dumps({**snapshot, "state": "MERGED"})]) as read,
-              patch("foreman.github.sleep") as wait):
+              patch("foreman.github_http.sleep") as wait):
             waiting = self.walk([{"triage": "plan"}, {"implementation": "built"}, test_runner.APPROVE])
-            self.assertEqual((waiting["stop"], waiting["merge"].status), ("merge_pending", "armed"))
+            self.assertEqual((waiting["stop"], waiting["merge"].status), ("merge_pending", "armed"), waiting.get("halt_detail"))
             self.assertIn("MERGED. Waiting for GitHub to report the merge.", waiting["halt_detail"])
-            wait.assert_called_once_with(30)
+            wait.assert_called_once_with(2)
 
             self.github.queue_merges = True
             delivery = test_runner.pull_delivery(12, "closed")
@@ -432,7 +432,7 @@ class MergeWaitTest(WakeTest):
         self.assertEqual(read.call_count, 2)
         self.assertEqual(len(self.github.merge_calls), 1)
 
-    def test_unanswered_queue_snapshot_halts_after_two_reads(self):
+    def test_unanswered_queue_snapshot_halts_after_all_attempts(self):
         self.github.queue_merges = False
         live = LiveForge()
         page = "<!DOCTYPE html><html><title>Gateway &amp; Timeout</title><body>Omit this body.</body></html>"
@@ -442,13 +442,13 @@ class MergeWaitTest(WakeTest):
         state = {**REVIEWED, "merge": MergeState(status="armed", receipt=receipt.model_dump(mode="json"))}
         observation = Observation(repo=REPO, pr=PullSnapshot.model_validate(READINESS), checks=[], outcome="ready", recovery="Eligible")
         forge = Mock(**{"readiness.return_value": observation, "reconcile_merge": live.reconcile_merge})
-        with (patch("foreman.github.credentials.environment", return_value={"GH_TOKEN": "synthetic"}),
-              patch("foreman.github.subprocess.run", return_value=failure) as read,
-              patch("foreman.github.sleep") as wait):
+        with (patch("foreman.github.credentials.token", return_value="synthetic"),
+              patch_github(return_value=failure) as read,
+              patch("foreman.github_http.sleep") as wait):
             halted = merge.observe(state, stage_run(forge))
         self.assertEqual(halted["stop"], "readiness_unavailable")
-        self.assertEqual(read.call_count, 2)
-        wait.assert_called_once_with(30)
+        self.assertEqual(read.call_count, 5)
+        self.assertEqual([call.args[0] for call in wait.call_args_list], [2, 5, 15, 30])
         self.assertIn("GraphQL mergeQueueSnapshot (HTTP 504). Unexpected HTML response (Gateway & Timeout).", halted["halt_detail"])
         self.assertNotIn("Omit this body", halted["halt_detail"])
 

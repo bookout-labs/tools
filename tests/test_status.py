@@ -12,6 +12,8 @@ from unittest.mock import Mock, patch
 
 import yaml
 
+from github_transport_fixture import patch_github
+
 from foreman.config import load_config
 from foreman.delivery import LiveRun
 from foreman.github import DOING_LABEL, DONE_LABEL, NEEDS_ANSWER_LABEL, STOPPED_LABEL, ForgeError, LiveForge
@@ -141,7 +143,7 @@ class StatusTest(unittest.TestCase):
         workspace.create_branch = Mock(side_effect=WorkspaceError("#48 " + secret))
         dispatcher = CliWorker(root, lambda args, *unused: worker_reply(args, checker_reply(args) or {"triage": "plan"}), scratch_root=root.parent, containers=container_route)
         real_run = subprocess.run
-        with (patch("foreman.github.subprocess.run", side_effect=lambda args, **kwargs: gh(args, **kwargs) if args[0] == "gh" else real_run(args, **kwargs)),
+        with (patch_github(side_effect=lambda args, **kwargs: gh(args, **kwargs) if args[0] == "gh" else real_run(args, **kwargs)),
               patch.object(LiveForge, "app_installation", return_value="installed"), patch.object(LiveForge, "app_subscription", return_value=SUBSCRIBED)):
             for _ in range(2):
                 halted = run_live_delivery(repo="Example/Engine", issue=8, checkpoint=checkpoint, dispatcher=dispatcher,

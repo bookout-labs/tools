@@ -1,6 +1,8 @@
 """Live runner behavior with offline workers and forge doubles."""
 
 import tests
+
+from github_transport_fixture import projected_github
 from foreman.stages import STAGES
 
 from collections.abc import Callable
@@ -1296,8 +1298,8 @@ class Forge(FakeGitHub):
         return QueueSnapshot(id="PR_12", number=12, state="MERGED" if written and sys.argv[3] == "merged" else "OPEN",
             headRefOid=HEAD, baseRefOid=BASE, baseRefName="main", isDraft=False, autoMergeRequest=None,
             mergeQueueEntry={"id": "queue-crash", "state": "QUEUED"} if written else None)
-    def _run_command(self, repo, command):
-        assert command[1:3] == ["api", "graphql"] and "enablePullRequestAutoMerge" in command[4]
+    def _graphql(self, repo, model, query, variables, *, write):
+        assert write and "enablePullRequestAutoMerge" in query
         with Path("merges.log").open("a") as log:
             log.write("merge\n")
         os._exit(17)
@@ -2556,7 +2558,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
             }])
             self.assertEqual(halted["stop"], "publication_unreconciled")
             self.assertEqual(halted["halt_detail"], "GitHub does not show #101 blocking #102.")
-            sleep.assert_called_once_with(30)
+            sleep.assert_not_called()
             self.assertEqual(self.github.release_labels(), [])
             self.github.issue_labels[102].append("Ready")
             self.assertEqual(self.walk([], issue=102)["halt_detail"], "Planned blocker links are missing.")
@@ -3315,8 +3317,8 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.assertEqual(held["stop"], "merge_held")
         self.assertEqual(held["merge"].status, "not_armed")
         self.assertEqual(held["halt_detail"], f"could not read FOREMAN_MERGE_HOLD: {reason}")
-        self.assertIn("enablePullRequestAutoMerge", held["merge"].command[4])
-        self.assertEqual(held["merge"].command[-4:], ["-f", "id=<node-id>", "-f", f"head={HEAD}"])
+        self.assertIn("enablePullRequestAutoMerge", held["merge"].command[2])
+        self.assertEqual(json.loads(held["merge"].command[2])["variables"], {"id": "<node-id>", "head": HEAD})
         self.assertEqual(self.github.merge_calls, [])
         released = self.walk([])
         self.assertEqual(released["stop"], "merged")
@@ -3419,13 +3421,10 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
             code = main(["run", "delivery", "--repo", "Example/Target", "--request", "List items", "--dry-run"],
                         worker_runner=worker, live_run=LiveRun(self.github, FakeWorkspace(self.cwd)))
         self.assertEqual(code, 0)
-        self.assertIn(
-            "merge skipped (dry run): gh api graphql -f 'query=mutation($id:ID!, $head:GitObjectID!) { "
-            "enablePullRequestAutoMerge(input:{pullRequestId:$id, expectedHeadOid:$head}) { clientMutationId } }' "
-            "-f 'id=<node-id>' -f 'head=<sha>'\n"
-            "done merge_pending\nPR #1 at <sha>: dry run, so Foreman did not arm it.",
-            transcript(stdout.getvalue()),
-        )
+        rendered = transcript(stdout.getvalue())
+        self.assertIn("merge skipped (dry run): POST /graphql", rendered)
+        self.assertIn("enablePullRequestAutoMerge", rendered)
+        self.assertIn("done merge_pending\nPR #1 at <sha>: dry run, so Foreman did not arm it.", rendered)
         self.assertIn("pstack pin not checked (dry run)", stdout.getvalue())
         worker.assert_not_called()
         arm.assert_not_called()
@@ -4045,12 +4044,12 @@ class WakeTest(unittest.TestCase):
             elif "--method PATCH" in line:
                 log.append("close")
                 close(repo, int(command[2].rsplit("/", 1)[1]), texts[-1])
-            return json.dumps([[]] if "comments?per_page=100" in line else {"state": "closed"})
+            return json.dumps([[]] if "comments?per_page=100" in line else {"state": "closed", "id": 1})
 
         def closing(repo, number, text, *, observe=None):
             texts.append(text)
-            with patch.object(LiveForge, "_run_command", side_effect=reply):
-                LiveForge().close_pull_request(repo, number, text, observe=observe)
+            with projected_github(repo, side_effect=reply):
+                LiveForge().close_pull_request(repo, number, text)
         self.enterContext(patch.object(github, "pull_request_for", side_effect=lambda *a: log.append("read PR") or pull_request_for(*a)))
         self.enterContext(patch.object(github, "issue_comment_records",
                                        side_effect=lambda *a: log.append("read issue") or issue_comment_records(*a)))

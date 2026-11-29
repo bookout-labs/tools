@@ -21,7 +21,7 @@ from foreman.check_output import canonical_test_id
 from foreman.contracts import InvalidOutput
 from foreman.review_round import PASS_LABELS, history, accept
 from foreman.workspace import RelatedCheckout, Workspace, ReviewScope, WorktreeInspectionFailed, related_path
-from foreman.github import Forge, PullRequest, reread
+from foreman.github import Forge, PullRequest, reread_git
 from foreman.review_context import ReviewContext
 
 if TYPE_CHECKING:
@@ -331,13 +331,13 @@ def review_preparation(state: "DeliveryState", workspace: Workspace, forge: Forg
     past = history({"rounds": review_state.review_findings})
     pinned = (state.get("dispatch_plan") or {}).get("target")
     target = (PullRequest.model_validate(pinned) if pinned and past.open_round(head, pinned["baseRefOid"])
-              else reread(lambda: forge.review_target(repo, issue, branch, head)))
-    diff = reread(lambda: workspace.review_scope(target.baseRefOid, head))
+              else forge.review_target(repo, issue, branch, head))
+    diff = reread_git(lambda: workspace.review_scope(target.baseRefOid, head))
     review_pass = past.next_pass(target.headRefOid, target.baseRefOid)
     instruction = f"\n\n{PASS_LABELS[review_pass]}"
-    if review_pass == "a" and (parent := reread(lambda: forge.parent_issue(repo, issue))) is not None and parent.in_repo(repo):
+    if review_pass == "a" and (parent := forge.parent_issue(repo, issue)) is not None and parent.in_repo(repo):
         # Foreman wrote a child issue's text from the plan, so pass (a) also reads the parent issue's text (review's invariants).
-        asked = reread(lambda: forge.load_issue(repo, parent.number))
+        asked = forge.load_issue(repo, parent.number)
         instruction += f"\n\nParent issue #{parent.number} text:\n{asked['title']}\n\n{asked['body']}"
     instruction += f"\n\nGranted diff command:\n{diff.command}"
     if workspace.demonstrations is not None:
@@ -358,7 +358,7 @@ def review_projection(state: "DeliveryState", workspace: Workspace) -> tuple["De
         worker_state["review"] = ReviewState(review_run_id=review_state.review_run_id)
     base, head = target["baseRefOid"], target["headRefOid"]
     # A restored dispatch may have a saved plan before this process has observed the trees.
-    reread(lambda: workspace.review_scope(base, head))
+    reread_git(lambda: workspace.review_scope(base, head))
     context = workspace.review_context(base, head)
     if not (context.base.changed or context.head.changed):
         raise WorktreeInspectionFailed("Review requires changed paths.")

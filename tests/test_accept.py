@@ -292,6 +292,7 @@ class ReplacementCheckoutTest(PublicationFixture):
             "GIT_CONFIG_VALUE_0": f"https://github.com/{REPO}",
         }))
         self.enterContext(patch("foreman.cli.credentials.environment", return_value={**os.environ, "GH_TOKEN": "synthetic"}))
+        self.enterContext(patch("foreman.github.credentials.token", return_value="synthetic"))
         self.enterContext(patch("foreman.workspace.validate_remote", return_value=[]))
 
         results = []

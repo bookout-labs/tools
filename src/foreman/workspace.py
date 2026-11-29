@@ -32,7 +32,7 @@ from foreman.redaction import redact, register_test_values
 from foreman.review_context import ReviewContext, ReviewSide
 
 if TYPE_CHECKING:
-    from foreman.github import GitHubRead
+    from foreman.github import GitRead
 
 FULL_SHA = re.compile(r"[0-9a-fA-F]{40}")
 # How often a health command is asked again while its service comes up.
@@ -256,7 +256,7 @@ class Workspace(Protocol):
     def inspect(self) -> WorktreeState: ...
     def review_context(self, base: str, head: str) -> ReviewContext: ...
     def validate_origin(self, repo: str) -> None: ...
-    def pin_base(self, base: str, *, observe: "GitHubRead | None" = None) -> str: ...
+    def pin_base(self, base: str, *, observe: "GitRead | None" = None) -> str: ...
     def check_out_related(self, repo: str, branch: str) -> RelatedCheckout: ...
     def create_branch(self, branch: str, base: str, *, pinned: str = "") -> None: ...
     def refresh(self, branch: str, head: str) -> None: ...
@@ -600,7 +600,7 @@ class LiveWorkspace:
                 self._git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*", cwd=self.clone)
         self._urls = self._validate_remote(repo)
 
-    def base_head(self, base: str, *, observe: "GitHubRead | None" = None) -> str:
+    def base_head(self, base: str, *, observe: "GitRead | None" = None) -> str:
         """Fetch the base branch and return its head."""
         base_ref = f"refs/remotes/origin/{base}"
 
@@ -614,7 +614,7 @@ class LiveWorkspace:
             observe(fetch)
         return os.fsdecode(self._git("rev-parse", "--verify", f"{base_ref}^{{commit}}", cwd=self._home)).strip()
 
-    def pin_base(self, base: str, *, observe: "GitHubRead | None" = None) -> str:
+    def pin_base(self, base: str, *, observe: "GitRead | None" = None) -> str:
         with self._shared():
             pinned = self.base_head(base, observe=observe)
             if self.clone is not None:

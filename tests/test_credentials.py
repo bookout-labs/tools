@@ -3,7 +3,6 @@ import tests
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timezone
-from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -11,8 +10,8 @@ from threading import Event
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import MagicMock, patch
-from urllib.error import HTTPError
+from unittest.mock import patch
+import httpx
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -22,6 +21,7 @@ from foreman.adapters import Outcome
 from foreman.dispatch import DispatchRun
 from foreman.credentials import AppCredentials, CredentialFailure, GIT_AUTH, TOKEN_MARGIN
 from foreman.github import CommandFailed, LiveForge
+from foreman.github_http import CommandTimedOut, request as http_request
 from foreman.redaction import redact
 from foreman.workspace import LiveWorkspace, WorktreeInspectionFailed
 
@@ -40,15 +40,13 @@ class CredentialFixture(unittest.TestCase):
         self.stack.enter_context(patch.dict(os.environ, FOREMAN_APP_ID='1',
                                            FOREMAN_APP_KEY_PATH=str(path), GH_TOKEN='personal'))
         self.clock = self.stack.enter_context(patch('foreman.credentials.time.time', return_value=1000))
-        self.http = self.stack.enter_context(patch('foreman.credentials.urlopen'))
-        def respond(request, timeout):
+        self.http = self.stack.enter_context(patch('foreman.credentials.request'))
+        def respond(method, path, *, token, payload=None):
             # GitHub names the installation for a repository, then mints that installation's token.
-            body = {'id': 2} if request.full_url.endswith('/installation') else {
+            body = {'id': 2} if path.endswith('/installation') else {
                 'token': 'ghs_' + 'a' * 36,
                 'expires_at': datetime.fromtimestamp(self.clock.return_value + 3600, timezone.utc).isoformat()}
-            response = MagicMock()
-            response.__enter__.return_value.read.return_value = json.dumps(body).encode()
-            return response
+            return httpx.Response(200, json=body, request=httpx.Request(method, "https://api.github.com/" + path))
         self.http.side_effect = self.respond = respond
         self.owner = AppCredentials()
 
@@ -58,31 +56,26 @@ class CredentialsTest(CredentialFixture):
         with ThreadPoolExecutor(max_workers=8) as pool:
             values = list(pool.map(self.owner.environment, ['org/repo'] * 20))
         self.assertEqual(self.http.call_count, 2)
-        self.assertEqual(self.http.call_args_list[0].args[0].full_url, 'https://api.github.com/repos/org/repo/installation')
-        self.assertEqual(self.http.call_args.args[0].full_url, 'https://api.github.com/app/installations/2/access_tokens')
+        self.assertEqual(self.http.call_args_list[0].args[1], 'repos/org/repo/installation')
+        self.assertEqual(self.http.call_args.args[1], 'app/installations/2/access_tokens')
         self.assertTrue(all(value['GH_TOKEN'] != 'personal' for value in values))
-        request = self.http.call_args.args[0]
-        self.assertEqual(json.loads(request.data), {'repositories': ['repo']})
-        self.assertEqual(jwt.decode(request.headers['Authorization'].split()[1], self.key,
+        request = self.http.call_args.kwargs
+        self.assertEqual(request["payload"], {'repositories': ['repo']})
+        self.assertEqual(jwt.decode(request["token"], self.key,
                                     algorithms=['RS256'], options={'verify_exp': False})['iss'], '1')
         self.clock.return_value = 4601 - TOKEN_MARGIN
         self.owner.environment('org/repo')
         self.owner.environment('org/other')
         self.assertEqual(self.http.call_count, 6)
-        self.assertEqual(json.loads(self.http.call_args.args[0].data), {'repositories': ['other']})
+        self.assertEqual(self.http.call_args.kwargs["payload"], {'repositories': ['other']})
 
     def test_fail_closed_and_sanitize_library_failures(self):
-        for error, expected in [(TimeoutError('private material'), 'no answer'),
-                                (HTTPError('', 401, 'secret', {}, None), 'unauthorized'),
-                                (HTTPError('', 403, 'secret', {}, None), 'permission'),
-                                (HTTPError('', 404, 'secret', {}, None), 'not installed on org/repo'),
-                                (HTTPError('', 422, 'secret', {}, None), 'scope'),
-                                (HTTPError('', 503, 'secret', {}, None), 'unavailable'),
-                                (HTTPError('', 403, 'secret', {'Retry-After': '30'}, None), 'rate limit')]:
+        for status, expected in [(None, "timed out"), (401, "unauthorized"), (403, "permission"),
+                                 (404, "not installed on org/repo"), (422, "scope"), (503, "unavailable")]:
+            error = CommandTimedOut("GET /repos/org/repo/installation") if status is None else CommandFailed("failure", status)
             self.http.side_effect = error
-            with self.assertRaisesRegex(CredentialFailure, expected) as caught:
-                self.owner.environment('org/repo')
-            self.assertNotIn('private material', str(caught.exception))
+            with patch("foreman.github_http.sleep"), self.assertRaisesRegex(CredentialFailure, expected):
+                self.owner.environment("org/repo")
         with patch.dict(os.environ, FOREMAN_APP_KEY_PATH=str(Path(os.environ['FOREMAN_APP_KEY_PATH']).with_name('missing.pem'))):
             with self.assertRaisesRegex(CredentialFailure, 'unavailable'):
                 self.owner.environment('org/repo')
@@ -92,26 +85,49 @@ class CredentialsTest(CredentialFixture):
         with patch.dict(os.environ, FOREMAN_APP_ID=''):
             self.assertIsNone(self.owner.environment('org/repo'))
 
-    def test_gh_command_uses_app_environment_and_preserves_argv(self):
-        with patch('foreman.github.credentials', self.owner), patch('foreman.github.subprocess.run') as run:
-            run.return_value = subprocess.CompletedProcess([], 0, '{}', '')
-            for command in [['gh', 'api', 'repos/org/repo/issues'], ['gh', 'api', 'graphql'],
-                            ['gh', 'api', '--method', 'GET', '/repos/org/repo']]:
-                LiveForge()._run_command('org/repo', command)
-                self.assertEqual(run.call_args.args[0], command)
-                self.assertTrue(run.call_args.kwargs['env']['GH_TOKEN'].startswith('ghs_'))
-            run.return_value = subprocess.CompletedProcess([], 1, '', 'HTTP 401')
-            with self.assertRaisesRegex(CommandFailed, 'unauthorized'):
-                LiveForge()._run_command('org/repo', command)
+    def test_forge_uses_the_cached_app_token_and_invalidates_it_on_401(self):
+        with patch("foreman.github.credentials", self.owner), patch("foreman.github.request") as send:
+            forge = LiveForge()
+            for _ in range(2):
+                self.assertTrue(forge.has_label("org/repo", "Ready"))
+                self.assertEqual(send.call_args.args, ("GET", "repos/org/repo/labels/Ready"))
+                self.assertEqual(send.call_args.kwargs["token"], "ghs_" + "a" * 36)
+            self.assertEqual(self.http.call_count, 2)
+            send.side_effect = CommandFailed("bad credentials", 401)
+            with self.assertRaisesRegex(CommandFailed, "unauthorized"):
+                forge.has_label("org/repo", "Ready")
+            self.assertEqual(self.owner.known_values(), ())
+
+    def test_a_retry_after_wait_refreshes_an_expired_app_token(self):
+        self.owner.token("org/repo")
+        self.clock.return_value = 4600 - TOKEN_MARGIN - 1
+
+        def wait(seconds):
+            self.clock.return_value += seconds
+
+        unavailable = CommandFailed("server error", 503, retry_after=TOKEN_MARGIN + 2)
+        with (patch("foreman.github.credentials", self.owner),
+              patch("foreman.github.request", side_effect=[unavailable, httpx.Response(200)]),
+              patch("foreman.github_http.sleep", side_effect=wait)):
+            self.assertTrue(LiveForge().has_label("org/repo", "Ready"))
+        self.assertEqual(self.http.call_count, 4)
 
     def test_app_token_error_names_the_failed_rest_call_and_keeps_the_html_title(self):
         page = b"<!DOCTYPE html><html><title>Gateway Timeout</title><body>Omit this body.</body></html>"
-        self.http.side_effect = [self.respond(MagicMock(full_url="/installation"), 15),
-                                 HTTPError("", 504, "Gateway Timeout", {"Content-Type": "text/html"}, BytesIO(page))]
-        with self.assertRaises(CredentialFailure) as caught:
-            self.owner.environment("org/repo")
-        self.assertEqual(str(caught.exception),
-                         "POST /app/installations/2/access_tokens (HTTP 504). Unexpected HTML response (Gateway Timeout).")
+        with patch("foreman.credentials.request", wraps=http_request), \
+             patch("foreman.github_http.client.request") as send:
+            def reply(method, path, **kwargs):
+                request = httpx.Request(method, "https://api.github.com/" + path, headers=kwargs["headers"])
+                if path.endswith("/installation"):
+                    return httpx.Response(200, request=request, json={"id": 2})
+                return httpx.Response(504, request=request, content=page, headers={"Content-Type": "text/html"})
+            send.side_effect = reply
+            with self.assertRaises(CredentialFailure) as caught:
+                self.owner.environment("org/repo")
+        self.assertIn("POST /app/installations/2/access_tokens (HTTP 504). Unexpected HTML response (Gateway Timeout).",
+                      str(caught.exception))
+        self.assertNotIn("Omit this body", str(caught.exception))
+        self.assertEqual(send.call_count, 2)
 
     def test_git_rejects_other_transport_and_uses_run_repository(self):
         with patch('foreman.workspace.credentials', self.owner), patch('foreman.workspace.subprocess.run') as run:
@@ -133,7 +149,7 @@ class CredentialsTest(CredentialFixture):
             self.assertIn('protocol.allow=never', command)
             self.assertIn('protocol.https.allow=always', command)
             self.assertEqual(run.call_args.kwargs['env']['GIT_ALLOW_PROTOCOL'], 'https')
-            self.assertEqual(json.loads(self.http.call_args.args[0].data), {'repositories': ['repo']})
+            self.assertEqual(self.http.call_args.kwargs["payload"], {'repositories': ['repo']})
 
     def test_git_error_classification_and_invalidation(self):
         with patch('foreman.workspace.credentials', self.owner), patch('foreman.workspace.subprocess.run') as run:
@@ -182,12 +198,6 @@ class CredentialsTest(CredentialFixture):
                 self.assertNotIn('c3lud', clean)
                 self.assertNotIn('p%40ss', clean)
                 self.assertNotEqual(secret, clean)
-                with patch('foreman.github.credentials', self.owner), patch('foreman.github.subprocess.run') as run:
-                    run.return_value = subprocess.CompletedProcess([], 1, '', secret)
-                    with self.assertRaises(CommandFailed) as caught:
-                        LiveForge()._run_command('org/repo', ['gh', 'api', 'repos/org/repo/issues'])
-                    self.assertNotIn(secret, str(caught.exception))
-
     def test_helper_overrides_cached_personal_credentials(self):
         result = subprocess.run(['git', '-c', 'credential.helper=!echo password=personal', *GIT_AUTH,
                                  'credential', 'fill'], input='protocol=https\nhost=github.com\n\n',
@@ -208,11 +218,9 @@ class CredentialsTest(CredentialFixture):
     def test_command_stderr_keeps_shas(self):
         detail = 'expected head 3f786850e387550fdab836ed7e6dc881de23001b got a94a8fe5ccb19ba61c4c0873d391e987982fbbd3'
         with patch.dict(os.environ, FOREMAN_APP_ID=''), patch('subprocess.run') as run:
-            for operation in [lambda: LiveForge()._run_command('org/repo', ['gh', 'api', 'repos/org/repo']),
-                              lambda: LiveWorkspace(Path.cwd())._git('ls-remote', 'origin')]:
-                run.return_value = subprocess.CompletedProcess([], 1, '', detail)
-                with self.assertRaisesRegex(RuntimeError, detail):
-                    operation()
+            run.return_value = subprocess.CompletedProcess([], 1, b"", detail.encode())
+            with self.assertRaisesRegex(RuntimeError, detail):
+                LiveWorkspace(Path.cwd())._git("ls-remote", "origin")
 
     def test_cached_repo_does_not_wait_for_another_repos_mint(self):
         self.owner.environment('org/repo')
@@ -221,7 +229,7 @@ class CredentialsTest(CredentialFixture):
             entered.set()
             release.wait(2)
             return self.respond(*args, **kwargs)
-        with patch('foreman.credentials.urlopen', side_effect=blocked), ThreadPoolExecutor(max_workers=2) as pool:
+        with patch('foreman.credentials.request', side_effect=blocked), ThreadPoolExecutor(max_workers=2) as pool:
             mint = pool.submit(self.owner.environment, 'org/other')
             self.assertTrue(entered.wait(1))
             try:

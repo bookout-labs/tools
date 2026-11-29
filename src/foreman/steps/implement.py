@@ -14,7 +14,8 @@ from foreman.config import family
 from foreman.contract import CONTRACT_PATH
 from foreman.dispatch import DISPATCH
 from foreman.finding import describe_weight
-from foreman.github import ForgeError, PublishedPullRequest, reread
+from foreman.github import ForgeError, PublishedPullRequest, reread_git
+from foreman.github_http import observe_write
 from foreman.outcomes import Halt, stopped
 from foreman.proof import batch_tests, digest, needs_tests, recorded_batch_tests, rejected, survived, weakened
 from foreman.redaction import redact
@@ -308,10 +309,10 @@ def publish(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return stopped(Halt.publish_failed, "Restore the clean delivery branch at its checked commit before publishing.")
     try:
         # A write from an interrupted attempt may have landed, so an unreadable observation stays unresolved.
-        remote = reread(lambda: workspace.remote_head(branch))
+        remote = reread_git(lambda: workspace.remote_head(branch))
         # The attempt parent and its ancestors fast-forward. Any other remote head moved.
         moved = remote is not None and remote not in {work.attempt_head, head} and not workspace.contains_commit(head, remote)
-        pr = reread(read_pr) if moved else None
+        pr = read_pr() if moved else None
     except (WorkspaceError, ForgeError) as exc:
         return stopped(Halt.publication_unreconciled, f"The remote branch or pull request could not be read ({exc}).")
     if moved:
@@ -333,14 +334,14 @@ def publish(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             workspace.push(branch, repo)
         except WorkspaceError as exc:
             try:
-                remote = reread(lambda: workspace.remote_head(branch),
+                remote = reread_git(lambda: workspace.remote_head(branch),
                                 lagging=(lambda sha: sha != head) if isinstance(exc.__cause__, TimeoutExpired) else None)
             except WorkspaceError:
                 return stopped(Halt.publication_unreconciled, f"The push failed ({exc}) and the remote branch could not be read.")
             if remote != head:
                 return stopped(Halt.publish_failed, str(exc))
     try:
-        pr = reread(read_pr, lagging=stale)
+        pr = observe_write(read_pr, lagging=stale)
     except ForgeError as exc:
         return stopped(Halt.publication_unreconciled, f"The pull request could not be read ({exc}).")
     if pr is None:
@@ -358,7 +359,8 @@ def publish(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                 return stopped(Halt.publish_failed, str(exc))
             error = exc
         try:
-            pr = reread(read_pr, lagging=lambda seen: stale(seen) or (seen is None and (error is None or error.unanswered)))
+            pr = (observe_write(read_pr, lagging=lambda seen: stale(seen) or seen is None)
+                  if error is None else read_pr())
         except ForgeError as exc:
             return stopped(Halt.publication_unreconciled, f"The pull request could not be observed after opening it ({error or exc}).")
         if pr is None:

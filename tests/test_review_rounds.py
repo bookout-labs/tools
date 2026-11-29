@@ -83,21 +83,21 @@ def review_trees(*, fix_items=False):
 class MergeReadbackForge(FakeGitHub, LiveForge):
     arm_auto_merge = LiveForge.arm_auto_merge
 
-    def _run_command(self, repo, command, **kwargs):
-        if command[1:3] == ["api", "graphql"] and "enablePullRequestAutoMerge" in command[4]:
-            head = self.target.headRefOid
-            if command[5:] != ["-f", f"id=PR_{self.target.number}", "-f", f"head={head}"]:
-                raise AssertionError("Merge command did not bind the published PR head")
+    def _graphql(self, repo, model, query, variables, *projection, write=False):
+        head = self.target.headRefOid
+        if write and "enablePullRequestAutoMerge" in query:
+            if variables != {"id": f"PR_{self.target.number}", "head": head}:
+                raise AssertionError("Merge request did not bind the published PR head")
             self.merge_calls.append((repo, int(self.target.headRefName.split("-")[0]), self.target.headRefName, head))
-            return ""
-        if command[1:3] == ["api", "graphql"] and f"number={self.target.number}" in command:
-            return json.dumps({
-                "id": f"PR_{self.target.number}", "number": self.target.number, "headRefOid": self.target.headRefOid,
+            return model.model_validate({"data": {}})
+        if variables.get("number") == self.target.number:
+            return model.model_validate({
+                "id": f"PR_{self.target.number}", "number": self.target.number, "headRefOid": head,
                 "baseRefOid": self.base, "baseRefName": self.target.baseRefName, "isDraft": False,
                 "state": "MERGED" if self.merge_calls else "OPEN",
                 "autoMergeRequest": None, "mergeQueueEntry": None,
             })
-        raise AssertionError(f"Unexpected GitHub command: {command}")
+        raise AssertionError(f"Unexpected GitHub operation: {query}")
 
     def review_target(self, *args):
         self.target = super().review_target(*args)
