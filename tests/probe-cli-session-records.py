@@ -4,19 +4,24 @@
     uv run python tests/probe-cli-session-records.py claude-adapter   # five calls through ClaudeAdapter.command
     uv run python tests/probe-cli-session-records.py claude-fork-cap  # #446: a parent and three capped forks
     uv run python tests/probe-cli-session-records.py codex    # on-disk rollouts, field names only
+    uv run python tests/probe-cli-session-records.py codex-adapter  # two routed calls and one terminal error
     uv run python tests/probe-cli-session-records.py grok     # on-disk sessions, field names only
 
 Captures go to tests/fixtures/<cli>/session-record/. A real session's record yields only file names and field names.
 A probe's own session, made from a synthetic prompt, also yields byte counts and token counts. No text is recorded.
+The codex-adapter mode requires an authenticated scratch CODEX_HOME. It keeps commands and raw streams in .scratch.*.
 """
 from collections.abc import Generator, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, suppress
 from decimal import Decimal
 import fcntl
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
+import select
+import shlex
 import signal
 import subprocess
 import sys
@@ -25,14 +30,16 @@ import time
 from uuid import uuid4
 
 from foreman._raw import is_dict, is_list
-from foreman.adapters import Call, Outcome, Session
+from foreman.adapters import Call, ExecRoute, Outcome, Session
 from foreman.adapters.claude import ClaudeAdapter
+from foreman.adapters.codex import CodexAdapter
 from foreman.config import ModelSpec
 from foreman.usd import BudgetUsd
-from foreman.worker import git_dirs
+from foreman.worker import git_dirs, git_reads
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = "claude-haiku-5-5"
+CODEX_MODEL = "gpt-6.2-sol-high"
 # Discriminators are schema labels, so their values are kept when they look like one.
 LABELS = ("type", "subtype", "payload.type", "message.role", "message.stop_reason", "stopReason", "params.update.sessionUpdate")
 LABEL = re.compile(r"[A-Za-z_.-]{1,40}")
@@ -345,7 +352,7 @@ with open(prompt) as stdin, open(answer, "w") as stdout, open(answer + ".stderr"
 """
 
 
-def adapter_layout(base: Path, edit: bool) -> tuple[ClaudeAdapter, Path, Path, Path]:
+def checkout_layout(base: Path, edit: bool) -> tuple[Path, Path, Path]:
     """A committed checkout, an attempt directory with its scratch, and an answers directory outside both."""
     checkout, attempt, answers = base / "checkout", base / "attempt", base / "answers"
     for folder in (checkout, attempt, answers):
@@ -355,7 +362,11 @@ def adapter_layout(base: Path, edit: bool) -> tuple[ClaudeAdapter, Path, Path, P
         subprocess.run(["git", *git_args], cwd=checkout, check=True)
     if edit:
         (attempt / "scratch").mkdir()
-    return ClaudeAdapter(ModelSpec.parse(MODEL)), checkout, attempt, answers
+    return checkout, attempt, answers
+
+
+def adapter_layout(base: Path, edit: bool) -> tuple[ClaudeAdapter, Path, Path, Path]:
+    return ClaudeAdapter(ModelSpec.parse(MODEL)), *checkout_layout(base, edit)
 
 
 def adapter_call(prompt: str, checkout: Path, attempt: Path, *, edit: bool, resume: Session | None = None,
@@ -532,6 +543,146 @@ def claude_adapter() -> None:
     save("claude", "adapter-report.json", report)
 
 
+CODEX_STAND_IN = """
+import fcntl, json, os, sys
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from foreman import worker
+from foreman.adapters.codex import CodexAdapter
+from foreman.process_group import owned_group, signals_end_foreman
+
+new_file = iter(("stdin", "answer.jsonl", "stderr"))
+answers, cwd, args = Path(sys.argv[1]), Path(sys.argv[2]), json.loads(sys.argv[3])
+worker.tempfile = SimpleNamespace(TemporaryFile=lambda *a, **kw: (answers / next(new_file)).open("w+", encoding="utf-8"))
+@contextmanager
+def observe_group(*args, **kwargs):
+    with owned_group(*args, **kwargs) as process:
+        (answers / "codex.pid").write_text(str(process.pid))
+        yield process
+
+worker.owned_group = observe_group
+with (answers / "issue.lock").open("a") as lock, signals_end_foreman():
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    worker.worker_lock.set(lock.fileno())
+    (answers / "launcher.pid").write_text(str(os.getpid()))
+    result = worker.run_worker_command(args, cwd, {**CodexAdapter.env, "TMPDIR": sys.argv[4]})
+    raise SystemExit(result.returncode)
+"""
+
+
+def codex_capture(base: Path, how: str) -> dict[str, object]:
+    base.mkdir()
+    checkout, attempt, answers = checkout_layout(base, edit=True)
+    answer, lock = answers / "answer.jsonl", answers / "issue.lock"
+    fifo = attempt / "scratch" / "started.fifo"
+    report: dict[str, object] = {}
+    container = ""
+    launcher = None
+    job = ""
+    try:
+        route = None
+        prompt = "Return the answer finished."
+        if how != "error":
+            os.mkfifo(fifo)
+            docker = ["docker", "run", "-d", "--rm", "--init", "--network", "none",
+                      "-v", f"{checkout}:{checkout}", "-v", f"{attempt / 'scratch'}:{attempt / 'scratch'}",
+                      "debian:bookworm-slim", "sleep", "infinity"]
+            container = subprocess.check_output(docker, text=True, timeout=30).strip()
+            report["container_command"] = shlex.join(docker)
+            command = f'printf "%s\\n" "$$" > {shlex.quote(str(fifo))}; sleep 20; echo done'
+            route = ExecRoute(container, checkout, 45)
+            prompt = f"Use the Foreman exec tool to run exactly this command once, then return the answer finished:\n{command}"
+        call = Call(prompt, SCHEMA, edit=route is not None, route=route, temp_dir=attempt, git_dirs=git_reads(checkout))
+        adapter = CodexAdapter(ModelSpec.parse("gpt-foreman-probe-nonexistent" if how == "error" else CODEX_MODEL))
+        args = adapter.command(call)
+        report["command"] = shlex.join(args) + f" > {shlex.quote(str(answer))}"
+        launch_args = [sys.executable, "-c", CODEX_STAND_IN, str(answers), str(checkout), json.dumps(args), str(call.scratch)]
+        if how == "launchd":
+            job_label = f"labs.bookout.foreman-codex-probe.{uuid4().hex}"
+            plist = answers / "probe.plist"
+            plist.write_bytes(plistlib.dumps({
+                "Label": job_label, "ProgramArguments": launch_args, "RunAtLoad": True,
+                "EnvironmentVariables": {name: os.environ[name] for name in ("PATH", "CODEX_HOME")},
+                "StandardErrorPath": str(answers / "launcher.stderr"),
+            }))
+            domain = f"gui/{os.getuid()}"
+            subprocess.run(["launchctl", "bootstrap", domain, str(plist)], check=True, timeout=30)
+            job = f"{domain}/{job_label}"
+        else:
+            launcher = subprocess.Popen(launch_args)
+        if how == "error":
+            assert launcher is not None
+            report["observed_exit"] = launcher.wait(timeout=90)
+        else:
+            # The FIFO is opened on both sides inside Docker's VM. Its writer is the actual routed shell.
+            started = ["docker", "exec", container, "cat", str(fifo)]
+            try:
+                child = int(subprocess.check_output(started, text=True, timeout=75))
+            except subprocess.TimeoutExpired:
+                report["probe_error"] = "Routed command never reached its start FIFO"
+            else:
+                launcher_pid = int((answers / "launcher.pid").read_text())
+                cli_pid = int((answers / "codex.pid").read_text())
+                report["lock_pids_during_command"] = sorted(holders(lock))
+                report["launcher_pid"], report["codex_pid"] = launcher_pid, cli_pid
+                report["container_shell_fds"] = subprocess.check_output(
+                    ["docker", "exec", container, "ls", "-l", f"/proc/{child}/fd"], text=True, timeout=5)
+                report["bytes_before_stop"] = answer.stat().st_size
+                with closing(select.kqueue()) as exited:
+                    exited.control([select.kevent(cli_pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD,
+                                                  fflags=select.KQ_NOTE_EXIT)], 0)
+                    if launcher is not None:
+                        launcher.kill()
+                        report["launcher_exit"] = launcher.wait(timeout=10)
+                    else:
+                        stop = ["launchctl", "bootout", job]
+                        subprocess.run(stop, check=True, timeout=30)
+                        report["stop_command"] = shlex.join(stop)
+                        job = ""
+                    report["after_stop"] = {"launcher": state(launcher_pid), "codex": state(cli_pid),
+                                            "lock_held": lock_held(lock), "bytes": answer.stat().st_size}
+                    report["lock_release_seconds"] = wait_for_lock(lock, 90)
+                    report["codex_at_lock_release"] = state(cli_pid)
+                    report["bytes_at_lock_release"] = answer.stat().st_size
+                    if not exited.control([], 1, 90):
+                        with suppress(ProcessLookupError):
+                            os.killpg(cli_pid, signal.SIGKILL)
+                        report["probe_error"] = "Codex did not exit within the capture deadline"
+        stdout = answer.read_text(encoding="utf-8")
+        outcome = adapter.read(subprocess.CompletedProcess(args, 0, stdout, ""), call)
+        try:
+            report["events"] = [label(json.loads(line)) for line in stdout.splitlines() if line.strip()]
+            report["file"] = shape(answer, sizes=True)
+        except json.JSONDecodeError:
+            report["file"] = {"bytes": answer.stat().st_size, "invalid_jsonl": True}
+        report["adapter_read_without_exit_status"] = {
+            "kind": outcome.kind, "output": outcome.output, "detail": outcome.detail,
+            "usage": outcome.usage.model_dump() if outcome.usage else None,
+        }
+        return report
+    finally:
+        if launcher is not None and launcher.poll() is None:
+            launcher.terminate()
+            launcher.wait(timeout=10)
+        if job:
+            subprocess.run(["launchctl", "bootout", job], check=True, timeout=30)
+        if container:
+            subprocess.run(["docker", "stop", container], check=True, timeout=30, stdout=subprocess.DEVNULL)
+
+
+def codex_adapter() -> None:
+    home = Path(os.environ["CODEX_HOME"]).resolve()
+    assert home.is_relative_to(ROOT) and home.relative_to(ROOT).parts[0].startswith(".scratch."), "Use a scratch Codex home"
+    scratch = Path(tempfile.mkdtemp(dir=ROOT, prefix=".scratch."))
+    print(scratch, flush=True)
+    for how in sys.argv[2:] or ("crash", "error", "launchd"):
+        assert how in ("crash", "error", "launchd"), f"Unknown Codex capture: {how}"
+        report = codex_capture(scratch / how, how)
+        report["cli"] = subprocess.check_output(["codex", "--version"], text=True).strip()
+        (scratch / f"{how}.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+
 # Codex and Grok: records already on disk ------------------------------------------------------------------------------
 
 def merge(shapes: list[dict[str, object]], focus: tuple[str, ...]) -> dict[str, object]:
@@ -585,4 +736,5 @@ def grok(count: int = 40) -> None:
 
 
 if __name__ == "__main__":
-    {"claude": claude, "claude-adapter": claude_adapter, "claude-fork-cap": claude_fork_cap, "codex": codex, "grok": grok}[sys.argv[1]]()
+    {"claude": claude, "claude-adapter": claude_adapter, "claude-fork-cap": claude_fork_cap,
+     "codex": codex, "codex-adapter": codex_adapter, "grok": grok}[sys.argv[1]]()
