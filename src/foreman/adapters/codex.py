@@ -147,9 +147,12 @@ class CodexAdapter:
             if call.route is None:
                 raise CapabilityUnavailable("Codex: the call has no attempt container to run its commands in")
             server = call.route.server()
+            # Give the server one second to return its result after the command hits the contract deadline.
+            tool_timeout = call.route.seconds + 1
             policy += ["--disable", "shell_tool", "--disable", "unified_exec",
                        "-c", f"mcp_servers.foreman.command={json.dumps(server['command'])}",
                        "-c", f"mcp_servers.foreman.args={json.dumps(server['args'])}",
+                       "-c", f"mcp_servers.foreman.tool_timeout_sec={tool_timeout}",
                        "-c", 'mcp_servers.foreman.tools.exec.approval_mode="approve"']
         effort = ["-c", f"model_reasoning_effort={self.model.effort}"] if self.model.effort else []
         # Every call keeps its rollout so a quota stop can be charged what it used. Dispatch names the session a call

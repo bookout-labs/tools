@@ -5,14 +5,16 @@ from functools import partial
 import json
 import os
 from pathlib import Path
+from queue import Queue
 import unittest
 import re
 import sys
+from threading import Event
 import tomllib
 from tempfile import TemporaryDirectory
 import subprocess
 from subprocess import CompletedProcess
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from foreman.adapters import Call, CapabilityUnavailable, ExecRoute, Outcome
 from foreman.adapters.claude import EXEC_TOOL, ClaudeAdapter
@@ -329,7 +331,54 @@ class PermissionsTest(unittest.TestCase):
         # The tool's one route to the container is docker exec in the checkout.
         with patch("foreman.container.stream", return_value=0) as streamed:
             exec_tool.run(exec_tool.DockerHost(), "container-1", Path("/checkout"), 1800, (), "npm test")
-        self.assertEqual(streamed.call_args.args[0], ["docker", "exec", "--workdir", "/checkout", "container-1", "sh", "-c", "npm test"])
+        args = streamed.call_args.args[0]
+        self.assertEqual(args[:6], ["docker", "exec", "--workdir", "/checkout", "--interactive", "container-1"])
+        self.assertEqual(args[-1], "npm test")
+
+    def test_exec_server_cancels_queued_calls_and_waits_for_active_cleanup(self):
+        started = Event()
+        stopped = Event()
+        replies = Queue()
+
+        def run(name, command, *, cwd, log, timeout, cancel):
+            if command == "slow":
+                cancel.add_done_callback(lambda _: stopped.set())
+                started.set()
+                return 137 if stopped.wait(5) else 0
+            else:
+                log("quick output")
+            return 0
+
+        def request(request_id, command):
+            return json.dumps({"jsonrpc": "2.0", "id": request_id, "method": "tools/call",
+                               "params": {"name": "exec", "arguments": {"command": command}}})
+
+        def cancel(request_id):
+            return json.dumps({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": request_id}})
+
+        def requests():
+            yield request(1, "slow")
+            self.assertTrue(started.wait(5))
+            yield request(2, "cancelled")
+            yield cancel(2)
+            yield request(3, "quick")
+            yield cancel(1)
+            for request_id in (3, 4):
+                quick = replies.get(timeout=5)
+                self.assertEqual(quick["id"], request_id)
+                self.assertFalse(quick["result"]["isError"])
+                self.assertIn("quick output", quick["result"]["content"][0]["text"])
+                if request_id == 3:
+                    yield request(4, "quick")
+                    yield cancel(3)
+
+        host = Mock(run=Mock(side_effect=run))
+        output = Mock(write=lambda line: replies.put(json.loads(line)))
+        with patch.object(sys, "stdin", requests()), patch.object(sys, "stdout", output):
+            exec_tool.main(["container-1", "/checkout", "600"], host)
+        self.assertTrue(stopped.is_set())
+        self.assertEqual([(call.args[1], call.kwargs["timeout"]) for call in host.run.call_args_list],
+                         [("slow", 600), ("quick", 600), ("quick", 600)])
 
     def test_grok_fails_before_launch_for_editing_and_readonly(self):
         from unittest.mock import Mock, patch
@@ -374,6 +423,7 @@ class PermissionsTest(unittest.TestCase):
                             self.assertEqual(disabled, ['shell_tool', 'unified_exec'])
                             foreman = servers['mcp_servers']['foreman']
                             self.assertEqual((foreman['command'], foreman['args'][:3]), (sys.executable, ['-m', 'foreman.exec_tool', 'container-1']))
+                            self.assertEqual(foreman['tool_timeout_sec'], 1801)
                             self.assertEqual(foreman['tools'], {'exec': {'approval_mode': 'approve'}})
                         events = codex_events()
                         events[-2:-2] = [{'type': 'item.completed', 'item': {'type': 'command_execution', 'command': DIFF,
@@ -385,6 +435,14 @@ class PermissionsTest(unittest.TestCase):
                     args = adapter.command(Call('probe', '{}', stage == 'implement', root, read_roots=roots, drive=stage == 'verify',
                                                 checks=(DIFF,) if stage == 'review' else (), route=ROUTE))
                     run(args, root, {'TMPDIR': str(root / 'scratch')})
+
+    def test_codex_exec_wait_follows_the_contract(self):
+        adapter = CodexAdapter(ModelSpec.parse('gpt-6.1-sol-high'))
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            route = ExecRoute('container-1', root, 600)
+            args = adapter.command(Call('probe', '{}', False, root, drive=True, route=route))
+        self.assertIn('mcp_servers.foreman.tool_timeout_sec=601', args)
 
     def test_codex_kernel_capture_enforces_reads_writes_and_network(self):
         for mode in ('readonly',):
