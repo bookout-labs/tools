@@ -76,16 +76,21 @@ class ReadinessTest(unittest.TestCase):
         merged = Observation(repo=REPO, pr=PullSnapshot.model_validate(
             {**READINESS, "state": "closed", "merged": True}), checks=[], outcome="ready", recovery="Merged.")
         unavailable = ForgeError("Bad gateway", 502)
+        html_error = CommandFailed("invalid character '<' looking for beginning of value")
         for readings, stop, waits in (
             ([unavailable, merged], "merged", 1),
             ([unavailable, unavailable], "readiness_unavailable", 1),
+            ([html_error, merged], "merged", 1),
+            ([html_error, html_error], "readiness_unavailable", 1),
             ([ForgeError("Missing PR", 404)], "readiness_unavailable", 0),
             ([ForgeError("Forbidden", 403)], "readiness_unavailable", 0),
             ([ForgeError("Rate limited", 403, rate_limited=True)], "readiness_unavailable", 0),
         ):
             with self.subTest(readings=readings), patch("foreman.github.sleep") as sleep:
                 forge = Mock(**{"readiness.side_effect": readings})
-                self.assertEqual(merge.observe(REVIEWED, stage_run(forge))["stop"], stop)
+                result = merge.observe(REVIEWED, stage_run(forge))
+                self.assertEqual(result["stop"], stop)
+                self.assertEqual(result.get("halt"), "readiness_unavailable" if stop == "readiness_unavailable" else None)
                 self.assertEqual(forge.readiness.call_count, len(readings))
                 self.assertEqual([call.args for call in sleep.call_args_list], [(30,)] * waits)
 
