@@ -18,7 +18,6 @@ from typing_extensions import override
 from foreman.accept import REPOSITORY, AcceptError, Accepted, SavedRuns, accept_event
 from foreman.credentials import CredentialFailure, credentials
 from foreman.github import Forge, ForgeError
-from foreman.redaction import redact
 from foreman.release import release
 from foreman.state import CheckpointVersionError
 
@@ -96,7 +95,7 @@ def run_foreman(args: list[str], *, cli: list[str] | None = None) -> int:
         try:
             env = {**os.environ, **credentials.wake_environment(args[2])}
         except CredentialFailure as exc:
-            print(redact(str(exc), credentials_only=True), file=sys.stderr, flush=True)
+            print(exc, file=sys.stderr, flush=True)
             return 1
     return subprocess.run([*(cli or [sys.executable, "-m", "foreman"]), *args], env=env, check=False).returncode
 
