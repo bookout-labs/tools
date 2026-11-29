@@ -46,6 +46,7 @@ class Accepted(NamedTuple):
     action: Literal["start", "wake", "recheck", "escape"]
     repo: str
     issue: int
+    merged_pr: int | None = None
 
 
 class AcceptError(ValueError):
@@ -64,8 +65,8 @@ def accept_event(name: str, payload: object, runs: SavedRuns, *, merge_repositor
 
     A pull_request or pull_request_review delivery, whatever its action, wakes the run in merge whose pull request it names,
     and a check_suite completed or status delivery wakes every run in merge in its repository, because GitHub may record a
-    required check on the pull request's test merge commit, which no run saves (merge's invariants). Each wake decides under
-    the run's lock, from the saved run alone, so a wake that finds nothing to continue changes nothing.
+    required check on the pull request's test merge commit, which no run saves (merge's invariants). A merged delivery names
+    the PR to read first. Each wake decides under the run's lock, so a wake that finds nothing to continue changes nothing.
 
     Recheck on an `issues` delivery whose action is closed, on a real issue that no Foreman run owns, whoever closed it: each
     of its open dependents returns to admission (intake.policy). An open run owns its issue and any filed batch children.
@@ -130,11 +131,15 @@ def _merge_wakes(name: str, payload: Mapping[object, object], runs: SavedRuns,
         raise AcceptError(f"a {name} delivery needs repository")
     repo = _repository(repository)
     number: int | None = None
+    merged_pr: int | None = None
     if key := MERGE_EVENTS[name]:
         if not is_dict(pull := payload.get(key)):
             raise AcceptError(f"a {name} delivery needs {key}")
         number = _number(pull, f"{key}.number")
-    answers = [Accepted("wake", repo, run.issue) for run in runs.in_merge(repo) if number is None or run.pull_request == number]
+        if name == "pull_request" and payload.get("action") == "closed" and pull.get("merged") is True:
+            merged_pr = number
+    answers = [Accepted("wake", repo, run.issue, merged_pr) for run in runs.in_merge(repo)
+               if number is None or run.pull_request == number]
     merge_repository(repo)
     return answers
 

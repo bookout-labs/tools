@@ -75,7 +75,10 @@ def run_answer(answer: Accepted, command: Command, released: Released, dependent
     """Run start or wake, then start each issue the run's checkpoint saves as released, as an accepted delivery starts. A
     recheck runs no command: it starts each open dependent of the closed issue. The run's output carries the target
     repository's check output, so it is never read."""
-    if answer.action != "recheck" and (code := command([answer.action, "--repo", answer.repo, "--issue", str(answer.issue)])):
+    args = [answer.action, "--repo", answer.repo, "--issue", str(answer.issue)]
+    if answer.merged_pr is not None:
+        args.extend(("--merged-pr", str(answer.merged_pr)))
+    if answer.action != "recheck" and (code := command(args)):
         print(f"{answer.action} {answer.repo}#{answer.issue} exited {code}", flush=True)
     for issue in released(answer):
         repo, _, number = issue.rpartition("#")
@@ -125,6 +128,23 @@ def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: 
     waits for its lock there. The issue's lock serializes the runs of one issue."""
     deciding = threading.Lock()
     writing_notice = threading.Lock()
+    waking: set[tuple[str, int, str | None, str | None]] = set()
+
+    def wake(answer: Accepted, event: str | None, signature: str | None) -> None:
+        key = answer.repo.casefold(), answer.issue, event, signature
+        with deciding:
+            if key in waking:
+                return
+            waking.add(key)
+
+        def handle() -> None:
+            try:
+                run_answer(answer, command, released, command)
+            finally:
+                with deciding:
+                    waking.remove(key)
+
+        threading.Thread(target=handle, name=f"foreman wake {answer.repo}#{answer.issue}").start()
 
     def forward(repo: str, issue: int, delivery: tuple[str, bytes] | None) -> None:
         saved = runs.saving_commit(repo, issue)
@@ -184,13 +204,14 @@ def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: 
                 return self.reply(408, delivery, "refused body not sent")
             routes: list[tuple[str, int, tuple[str, bytes] | None]] = []
             event = self.headers.get("X-GitHub-Event")
+            signature = self.headers.get("X-Hub-Signature-256")
 
             def merge_repository(repo: str) -> None:
                 routes.extend((repo, issue, None) for issue in runs.unreadable_in(repo))
 
             try:
                 with deciding:
-                    answers = receive(event, self.headers.get("X-Hub-Signature-256"), body, secret, runs, merge_repository)
+                    answers = receive(event, signature, body, secret, runs, merge_repository)
             except Refused as exc:
                 return self.reply(exc.status, delivery, f"refused {exc}")
             except CheckpointVersionError as exc:
@@ -202,7 +223,10 @@ def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: 
                                            f"forwarding {len(routes)}" if routes else ""))) or "ignored"
             self.reply(202, delivery, line)
             for answer in answers:
-                start(answer, command, released)
+                if answer.action == "wake":
+                    wake(answer, event, signature)
+                else:
+                    start(answer, command, released)
             for repo, issue, request in routes:
                 threading.Thread(target=forward, args=(repo, issue, request), name=f"foreman forward {repo}#{issue}").start()
 
