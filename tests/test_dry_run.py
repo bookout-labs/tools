@@ -71,7 +71,7 @@ dry run: git switch -c '<issue>-board-saves-a-move-0a1b2c3d' 'refs/remotes/origi
 dry run: git add --all
 dry run: git commit -m '<issue>: Board saves a move
 
-Co-Authored-By: gpt-6.1-sol-high <noreply@openai.com>'
+Co-Authored-By: gpt-6.2-sol-high <noreply@openai.com>'
 dry run: git push --no-follow-tags origin 'refs/heads/<issue>-board-saves-a-move-0a1b2c3d:refs/heads/<issue>-board-saves-a-move-0a1b2c3d'
 dry run: gh pr create --repo DoctorCRE/doctorcre-engine --base '<default-branch>' --head '<issue>-board-saves-a-move-0a1b2c3d' --title 'Board saves a move' --body 'Closes #<issue>'
 dry run: gh pr comment 1 --repo DoctorCRE/doctorcre-engine --body 'Verify evidence.
@@ -86,7 +86,7 @@ Tested head: <sha>.
 triage claude-opus-5-5-high
 spec_check grok-4.7-high
 prepare
-implement gpt-6.1-sol-high
+implement gpt-6.2-sol-high
 check npm run check
 mutate
 commit

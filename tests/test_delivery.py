@@ -506,7 +506,7 @@ class DeliveryTest(unittest.TestCase):
         self.assertTrue(by_node["implement"].startswith(stage_text("implement")))
         self.assertIn("review-quality.md", by_node["review"])
         self.assertTrue(by_node["verify"].startswith(stage_text("verify")))
-        self.assertNotIn("gpt-6.1-sol-high", " ".join(by_node.values()))
+        self.assertNotIn("gpt-6.2-sol-high", " ".join(by_node.values()))
 
     def test_work_kind_selects_implement_and_research_methods(self):
         for kind in ("feature", "bug_fix", "refactoring", "perf_issue"):
