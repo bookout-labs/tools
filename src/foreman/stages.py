@@ -323,7 +323,7 @@ def implement_preparation(state: "DeliveryState", workspace: Workspace, forge: F
     check = state["checks"].check
     granted = (f"\n\nRepository check, granted exactly as written. Run it unchanged, with no wrapper, prefix, suffix or chained command, "
                f"and never run one segment of it alone:\n{check}") if check else ""
-    if selection := LargePlan.from_request(state["run"].request):
+    if "run" in state and (selection := LargePlan.from_request(state["run"].request)):
         granted += selection.instructions()
     return granted + related_checkouts(state), None, None
 
