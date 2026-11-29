@@ -19,6 +19,8 @@ from foreman.review_round import ReviewRound, history
 from foreman.stage_output import HumanPrompt, StoredSlice, merge_marker, spec_digest
 from foreman.state import DeliveryState, DeliveryUpdate, ReviewState, WorkState, pull_request_number
 from foreman.steps import StageInput, StageRun, cancel, hand_fixes, human_stop, merge_authorization, merge_authorized
+from foreman.studio import PRODUCTION_COMMAND, TOOLS
+from foreman.studio.production import pending
 from foreman.workspace import LargePlan
 
 HALTS = [Halt.merge_held, Halt.merge_not_armed, Halt.readiness_unavailable, Halt.merged_unreviewed, Halt.production_unconfirmed]
@@ -181,7 +183,12 @@ def observe(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                                 or not merge_authorized(state, pr.number, head, report.base)):
             return pull.halt(merge.model_copy(update={"observed_head": pr.head.sha}), Halt.merged_unreviewed,
                              f"GitHub merged PR #{pr.number} at {pr.head.sha} without the required review and authorization.")
-        return {**late, "stop": "merged", "merge": merge.model_copy(update={"status": "merged", "merge_commit_sha": pr.merge_commit_sha or ""})}
+        sha = pr.merge_commit_sha or ""
+        if repo.casefold() == TOOLS:
+            text = run.workspace.tracked_file(state["run"].base_sha, CONTRACT_PATH)
+            if text is not None and parse_contract(text).production_check.command == PRODUCTION_COMMAND and pending(sha):
+                pull.wait(MergeWait(step="observe", detail=f"PR #{pr.number} merged at {sha}. Waiting for the Studio release."))
+        return {**late, "stop": "merged", "merge": merge.model_copy(update={"status": "merged", "merge_commit_sha": sha})}
     if observation.outcome == "closed":
         return {"stop": "closed", "merge": merge.model_copy(update={"status": "closed"})}
     if observation.outcome == "retargeted" or pr.number != number:
@@ -224,7 +231,7 @@ def observe(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
 
 
 def confirm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
-    """Run the contract's production check against the merge commit. The check itself waits for the deploy, within its time limit."""
+    """Run the contract's production check against the merge commit, within its time limit."""
     merge, target = state.get("merge", MergeState()), state["run"]
     text = run.workspace.tracked_file(target.base_sha, CONTRACT_PATH)
     assert text is not None, "Admission validated the contract at the pinned base."

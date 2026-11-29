@@ -2,6 +2,7 @@
 hands it unchanged to accept, then runs its answers. It calls no model, and neither does accept."""
 
 from collections.abc import Callable
+from concurrent.futures import Future, wait
 from functools import partial
 import hashlib
 import hmac
@@ -18,12 +19,12 @@ from typing_extensions import override
 from foreman.accept import REPOSITORY, AcceptError, Accepted, SavedRuns, accept_event
 from foreman.credentials import CredentialFailure, credentials
 from foreman.github import Forge, ForgeError
+from foreman.redaction import redact
 from foreman.release import release
-from foreman.state import CheckpointVersionError
+from foreman.state import SCHEMA_VERSION, CheckpointVersionError
+from foreman.studio import PORT as PORT
 
 SECRET_PATH = "~/.config/bookout-foreman/webhook-secret"
-# The host's listener, which Tailscale Funnel proxies the App's webhook to (#386). The smoke looks for it there.
-PORT = 8787
 # GitHub waits 10 seconds for a reply and caps a delivery's payload at 25 MB.
 TIMEOUT = 10
 MAX_BODY = 25 * 1024 * 1024
@@ -48,18 +49,26 @@ def webhook_secret() -> bytes:
     return secret
 
 
-def receive(event: str | None, signature: str | None, body: bytes, secret: bytes, runs: SavedRuns,
-            merge_repository: Callable[[str], None]) -> list[Accepted]:
-    """Refuse a delivery whose X-Hub-Signature-256 is missing or does not sign its body, before accept reads any of it."""
-    expected = "sha256=" + hmac.new(secret, body, hashlib.sha256).hexdigest()
+def signature_for(body: bytes, secret: bytes) -> str:
+    return "sha256=" + hmac.new(secret, body, hashlib.sha256).hexdigest()
+
+
+def verified_payload(event: str | None, signature: str | None, body: bytes, secret: bytes) -> object:
+    expected = signature_for(body, secret)
     if signature is None or not hmac.compare_digest(expected.encode(), signature.encode()):
         raise Refused(401, "bad signature")
     if not event:
         raise Refused(400, "no X-GitHub-Event")
     try:
-        payload = json.loads(body)
+        return json.loads(body)
     except ValueError:
         raise Refused(400, "body is not JSON") from None
+
+
+def receive(event: str | None, signature: str | None, body: bytes, secret: bytes, runs: SavedRuns,
+            merge_repository: Callable[[str], None]) -> list[Accepted]:
+    payload = verified_payload(event, signature, body, secret)
+    assert event is not None
     try:
         return accept_event(event, payload, runs, merge_repository=merge_repository)
     except AcceptError as exc:
@@ -77,14 +86,34 @@ def run_answer(answer: Accepted, command: Command, released: Released, dependent
     repository's check output, so it is never read."""
     if answer.action != "recheck" and (code := command([answer.action, "--repo", answer.repo, "--issue", str(answer.issue)])):
         print(f"{answer.action} {answer.repo}#{answer.issue} exited {code}", flush=True)
+    dependents: list[Future[None]] = []
     for issue in released(answer):
         repo, _, number = issue.rpartition("#")
-        start(Accepted("start", repo, int(number)), dependent_command, released)
+        dependents.append(start(Accepted("start", repo, int(number)), dependent_command, released))
+    wait(dependents)
+    for dependent in dependents:
+        dependent.result()
 
 
-def start(answer: Accepted, command: Command, released: Released, dependent_command: Command | None = None) -> None:
-    threading.Thread(target=run_answer, args=(answer, command, released, dependent_command or command),
-                     name=f"foreman {answer.action} {answer.repo}#{answer.issue}").start()
+def background(name: str, work: Callable[[], None]) -> Future[None]:
+    completion: Future[None] = Future()
+
+    def run() -> None:
+        try:
+            work()
+        except Exception as exc:
+            print(f"{name}: {redact(str(exc))}", flush=True)
+            completion.set_exception(exc)
+        else:
+            completion.set_result(None)
+
+    threading.Thread(target=run, name=name).start()
+    return completion
+
+
+def start(answer: Accepted, command: Command, released: Released, dependent_command: Command | None = None) -> Future[None]:
+    return background(f"foreman {answer.action} {answer.repo}#{answer.issue}",
+                      partial(run_answer, answer, command, released, dependent_command or command))
 
 
 def run_foreman(args: list[str], *, cli: list[str] | None = None) -> int:
@@ -119,7 +148,7 @@ def release_answers(line: str) -> list[Accepted]:
 
 
 def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: Command, released: Released,
-             forge: Forge) -> ThreadingHTTPServer:
+             forge: Forge, *, managed: bool = False) -> ThreadingHTTPServer:
     """Read each delivery on its own connection, so a stalled one delays no other, and decide them one at a time. Each answer
     runs in its own thread once GitHub has its reply, so a long run delays no later delivery, and a wake for a running run
     waits for its lock there. The issue's lock serializes the runs of one issue."""
@@ -165,16 +194,25 @@ def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: 
                 print(f"accept {repo}#{issue}: {exc}", flush=True)
                 return
 
-        for answer in answers:
-            start(answer, partial(run_foreman, cli=cli), released, command)
+        children = [start(answer, partial(run_foreman, cli=cli), released, command) for answer in answers]
+        if managed:
+            wait(children)
+            for child in children:
+                child.result()
 
     class Delivery(BaseHTTPRequestHandler):
         timeout = TIMEOUT
 
+        def do_GET(self) -> None:
+            if managed and self.path == "/health":
+                self.reply(200, "-", json.dumps({"sha": release(), "schema_version": SCHEMA_VERSION}))
+            else:
+                self.send_error(501)
+
         def do_POST(self) -> None:
             delivery = self.headers.get("X-GitHub-Delivery", "-")
             length = self.headers.get("Content-Length", "")
-            if not length.isdecimal():
+            if not length.isdecimal() or len(length) > 10:
                 return self.reply(411, delivery, "refused no Content-Length")
             if int(length) > MAX_BODY:
                 return self.reply(413, delivery, "refused body too large")
@@ -200,17 +238,28 @@ def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: 
                 answers = []
             line = ", ".join(filter(None, (answered(answers) if answers else "",
                                            f"forwarding {len(routes)}" if routes else ""))) or "ignored"
-            self.reply(202, delivery, line)
-            for answer in answers:
-                start(answer, command, released)
+            self.begin_reply(200 if managed else 202)
+            if not managed:
+                self.finish_reply(delivery, line)
+            work = [start(answer, command, released) for answer in answers]
             for repo, issue, request in routes:
-                threading.Thread(target=forward, args=(repo, issue, request), name=f"foreman forward {repo}#{issue}").start()
+                work.append(background(f"foreman forward {repo}#{issue}", partial(forward, repo, issue, request)))
+            if managed:
+                wait(work)
+                if all(future.exception() is None for future in work):
+                    self.finish_reply(delivery, line)
 
         def reply(self, status: int, delivery: str, line: str) -> None:
-            print(f"{delivery} {line}", flush=True)
+            self.begin_reply(status)
+            self.finish_reply(delivery, line)
+
+        def begin_reply(self, status: int) -> None:
             self.send_response(status)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.end_headers()
+
+        def finish_reply(self, delivery: str, line: str) -> None:
+            print(f"{delivery} {line}", flush=True)
             self.wfile.write(f"{line}\n".encode())
 
         @override

@@ -16,6 +16,18 @@ CLEANUP = "Foreman smoke cleanup closed this leftover pull request."
 
 
 @contextmanager
+def studio_smoke_lock(*, wait: bool = False) -> Generator[None, None, None]:
+    state = checkpoint_store().parent
+    state.mkdir(parents=True, exist_ok=True)
+    with (state / "studio-smoke.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ForgeError("The Studio's release or daily smoke already owns intake for the scratch repositories.") from exc
+        yield
+
+
+@contextmanager
 def smoke_lock(repo: str) -> Generator[None, None, None]:
     state = checkpoint_store().parent
     state.mkdir(parents=True, exist_ok=True)
