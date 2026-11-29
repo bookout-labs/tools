@@ -7,8 +7,12 @@
       "slice": "Save",
       "section": "slice",
       "summary": "Keep IDs unique.",
-      "ruling_id": null
+      "ruling_id": null,
+      "weight": {
+        "path": "The draft omits the required ID rule.",
+        "likelihood": "some runs",
+        "cost": "wrong merge"
+      }
     }
-  ],
-  "notes": []
+  ]
 }

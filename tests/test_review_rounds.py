@@ -28,7 +28,7 @@ from foreman.github import LiveForge
 from foreman.config import ModelSpec
 from foreman.adapters import Outcome
 from foreman.adapters.claude import EXEC_TOOL
-from foreman.dry_run import CLEAR, SCRIPTED_USAGE, ScriptHandler
+from foreman.dry_run import CLEAR, SCRIPTED_SESSION_ID, SCRIPTED_TOTALS, SCRIPTED_USAGE, ScriptHandler, scripted_weights
 from skill_fixture import skill_fixture
 from test_adapters import codex_events, codex_process, fixture_process, worker_process
 from test_runner import APPROVE, FINDING, BASE, HEAD, EMPTY_SLICE, FakeGitHub, FakeWorkspace
@@ -118,7 +118,7 @@ SEARCH = "git --no-replace-objects grep -n FOREMAN_REMOVED_PATH {head} -- items.
 
 class ReviewRoundsTest(unittest.TestCase):
     def run_rounds(self, reviews, *, initial=None, crash=False, post_crash=False, review_crash=False, review_quota=False,
-                   rerun=False, answer=None, trees=None, repo="Example/Repo", mutate=None, later=None):
+                   rerun=False, answer=None, trees=None, repo="Example/Repo", mutate=None, later=None, weigh=scripted_weights):
         self.prompts = []
         self.forge = MergeReadbackForge() if repo.startswith("bookout-labs/foreman-smoke") else FakeGitHub()
         original_post = self.forge.post_review
@@ -163,6 +163,8 @@ class ReviewRoundsTest(unittest.TestCase):
                 nonlocal crashed, implementations, quota_returned
                 self.prompts.append((node, state, instruction))
                 if node == "review":
+                    if (weights := weigh(instruction)) is not None:
+                        return Outcome("ran", weights, usage=SCRIPTED_USAGE)
                     if review_crash and not crashed:
                         crashed = True
                         raise RuntimeError("process lost")
@@ -176,7 +178,8 @@ class ReviewRoundsTest(unittest.TestCase):
                     if mutate is not None and QUESTIONS["c"] in instruction:
                         # The change lands once the round's last pass has answered.
                         mutate(self.forge)
-                    return raw if isinstance(raw, Outcome) else Outcome("ran", raw, usage=SCRIPTED_USAGE)
+                    return raw if isinstance(raw, Outcome) else Outcome("ran", raw, usage=SCRIPTED_USAGE,
+                                                                       session_id=SCRIPTED_SESSION_ID, totals=SCRIPTED_TOTALS)
                 if crash and state["review"].review_findings and not crashed:
                     crashed = True
                     raise RuntimeError("process lost")
@@ -230,7 +233,7 @@ class ReviewRoundsTest(unittest.TestCase):
                 APPROVE,
             ], trees=trees)
             self.assertEqual(result["merge"].status, "merged")
-            reviews = [p for p in self.prompts if p[0] == "review"]
+            reviews = [p for p in self.prompts if p[0] == "review" and any(question in p[2] for question in QUESTIONS.values())]
             # Three fresh sessions per round, one per fixed question (RV10).
             self.assertEqual([next(name for name, question in QUESTIONS.items() if question in p[2]) for p in reviews], [*"abcabc"])
             git_free_bin = Path(self.enterContext(TemporaryDirectory()))
@@ -368,8 +371,25 @@ class ReviewRoundsTest(unittest.TestCase):
         self.assertEqual(result["review"].review_receipt["id"], 1)
         self.assertEqual([p[0] for p in self.prompts].count("review"), 3)
 
+    def test_same_session_reweighs_a_rare_cheap_finding_to_a_note(self):
+        path = "A provider interruption leaves an optional record incomplete."
+        weight = {"path": path, "likelihood": "only after a named unusual event", "cost": "wasted spend"}
+
+        def weigh(prompt):
+            return {"weights": [weight]} if scripted_weights(prompt) is not None else None
+
+        result = self.run_rounds([{**APPROVE, "findings": [FINDING]}], weigh=weigh)
+        initial, weighed, *remaining = [prompt for prompt in self.prompts if prompt[0] == "review"]
+        self.assertIsNone(initial[1]["dispatch_plan"].get("resume"))
+        self.assertEqual(weighed[1]["dispatch_plan"]["resume"]["id"], SCRIPTED_SESSION_ID)
+        self.assertIn("wasted spend", weighed[2])
+        self.assertEqual(len(remaining), 2)
+        self.assertEqual(result["path"].count("implement"), 1)
+        self.assertIn(path, self.forge.reviews[0][4][0]["body"])
+        self.assertEqual(result["merge"].status, "merged")
+
     def test_foreman_smoke_optional_record_needs_no_repair(self):
-        note = {**FINDING, "kind": "other", "severity": "P2",
+        note = {**FINDING, "kind": "other", "weight": {"path": "A provider interruption exposes the optional record.", "likelihood": "only after a named unusual event", "cost": "misleading text"},
                 "summary": "An optional diagnostics record would help future readers."}
         result = self.run_rounds([{**APPROVE, "findings": [note]}], repo="bookout-labs/foreman-smoke")
         head = result["checks"].verified_head
@@ -381,8 +401,8 @@ class ReviewRoundsTest(unittest.TestCase):
         self.assertEqual(result["merge"].receipt["source_head"], head)
         self.assertEqual(smoke_verdict(result).exit_code, 0)
 
-    def test_foreman_smoke_npm_repairs_p1_once_then_reposts_advice(self):
-        note = {**FINDING, "id": "optional-record", "kind": "other", "severity": "P2"}
+    def test_foreman_smoke_npm_repairs_once_then_reposts_advice(self):
+        note = {**FINDING, "id": "optional-record", "kind": "other", "weight": {"path": "A provider interruption exposes the optional record.", "likelihood": "only after a named unusual event", "cost": "misleading text"}}
         with review_trees(fix_items=True) as trees:
             workspace, tip, base, previous, head = trees
 
@@ -412,7 +432,7 @@ class ReviewRoundsTest(unittest.TestCase):
                 self.assertIn(f"# base = PR merge-base {base}", commands)
                 self.assertIn(f"-two\n+{line}\n", rendered_patch(workspace, state))
 
-    def test_RV7_a_pass_a_p1_whose_demonstration_passes_is_advisory(self):
+    def test_RV7_a_pass_a_finding_whose_demonstration_passes_is_advisory(self):
         # RV7: Foreman runs a blocking pass (a) finding's demonstration at the head. One that passes posts as advisory and
         # routes none; one that fails routes to implement.
         passing = {**FINDING, "demonstration": {"command": "exit 0", "file": None}}
@@ -421,10 +441,10 @@ class ReviewRoundsTest(unittest.TestCase):
         self.assertEqual(result["path"].count("implement"), 1)
         report = history({"rounds": result["review"].review_findings}).rounds[-1]
         self.assertEqual(report.findings[0].demonstration_exit, 0)
-        self.assertIn("[Advisory P1, pass (a)]", self.forge.reviews[0][4][0]["body"])
+        self.assertIn("[Note, pass (a)]", self.forge.reviews[0][4][0]["body"])
         result = self.run_rounds([{**APPROVE, "findings": [FINDING]}, APPROVE])
         self.assertEqual(result["path"].count("implement"), 2)
-        self.assertEqual(history({"rounds": result["review"].review_findings}).rounds[0].severity, "P1")
+        self.assertTrue(history({"rounds": result["review"].review_findings}).rounds[0].blockers)
 
     def test_RV7_a_demonstration_file_runs_from_scratch_and_is_never_committed(self):
         with TemporaryDirectory() as directory:
@@ -437,7 +457,7 @@ class ReviewRoundsTest(unittest.TestCase):
             self.assertFalse((root / "checkout/tests").exists())
             self.assertEqual(subprocess.check_output(["git", "status", "--porcelain"], cwd=root / "checkout", text=True), "")
 
-    def test_RV8_a_pass_c_p1_blocks_only_with_a_citation(self):
+    def test_RV8_a_pass_c_finding_blocks_only_with_a_citation(self):
         # RV8: a pass (c) finding that cites the code it duplicates may be P1 and block. Without a citation it is advisory.
         cited = {**FINDING, "kind": "scope", "demonstration": None, "cites": {"side": "base", "path": "items.txt", "line": 1}}
         uncited = {**cited, "cites": None}
@@ -453,10 +473,10 @@ class ReviewRoundsTest(unittest.TestCase):
         result = self.run_rounds([APPROVE, APPROVE], later=pass_c(cited))
         self.assertEqual(result["path"].count("implement"), 2)
         report = history({"rounds": result["review"].review_findings}).rounds[0]
-        self.assertEqual((report.severity, report.findings[0].review_pass), ("P1", "c"))
+        self.assertEqual((bool(report.blockers), report.findings[0].review_pass), (True, "c"))
         result = self.run_rounds([APPROVE], later=pass_c(uncited))
         self.assertEqual(result["merge"].status, "merged")
-        self.assertIn("[Advisory P1, pass (c)]", self.forge.reviews[0][4][0]["body"])
+        self.assertIn("[Note, pass (c)]", self.forge.reviews[0][4][0]["body"])
 
     def test_RV11_a_new_test_that_mocks_an_assumed_boundary_blocks_in_pass_b_without_a_demonstration(self):
         # RV11: the plan assumes an engine route, and a new test mocks it. Pass (b) cites the mock's file:line and the
@@ -475,18 +495,18 @@ class ReviewRoundsTest(unittest.TestCase):
                                  initial={"plan": PlanState(issue_kind="slice", slice=EMPTY_SLICE, assumptions=[assumption])})
         self.assertEqual(result["path"].count("implement"), 2)
         report = history({"rounds": result["review"].review_findings}).rounds[0]
-        self.assertEqual((report.severity, report.findings[0].review_pass, report.findings[0].demonstration_exit), ("P1", "b", None))
-        self.assertIn("[P1, pass (b)] The new test mocks", self.forge.reviews[0][4][0]["body"])
+        self.assertEqual((bool(report.blockers), report.findings[0].review_pass, report.findings[0].demonstration_exit), (True, "b", None))
+        self.assertIn("[Blocking, pass (b)] The new test mocks", self.forge.reviews[0][4][0]["body"])
 
     def test_RV8_foremans_advisory_names_the_files_outside_the_plan(self):
         result = self.run_rounds([APPROVE], initial={"plan": PlanState(issue_kind="slice", slice={**EMPTY_SLICE, "files": ["other.txt"]})})
         self.assertEqual(result["merge"].status, "merged")
         finding, = history({"rounds": result["review"].review_findings}).rounds[-1].findings
-        self.assertEqual((finding.id, finding.severity, finding.blocking_severity), ("foreman-outside-plan", "P2", None))
+        self.assertEqual((finding.id, finding.blocking), ("foreman-outside-plan", False))
         self.assertIn("items.txt", finding.evidence)
 
-    def test_unchanged_defect_and_priority_count_once_per_round_at_cap(self):
-        critical = {**FINDING, "id": "critical", "severity": "P0",
+    def test_multiple_blockers_count_once_per_round_at_cap(self):
+        critical = {**FINDING, "id": "critical", "weight": {"path": "All runs reach the affected code.", "likelihood": "every run", "cost": "lost work"},
                     "location": {"side": "head", "path": "docs/issue-36-verification.md", "line": 1},
                     "summary": "Remove the committed incident data.",
                     "evidence": "The new verification record contains historical evidence.",
@@ -505,7 +525,7 @@ class ReviewRoundsTest(unittest.TestCase):
         self.assertEqual(result["halt"], "review_cap")
         self.assertEqual(result["path"].count("implement"), 3)
         self.assertEqual([body.split(".")[0] for _, _, _, body, _ in self.forge.reviews],
-                         ["Review route: P0", "Review route: P1", "Review route: P1"])
+                         ["Review route: blocking", "Review route: blocking", "Review route: blocking"])
         self.assertFalse(self.forge.merge_calls)
 
     def test_settled_ruling_is_advisory_and_unknown_ruling_rejects(self):
@@ -513,8 +533,8 @@ class ReviewRoundsTest(unittest.TestCase):
         result = self.run_rounds([output], initial={"review": ReviewState(
             settled_rulings=[{"id": "size", "text": "Size rule lives in the contract."}])})
         self.assertEqual(result["merge"].status, "merged")
-        self.assertIn("Advisory, settled by size", self.forge.reviews[0][4][0]["body"])
-        result = self.run_rounds([output])
+        self.assertIn("Note, settled by size", self.forge.reviews[0][4][0]["body"])
+        result = self.run_rounds([output, output])
         self.assertEqual(result["halt"], "invalid_output")
         self.assertFalse(self.forge.reviews)
 

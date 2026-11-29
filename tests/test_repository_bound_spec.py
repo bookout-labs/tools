@@ -9,7 +9,7 @@ from unittest.mock import patch
 from foreman.adapters import Outcome
 from foreman.contract import CONTRACT_PATH
 from foreman.delivery import LiveRun
-from foreman.dry_run import CLEAR, SCRIPTED_USAGE, ScriptHandler
+from foreman.dry_run import CLEAR, SCRIPTED_SESSION_ID, SCRIPTED_TOTALS, SCRIPTED_USAGE, ScriptHandler
 from foreman.github import IssueBlocker
 from foreman.runner import AnswerError, issue_thread, run_live_delivery, saved_workspace
 from foreman.skill_rules import git
@@ -83,11 +83,17 @@ class RepositoryBoundSpecTests(unittest.TestCase):
 
     def invoke(self, check=None, *, answer=None, draft=None, issue=8, review=None):
         def dispatch(stage, model, state, instruction):
+            if state["dispatch_plan"].get("weigh"):
+                return self.script(stage, model, state, instruction)
             self.calls.append(stage)
             if stage == "spec" and draft:
                 return Outcome("ran", {"assumptions": [], **draft()}, usage=SCRIPTED_USAGE)
             if stage == "spec_check" and check:
-                return Outcome("ran", check(model, state, instruction), usage=SCRIPTED_USAGE)
+                output = check(model, state, instruction)
+                can_weigh = bool(output.get("findings") and not output.get("human_question"))
+                return Outcome("ran", output, usage=SCRIPTED_USAGE,
+                               session_id=SCRIPTED_SESSION_ID if can_weigh else None,
+                               totals=SCRIPTED_TOTALS if can_weigh else None)
             if stage == "review" and review:
                 review(instruction)
             if stage == "implement":
@@ -494,4 +500,5 @@ class RepositoryBoundSpecTests(unittest.TestCase):
         self.assertEqual(self.invoke(ask)["stop"], "merged")
 
 
-FINDING = {"id": "scope", "kind": "scope", "section": "slice", "ruling_id": None}
+FINDING = {"id": "scope", "kind": "scope", "section": "slice", "ruling_id": None,
+           "weight": {"path": "The builder follows the pinned candidate with the cited gap.", "likelihood": "every run", "cost": "wrong merge"}}

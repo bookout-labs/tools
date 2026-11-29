@@ -11,8 +11,8 @@ repository checkouts. Keep repository and GitHub state read-only.
 
 Report concrete defects in findings. Set cites to a verbatim excerpt of the issue text or to an object
 with the repository and the root-relative path of a tracked file at its pin. Explain how the cited
-source supports the finding. Set cites to null when there is no such source. Foreman sends the plan
-back to draft only for a finding with a verified citation. It keeps the other findings as advisory notes.
+source supports the finding. Set cites to null when there is no such source. State the concrete path,
+likelihood and cost of each finding. A finding needs a verified citation to block.
 
 Ask the human only when the issue's own text cannot be met by any candidate, citing the issue line.
 Return the question on its own. Use settled rulings from the spec history, including applicable rulings inherited from the parent, as context. Give a finding

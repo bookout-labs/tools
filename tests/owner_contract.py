@@ -24,7 +24,7 @@ class OwnerCase:
 
 
 FINDING = {
-    "id": "owner", "kind": "scope", "severity": "P1", "ruling_id": None,
+    "id": "owner", "kind": "scope", "weight": {"path": "A real run reaches the affected code.", "likelihood": "some runs", "cost": "wrong merge"}, "ruling_id": None,
     "location": {"side": "head", "path": "items.txt", "line": 1},
     "summary": "A fixture changed outside scope.",
     "impact": "The parser reads an unintended input.",

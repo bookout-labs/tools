@@ -26,6 +26,7 @@ from foreman.adapters.codex import CodexAdapter
 from foreman.adapters.grok import GrokAdapter
 from foreman.config import ConfigError, ModelSpec
 from foreman.credentials import command_environment
+from foreman.finding import WeighedFindings
 from foreman.process_group import owned_group
 from foreman.state import ChecksState, RunState
 from foreman.stage_output import DispatchPlan
@@ -186,18 +187,19 @@ class CliWorker:
         if model is None:
             raise ConfigError(f"{node} has no model configured")
         # The acceptance test writer writes its tests and fixtures in the checkout, and Foreman runs the check (implement.tests).
+        plan = state.get("dispatch_plan")
+        plan = DispatchPlan.model_validate(plan) if plan else None
+        weigh = plan.weigh if plan else None
         edit, drive = node in ("implement", "implement_tests"), node == "verify"
         kept = None
         if drive:
             run = RunState.model_validate(state.get("run") or {})
             kept = verify_attempts(self.scratch_root, run.repo, run.issue) / uuid4().hex
-        contract = STAGES[node].output
+        contract = WeighedFindings if weigh else STAGES[node].output
         assert contract is not None
         schema = json.dumps(contract.model_json_schema())
-        plan = state.get("dispatch_plan")
-        plan = DispatchPlan.model_validate(plan) if plan else None
-        # A repair turn sends only the exact validation error into the answer's own session (item 1).
-        prompt = plan.repair if plan and plan.repair else assignment(node, state, instruction, kept)
+        followup = (plan.weigh or plan.repair) if plan else None
+        prompt = followup or assignment(node, state, instruction, kept)
         # Counts only the prompt, excluding the separate output schema,
         # CLI system prompts, tool definitions/results and hidden model work.
         prompt_bytes = len(prompt.encode("utf-8"))
@@ -207,7 +209,7 @@ class CliWorker:
         if node == "implement":
             check = ChecksState.model_validate(state["checks"]).check
             checks = (check,) if check else ()
-        elif node == "review" and plan and plan.scope:
+        elif node == "review" and plan and plan.scope and not weigh:
             # The reviewer reads through its diff command and may run the contract's check (item 16).
             check = ChecksState.model_validate(state.get("checks") or {}).check
             checks = (*TypeAdapter(ReviewScope).validate_python(plan.scope).commands, *((check,) if check else ()))

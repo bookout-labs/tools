@@ -13,7 +13,7 @@ from foreman.config import load_config
 from foreman.container import ContainerUnavailable
 from foreman.contract import CONTRACT_PATH
 from foreman.delivery import LiveRun
-from foreman.dry_run import SCRIPTED_USAGE, ScriptHandler
+from foreman.dry_run import SCRIPTED_SESSION_ID, SCRIPTED_TOTALS, SCRIPTED_USAGE, ScriptHandler
 from foreman.github import LiveForge
 from foreman.proof import standing, survived
 from foreman.review_round import QUESTIONS, history
@@ -34,7 +34,7 @@ MUTATE = """while IFS= read -r line; do
 done
 """
 FLIP = "flip-items-txt-1"
-FINDING = {"id": "equivalent", "kind": "correctness", "severity": "P1", "ruling_id": None,
+FINDING = {"id": "equivalent", "kind": "correctness", "weight": {"path": "A real run reaches the affected code.", "likelihood": "some runs", "cost": "wrong merge"}, "ruling_id": None,
            "location": {"side": "head", "path": "items.txt", "line": 1},
            "summary": f"The equivalent claim for {FLIP} is wrong.",
            "impact": "The view can list an item twice.", "evidence": "The flipped line changes which items are listed.",
@@ -133,7 +133,8 @@ class MutationTest(PublicationFixture):
                                        "equivalent_mutations": [{"id": key, "reason": "Same output."} for key in claims]},
                                usage=SCRIPTED_USAGE)
             if node == "review" and rejections and QUESTIONS["b"] in instruction:
-                return Outcome("ran", {"findings": [rejections.pop()], "human_question": None}, usage=SCRIPTED_USAGE)
+                return Outcome("ran", {"findings": [rejections.pop()], "human_question": None}, usage=SCRIPTED_USAGE,
+                               session_id=SCRIPTED_SESSION_ID, totals=SCRIPTED_TOTALS)
             return script(node, model, state, instruction)
 
         self.doctor_passed()
@@ -171,8 +172,8 @@ class MutationTest(PublicationFixture):
         # Pass (b) rejected the claim with a blocking finding that carries no demonstration, and it routed to implement.
         first = history({"rounds": result["review"].review_findings}).rounds[0]
         rejected, = (finding for finding in first.findings if finding.id == FINDING["id"])
-        self.assertEqual((rejected.review_pass, rejected.demonstration, rejected.cites, first.severity),
-                         ("b", None, FINDING["location"], "P1"))
+        self.assertEqual((rejected.review_pass, rejected.demonstration, rejected.cites, bool(first.blockers)),
+                         ("b", None, FINDING["location"], True))
         reviews = [checks for node, checks in self.calls if node == "review"]
         # The claim left the next sample, so the claimed tree published, and review saw the claim with its reason.
         self.assertEqual(reviews[0].equivalent_mutations, {FLIP: "Same output."})

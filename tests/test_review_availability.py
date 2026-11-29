@@ -27,7 +27,7 @@ from foreman.config import DEFAULT_PATH, ModelSpec, SkillPin, load_config, order
 from foreman.outcomes import Halt
 from foreman.delivery import LiveRun, compile_delivery, halted
 from foreman.github import ForgeError
-from foreman.dry_run import SCRIPTED_USAGE, ScriptHandler
+from foreman.dry_run import SCRIPTED_USAGE, ScriptHandler, scripted_weights
 from foreman.runner import run_live_delivery
 from foreman.review_round import QUESTIONS
 from foreman.state import checkpoint_serializer
@@ -68,6 +68,9 @@ def worker(node, model, state, instruction):
         if model.family != builder:
             return Outcome("quota", usage=SCRIPTED_USAGE)
         workspace.current = WorktreeState(workspace.current.head, False, workspace.current.branch)
+    if node == "review" and scripted_weights(instruction) is not None:
+        passes.append("weigh")
+        return script(node, model, state, instruction)
     if node == "review":
         passes.append(next(name for name, question in QUESTIONS.items() if question in instruction))
     if node == "review" and passes[-1] != "a":
@@ -158,7 +161,13 @@ class ReviewerAvailabilityTest(unittest.TestCase):
     def pass_a(invoked):
         """The review attempts of pass (a), whose outcomes the fixture queues. Each review call is one attempt."""
         attempts = [a for a in invoked["result"]["attempts"] if a["stage"] == "review"]
-        return [attempt for attempt, name in zip(attempts, invoked["passes"], strict=True) if name == "a"]
+        selected = []
+        for attempt, name in zip(attempts, invoked["passes"], strict=True):
+            if name == "a":
+                selected.append(attempt)
+            elif name == "weigh":
+                selected[-1] = attempt
+        return selected
 
     def test_selection_matrix_and_full_history(self):
         config = parse_config({"max_review_rounds": 3, "nodes": {
@@ -355,7 +364,7 @@ class ReviewerAvailabilityTest(unittest.TestCase):
                 if rounds:
                     accepted = result["review"].review_findings[0]
                     self.assertEqual(result["review"].review, "changes")
-                    self.assertEqual(accepted["findings"][0]["severity"], "P1")
+                    self.assertEqual(accepted["findings"][0]["weight"]["cost"], "wrong merge")
                     self.assertEqual(accepted["provenance"]["a"], review_attempts[0]["provenance"])
                     self.assertEqual(result["models_used"]["review"], review_attempts[0]["model"])
                     self.assertIn("The first item is listed twice.", first["posted"][0]["body"])

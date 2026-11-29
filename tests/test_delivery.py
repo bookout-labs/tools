@@ -404,11 +404,11 @@ class DeliveryTest(unittest.TestCase):
                 reviewers = [call["model"] for call in handler.calls if call["node"] == "review"]
                 self.assertEqual(result["models_used"]["implement"], "claude-opus-5-5-high")
                 if "grok-4.7-high" in review_models:
-                    # Each of a round's three passes prefers a family outside every builder's (RV5).
-                    self.assertEqual(reviewers, ["claude-opus-5-5-high"] * 3 + ["grok-4.7-high"] * 3)
+                    # Each fresh pass prefers a family outside the builders' families. The weighing turn stays with its reviewer.
+                    self.assertEqual(reviewers, ["claude-opus-5-5-high"] * 4 + ["grok-4.7-high"] * 3)
                     self.assertEqual(result["stop"], "merge_pending")
                 else:
-                    self.assertEqual(reviewers, ["claude-opus-5-5-high"] * 6)
+                    self.assertEqual(reviewers, ["claude-opus-5-5-high"] * 7)
                     self.assertEqual(result["stop"], "merge_pending")
                 self.assertEqual(result["implement_models"], ["gpt-6.1-sol-high", "claude-opus-5-5-high"])
 

@@ -1,6 +1,7 @@
 """Implement: publish exactly the tree that passed the target repository's checks."""
 
 from collections.abc import Callable
+from html import escape
 import re
 import textwrap
 
@@ -11,11 +12,13 @@ from foreman.check_output import CheckOutput, ReportUnreadable
 from foreman.config import family
 from foreman.contract import CONTRACT_PATH
 from foreman.dispatch import DISPATCH
+from foreman.finding import describe_weight
 from foreman.github import ForgeError, PublishedPullRequest
 from foreman.outcomes import Halt, stopped
 from foreman.proof import batch_tests, digest, needs_tests, recorded_batch_tests, rejected, survived, weakened
 from foreman.redaction import redact
 from foreman.review_round import history
+from foreman.spec_check import SpecHistory
 from foreman.stage_output import ReviewState, VerifyState
 from foreman.state import FAILED, DeliveryState, DeliveryUpdate
 from foreman.steps import StageInput, StageRun, follow, hand_fixes, human_stop
@@ -340,7 +343,12 @@ def publish(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     if pr is None:
         try:
             title = " ".join(redact(state["plan"].build_title(target.request)).split())
-            forge.open_pull_request(repo, branch, base, title, "\n".join(references))
+            # Only the references above carry GitHub issue-closing keywords.
+            spec_notes = [escape(f"- {finding.summary} ({describe_weight(finding.weight)})").replace("#", "&#35;")
+                      for round in SpecHistory.model_validate(state["plan"].spec_history).rounds for finding in round.notes]
+            body = "\n".join(references)
+            body += "\n\n### Plan check notes\n\n" + "\n".join(spec_notes) if spec_notes else ""
+            forge.open_pull_request(repo, branch, base, title, body)
             error = None
         except ForgeError as exc:
             error = exc

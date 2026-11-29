@@ -95,7 +95,7 @@ def arm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     (repo, issue, branch, head), (report, number) = pull.target, pull.report
     merge = MergeState(status="not_armed", receipt=saved_merge.receipt, command=merge_command(repo, "<number>", head or "<sha>"),
                        escapes=saved_merge.escapes)
-    if (not head or issue is None or not branch or report is None or number is None or report.severity or report.reviewed_head != head
+    if (not head or issue is None or not branch or report is None or number is None or report.blockers or report.reviewed_head != head
             or not receipt or receipt["state"] != "COMMENTED" or receipt["commit_id"] != head):
         return pull.halt(merge, Halt.merge_not_armed, "Renew review and its posted receipt at the verified head.")
     if pull.answers[-1:] == ["cancel"]:  # A cancellation saved at the head_unverified gate ends the run there.

@@ -174,19 +174,19 @@ class StageDeclarationsTest(unittest.TestCase):
                 files=head.files | {"row.py"}, lines={**head.lines, "row.py": 7}, changed=head.changed | {"row.py"}))
         def dispatch(stage, model, state, instruction):
             outcome = script(stage, model, state, instruction)
-            if stage == "review":
+            if stage == "review" and "findings" in outcome.output:
                 self.assertEqual(state["research"], "Row projection")
-                outcome.output["findings"] = [{"id": "row", "kind": "correctness", "severity": "P2",
+                outcome.output["findings"] = [{"id": "row", "kind": "correctness", "weight": {"path": "A provider interruption exposes the optional record.", "likelihood": "only after a named unusual event", "cost": "misleading text"},
                     "location": {"side": "head", "path": "row.py", "line": 7}, "ruling_id": None,
                     "evidence": "Current row accepts a blank label.", "impact": "The display has no label.",
                     "summary": "Row citation", "demonstration": None, "cites": None}]
-                return Outcome("ran", outcome.output, usage=SCRIPTED_USAGE)
+                return outcome
             return outcome
         with patch.dict(STAGES, review=replace(row, project=project)):
             result = walk(dispatch)
         # For each of the round's three passes, dispatch projects the worker's state, and its answer check and acceptance
         # each project the citation context.
-        self.assertEqual(seen, [True] * 9)
+        self.assertEqual(seen, [True] * 15)
         self.assertEqual(result["stop"], "merge_pending", result.get("halt_detail"))
         self.assertEqual(result["review"].review_findings[0]["findings"][0]["location"]["path"], "row.py")
 

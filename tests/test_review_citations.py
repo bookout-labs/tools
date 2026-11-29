@@ -70,14 +70,15 @@ class CitationGraphTests(unittest.TestCase):
     run_rounds = test_review_rounds.ReviewRoundsTest.run_rounds
 
     def test_bad_finding_cannot_post_or_clear(self):
-        result = self.run_rounds([report('head', 'absent.txt', 1)])
+        result = self.run_rounds([report('head', 'absent.txt', 1)] * 2)
         self.assertEqual(result['halt'], Halt.invalid_output)
         self.assertIn('findings.0.location', result['halt_detail'])
         self.assertFalse(result["review"].review_receipt)
         self.assertEqual((self.forge.reviews, self.forge.merge_calls), ([], []))
 
     def test_later_rejection_keeps_only_prior_accepted_round(self):
-        result = self.run_rounds([{**APPROVE, 'findings': [FINDING]}, report('head', 'items.txt', 99)])
+        invalid = report('head', 'items.txt', 99)
+        result = self.run_rounds([{**APPROVE, 'findings': [FINDING]}, invalid, invalid])
         self.assertEqual(result['halt'], Halt.invalid_output)
         self.assertEqual(len(self.forge.reviews), 1)
         self.assertEqual(len(result['review'].review_findings), 1)

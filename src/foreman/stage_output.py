@@ -19,6 +19,7 @@ from foreman.contracts import Contract as Contract, Text as Text
 from foreman.config import ModelSpec
 from foreman.adapters import NativeUsage, OutcomeKind, Session
 from foreman.usd import CostUsd
+from foreman.finding import Weight, blocks
 from foreman.github import PullRequest, PullRequestRecord, ReviewReceipt
 from foreman.workspace import ReviewScopeRecord, repository_parts
 from foreman.contracts import InvalidOutput
@@ -32,8 +33,6 @@ WorkKind = Literal["feature", "bug_fix", "refactoring", "perf_issue"]
 SliceKind = Literal["feature", "protected"]
 # A stored slice's kind. Only merge.revert files a revert, so the spec worker's schema never emits one.
 StoredKind = Literal["feature", "protected", "revert"]
-Severity = Literal["P0", "P1", "P2", "P3", "P4"]
-BlockingSeverity = Literal["P0", "P1"]
 FindingKind = Literal["correctness", "security", "scope", "other"]
 # Review's three fixed questions, each answered in its own fresh session (item 17).
 ReviewPass = Literal["a", "b", "c"]
@@ -156,7 +155,7 @@ class FindingRecord(TypedDict):
     ruling_id: str | None
     impact: str
     evidence: str
-    severity: Severity
+    weight: Weight
     summary: str
     review_pass: NotRequired[ReviewPass]
 
@@ -180,7 +179,7 @@ def scratch_path(value: DemonstrationRecord | None) -> DemonstrationRecord | Non
 
 class RecordContract(Contract, Generic[Record]):
     optional_record_fields: ClassVar[set[str]] = {"depends_on", "blocker_numbers", "provenance", "repository",
-                                                  "resume", "repair", "attempt_id", "work_charge", "dollar_charge", "review_pass",
+                                                  "resume", "repair", "weigh", "attempt_id", "work_charge", "dollar_charge", "review_pass",
                                                   "demonstration_exit"}
     @classmethod
     @abstractmethod
@@ -291,6 +290,7 @@ class DispatchPlanRecord(TypedDict):
     budget_usd: NotRequired[str | None]
     resume: NotRequired[Session | None]
     repair: NotRequired[str | None]
+    weigh: NotRequired[str | None]
     models: list[str]
     instruction: str
     methods: list[str]
@@ -310,6 +310,7 @@ class DispatchPlan(RecordContract[DispatchPlanRecord]):
     resume: Session | None = None
     # The exact validation error the repair turn sends as the whole prompt (item 1).
     repair: str | None = None
+    weigh: str | None = None
     models: list[str]
     instruction: str
     methods: list[str]
@@ -691,6 +692,7 @@ class _SpecFinding(Contract):
     id: TrimmedText
     kind: Literal["proof-obligation", "failure-path", "contract", "scope"]
     summary: TrimmedText = Field(max_length=200)
+    weight: Weight
     ruling_id: TrimmedText | None
     cites: SpecCitation | None = Field(
         default_factory=lambda: None,
@@ -962,16 +964,16 @@ class Finding(RecordContract[FindingRecord]):
     id: TrimmedText
     kind: FindingKind
     ruling_id: str | None = Field(description="Give the applicable settled ruling ID, or null.")
-    severity: Severity
+    weight: Weight
     summary: Text = Field(max_length=200)
     location: CitationRecord
     impact: Text
     evidence: Text
     demonstration: Annotated[DemonstrationRecord | None, AfterValidator(scratch_path)] = Field(description=(
-        "A P0 or P1 finding from pass (a) or (b): the command that fails at the head because of the defect, run in the checkout, "
+        "A finding from pass (a) or (b): the command that fails at the head because of the defect, run in the checkout, "
         "and the test file it runs, if any, which Foreman writes at its path under the demonstration directory. Otherwise null."))
     cites: CitationRecord | None = Field(description=(
-        "A P0 or P1 finding from pass (c): the file:line of the existing code the change duplicates or works around. From pass "
+        "A finding from pass (c): the file:line of the existing code the change duplicates or works around. From pass "
         "(b): the file:line of a new test's mock of a boundary the plan's assumptions name. Otherwise null."))
     # Foreman records the pass that returned the finding and the exit of its demonstration at the head. The worker's schema
     # leaves both out.
@@ -979,19 +981,14 @@ class Finding(RecordContract[FindingRecord]):
     demonstration_exit: SkipJsonSchema[int | None] = None
 
     @property
-    def blocking_severity(self) -> BlockingSeverity | None:
-        """P0 or P1, unless a ruling settled it, a pass (a) finding's demonstration did not fail at the head, a pass (b)
-        finding has neither a failing demonstration nor a citation, or a pass (c) finding cites no existing code it duplicates
-        or works around."""
-        if self.ruling_id is not None or self.severity not in ("P0", "P1"):
-            return None
-        if self.review_pass == "c":
-            return self.severity if self.cites is not None else None
-        if self.review_pass == "b" and self.cites is not None:
-            return self.severity
+    def blocking(self) -> bool:
+        if self.ruling_id is not None or not blocks(self.weight):
+            return False
+        if self.review_pass == "c" or (self.review_pass == "b" and self.cites is not None):
+            return self.cites is not None
         if self.review_pass in ("a", "b"):
-            return self.severity if self.demonstration_exit else None
-        return self.severity
+            return bool(self.demonstration_exit)
+        return True
 
 
 class ReviewFinding(Finding):
@@ -1009,12 +1006,6 @@ class ReviewFinding(Finding):
         if line is not None and line > tree.lines.get(path, 0):
             raise ValueError(f"{value['side']} {path}:{line} is not a text line")
         return value
-
-    @model_validator(mode="after")
-    def validate_priority(self) -> Self:
-        if self.severity in ("P0", "P1") and self.kind == "other":
-            raise ValueError("P0 and P1 require a correctness, security or scope defect.")
-        return self
 
 
 class ReviewOutput(HumanQuestionOutput):
@@ -1052,8 +1043,7 @@ class SpecCheckOutput(HumanQuestionOutput):
     human_question: TrimmedText | None = Field(description=(
         "Ask only when the issue's own text cannot be met by any candidate, citing the issue line. "
         "Return the question on its own."))
-    findings: list[SpecFinding] = Field(description="Candidate defects a revision could fix. A defect blocks only with a verified citation.")
-    notes: list[SpecFinding] = Field(description="Nonblocking observations, separate from requested fixes.")
+    findings: list[SpecFinding] = Field(description="Candidate defects and observations, with a citation where available.")
 
     @model_validator(mode="after")
     def question_or_findings(self) -> Self:
