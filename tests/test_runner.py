@@ -3237,14 +3237,17 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
                 self.assertIsNone(result["work"].published_head)
                 self.assertEqual((self.github.branches, self.github.opened, self.github.merge_calls), ({}, {}, []))
 
-    def test_an_unverified_criterion_stops_and_ready_after_the_fix_resumes_at_drive(self):
-        """VF2's recovery: criterion_unverified names its blocker, and Ready added again after the fix drives the head again."""
+    def test_an_unverified_criterion_stops_and_ready_after_an_external_fix_resumes_at_drive(self):
         blocked = {"tested_head": HEAD, "criteria": [{"criterion": EMPTY_SLICE["criteria"][0]["text"], "result": "unverified",
-                                                      "observation": "The app did not start.",
-                                                      "evidence": "The verify skill names no start command."}]}
+                                                      "observation": "The app did not respond.",
+                                                      "evidence": "The browser harness was unavailable."}]}
         halted = self.walk([{"triage": "plan"}, {"implementation": "built"}, blocked])
         self.assertEqual(halted["stop"], "criterion_unverified", halted.get("halt_detail"))
-        self.assertIn("Blocker: The verify skill names no start command.", halted["halt_detail"])
+        self.assertIn("Blocker: The browser harness was unavailable.", halted["halt_detail"])
+        status = self.github.status["Example/Engine", 8]
+        self.assertIn("If the fix changes the verify skill, the contract, or the plan's proof, post a foreman stop comment", status)
+        self.assertIn("Once the issue shows the Done label, add Ready, which admits a new run on the current base.", status)
+        self.assertIn("For a cause outside those files, fix it and add Ready to resume at drive.", status)
         self.assertEqual(self.github.reviews, [])
         self.github.ready_again(8)
         resumed = self.walk([APPROVE])
