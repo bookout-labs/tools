@@ -31,6 +31,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+import httpx
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.pregel import Pregel
 
@@ -42,7 +43,7 @@ from foreman.readiness import Escape, MergeState, ProductionCheckRun
 from foreman.adapters import Outcome, Usage
 from foreman.adapters.claude import ClaudeAdapter
 from foreman.adapters.codex import CodexAdapter
-from foreman.credentials import command_environment
+from foreman.credentials import AppCredentials, TOKEN_MARGIN, command_environment
 from foreman.cli import _print_run, _write_check_log, main, run_exit_code, started_by
 from foreman.contract import CONTRACT_PATH, parse_contract
 from foreman.config import ConfigError, ModelSpec, NodeConfig, load_config
@@ -56,7 +57,7 @@ from foreman.github import marked, BOT_LOGIN, CommandTimedOut, ForgeError, Issue
 from foreman.status import STATUS_MARKER, Status, running, shows, write_status
 from foreman.steps import CANCELLATION, TOO_LATE, StageRun, implement, review, verify
 
-from foreman.receiver import listener
+from foreman.receiver import listener, run_foreman
 from foreman.readiness import MergeReceipt, Observation, PullSnapshot, QueuePolicy
 from foreman.accept import MergeRun
 from foreman.check_output import CheckEvidence
@@ -4474,7 +4475,7 @@ class UnreadableRunTest(WakeTest):
             saved.checkpoint["channel_values"].update(values)
             saver.put(saved.config, saved.checkpoint, saved.metadata, {})
 
-    def receiver(self):
+    def receiver(self, command=None):
         """The receiver as foreman receive builds it, after its fill, answering deliveries; each answer only is recorded."""
         built, started = list[CheckpointRuns](), list[list[str]]()
 
@@ -4484,7 +4485,7 @@ class UnreadableRunTest(WakeTest):
         with patch("foreman.cli.webhook_secret", return_value=b"synthetic"), patch("foreman.cli.listener", listening):
             self.assertEqual(self.command(["receive", "--port", "0"])[0], 1)
         self.assertEqual(len(built), 1, "the receiver did not reach its listener")
-        server = listener(("127.0.0.1", 0), b"synthetic", built[0], lambda args: started.append(args) or 0,
+        server = listener(("127.0.0.1", 0), b"synthetic", built[0], command or (lambda args: started.append(args) or 0),
                           lambda answer: started_by(answer, self.github, self.checkpoint), self.github)
         self.enterContext(server)
         serving = threading.Thread(target=server.serve_forever)
@@ -4516,6 +4517,59 @@ class UnreadableRunTest(WakeTest):
         self.assertIn("no saving commit recorded", self.receiver_log)
         self.assertEqual(started, [["wake", "--repo", "Example/Engine", "--issue", "8"]])
 
+    def test_receiver_wakes_share_an_app_token_and_refresh_when_it_is_stale_or_missing(self):
+        clock = 1000
+        mints, reads, launches = [], [], []
+        receiver_credentials = AppCredentials()
+        post, _ = self.receiver(run_foreman)
+        run = subprocess.run
+
+        def github(method, path, *, headers, json):
+            if path.endswith("/installation"):
+                body = {"id": 2}
+            elif path == "app/installations/2/access_tokens":
+                self.assertEqual(json, {"repositories": ["Engine"]})
+                mints.append(f"ghs_fixture{len(mints) + 1}")
+                body = {"token": mints[-1], "expires_at": datetime.fromtimestamp(clock + 3600, UTC).isoformat()}
+            else:
+                self.assertEqual(method, "GET")
+                self.assertTrue(path.startswith("repos/Example/Engine/issues/8/comments?"))
+                self.assertNotIn("FOREMAN_WAKE_TOKEN", os.environ)
+                reads.append(headers["Authorization"])
+                body = []
+            return httpx.Response(200, json=body)
+
+        def launch(args, *, env=None, **kwargs):
+            if args[:3] != [sys.executable, "-m", "foreman"]:
+                return run(args, env=env, **kwargs)
+            self.assertNotIn("FOREMAN_WAKE_TOKEN", os.environ)
+            launches.append((args[3:], env))
+            return subprocess.CompletedProcess(args, 0)
+
+        with (patch("foreman.receiver.credentials", receiver_credentials),
+              patch("foreman.credentials._signed", return_value="signed-fixture"),
+              patch("foreman.credentials.time", Mock(time=lambda: clock)),
+              patch("foreman.github_http.client.request", side_effect=github),
+              patch.object(self.github, "issue_comment_records", LiveForge().issue_comment_records),
+              patch("foreman.receiver.subprocess.run", side_effect=launch)):
+            for index, expected_mints in enumerate([1, 1, 2, 4]):
+                self.assertEqual(post("check_suite", check_delivery()), (202, "wake Example/Engine#8, forwarding 1"))
+                self.assertEqual(len(launches), index + 1)
+                args, env = launches[-1]
+                if index == 2:
+                    clock += 3600 - TOKEN_MARGIN
+                if index == 3:
+                    env.pop("FOREMAN_WAKE_TOKEN")
+                wake_credentials = AppCredentials()
+                with (patch.dict(os.environ, env, clear=True),
+                      patch("foreman.cli.credentials", wake_credentials),
+                      patch("foreman.github.credentials", wake_credentials)):
+                    code, output, _ = self.command(args)
+                self.assertNotEqual(code, 1, output)
+                self.assertEqual(len(mints), expected_mints)
+                self.assertNotIn(mints[-1], self.receiver_log + output)
+        self.assertEqual(reads, [f"Bearer {mints[index]}" for index in [0, 0, 1, 3]])
+
     def test_it_is_read_once(self):
         get_tuple, read = SqliteSaver.get_tuple, list[str]()
 
@@ -4542,6 +4596,8 @@ class UnreadableRunTest(WakeTest):
 from pathlib import Path
 
 args = sys.argv[1:]
+if os.environ.get("FOREMAN_WAKE_TOKEN") != ("synthetic handoff" if args[0] == "wake" else None):
+    sys.exit(23)
 body = Path(args[3]).read_bytes().hex() if args[0] == "accept" else None
 with open(os.environ["SAVED_CLI_LOG"], "a") as log:
     log.write(json.dumps([os.environ["SAVED_CLI_SOURCE"], args[:3] if body else args, body]) + "\n")
@@ -4565,6 +4621,8 @@ if args[0] == "accept":
             "SAVED_HELP_EXIT": "0", "SAVED_ACCEPT_ANSWERS": "ignored",
         }))
         self.enterContext(patch("foreman.receiver.release", return_value=self.RECEIVER))
+        self.enterContext(patch("foreman.receiver.credentials.wake_environment",
+                                return_value={"FOREMAN_WAKE_TOKEN": "synthetic handoff"}))
         return log
 
     def save_release(self, commit, *, version=SCHEMA_VERSION - 1, **values):
