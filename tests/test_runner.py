@@ -1362,10 +1362,13 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
         self.assertEqual(self.github.release_labels(), [])
         # The merge cannot be undone by a retry, so the run ends. It files no issue and writes only to its own issue and pull request.
         self.assertEqual(run_exit_code(result), 1)
-        self.assertEqual((self.github.created, self.github.comments), ([], {}))
+        self.assertEqual(self.github.created, [])
+        self.assertEqual(set(self.github.comments), {("Example/Engine", 12)})
+        evidence, = self.github.comments["Example/Engine", 12]
+        self.assertTrue(evidence.startswith("Verify evidence."))
         self.assertEqual({(repo, number) for repo, number, *_ in self.github.label_calls}, {("Example/Engine", 8)})
-        self.assertEqual(set(self.github.status), {("Example/Engine", 8), ("Example/Engine", 12)})
-        # The comment main 1bb930c6 wrote for this halt, less its Watch line (#449), with the fixture's skill pin.
+        self.assertEqual(set(self.github.status), {("Example/Engine", 8)})
+        # The saved halt comment with the fixture's skill pin and #449's Watch line removed.
         before = (Path(__file__).parent / "fixtures/status/halted-merged-unreviewed.md").read_text()
         expected = before.replace("Watch: bookout-labs/tools#101\n\n", "").replace("<pin12>", self.pin.commit[:12]).replace("<pin>", self.pin.commit)
         self.assertEqual(self.github.status["Example/Engine", 8], expected)
