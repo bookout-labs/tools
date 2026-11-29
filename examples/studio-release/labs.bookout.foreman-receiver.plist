@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>labs.bookout.foreman-receiver</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string>
+        <string>CONTROLLER/examples/studio-release/run.sh</string>
+        <string>CONTROLLER</string>
+        <string>--state</string>
+        <string>STATE</string>
+        <string>--source</string>
+        <string>TOOLS_CLONE</string>
+        <string>--initial-tag</string>
+        <string>DELIVERY_TAG</string>
+        <string>--initial-sha</string>
+        <string>DELIVERY_SHA</string>
+        <string>--initial-schema</string>
+        <string>SCHEMA_VERSION</string>
+    </array>
+    <key>KeepAlive</key>
+    <true/>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>FOREMAN_MODELS</key>
+        <string>MODEL_PROFILE</string>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>LOG</string>
+    <key>StandardErrorPath</key>
+    <string>LOG</string>
+</dict>
+</plist>

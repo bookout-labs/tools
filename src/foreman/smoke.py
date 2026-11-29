@@ -1,6 +1,7 @@
 """Pure smoke verdicts over a final delivery checkpoint."""
 
 from dataclasses import dataclass
+import json
 from typing import Literal
 
 from pydantic import ValidationError
@@ -9,6 +10,36 @@ from foreman.outcomes import Halt
 from foreman.readiness import MergeReceipt, MergeState
 from foreman.state import DeliveryResult
 from foreman.workspace import WorkState
+
+SMOKE_TARGETS = ("bookout-labs/foreman-smoke", "bookout-labs/foreman-smoke-npm")
+RELEASE_PROOF = "smoke release proof "
+
+
+def t1_unavailable(state: DeliveryResult) -> bool:
+    attempts = state.get("attempts", [])
+    codex_present = any((attempt["model"] or "").startswith("gpt-") and attempt["outcome"] in {"quota", "ran"}
+                        for attempt in attempts)
+    for attempt in attempts:
+        model, outcome = attempt["model"] or "", attempt["outcome"]
+        if outcome == "ran" or model.startswith("grok-") and outcome == "cli_missing":
+            continue
+        if model.startswith("gpt-") and (outcome == "quota" or
+            outcome == "cli_missing" and attempt["stage"] == "verify" and codex_present):
+            continue
+        return False
+    return bool(attempts)
+
+
+def release_smoke_passed(code: int, output: str, sha: str) -> bool:
+    if code == 0:
+        return True
+    if code != 78:
+        return False
+    proofs = [line.removeprefix(RELEASE_PROOF) for line in output.splitlines() if line.startswith(RELEASE_PROOF)]
+    return sorted(proofs) in [
+        sorted(json.dumps([repo, sha, verdict]) for repo, verdict in zip(SMOKE_TARGETS, verdicts))
+        for verdicts in ((78, 0), (0, 78), (78, 78))
+    ]
 
 
 @dataclass(frozen=True)
