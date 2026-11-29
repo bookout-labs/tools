@@ -60,10 +60,18 @@ review disable that shell and use Foreman's exec tool in the attempt container. 
 on macOS with Codex CLI 0.172.0. The shell could read its method root and run Git in a linked worktree,
 including the diff. It returned no bytes for a checkout symlink to an outside file, another checkout,
 a checkpoint stand-in, the configured App key, the operator's `.gitconfig`, or synthetic files in
-`/tmp`, the user's temp directory and `/Users/Shared`. The edit profile passed those same native
-sandbox checks. The real edit proof is still pending. One turn through Foreman's exec tool reached
-the attempt container and returned no bytes for the eight paths, but the probe image lacked Git.
-Codex declined to run the full probe in the Git-capable image. Linux native confinement remains unmeasured.
+`/tmp`, the user's temp directory and `/Users/Shared`.
+
+In a real edit turn launched with the adapter's own arguments, `git status`, `git log -1`, the
+granted diff, the method read and `python3 -V` all exited 0 in the pinned `node:26.12.1-bookworm`
+attempt container. The adapter disabled `shell_tool` and `unified_exec`, and the container's
+mounts exposed none of the eight outside paths.
+
+On macOS, `codex sandbox` with the exact edit profile denied all eight reads and passed the work
+commands. Codex declined to run the outside probes in a real edit turn.
+[Declined edit capture](../tests/fixtures/codex/permissions/read-reach-edit-declined.json)
+
+The native sandbox results cover macOS only.
 
 Grok editing Calls require the separate isolated launcher slice.
 Its read-only sandbox also permits temp writes, including method exports, on Linux
@@ -72,10 +80,10 @@ meet the boundary, every Grok Call returns `cli_missing` with its platform and
 missing capability. The dispatcher tries the next model. No Grok process, prefix
 grant, custom profile or new halt is introduced. The human decides changes to `models.toml`.
 
-Run `.venv/bin/python tests/capture-read-reach.py readonly` and repeat with `edit` to reproduce the
-Codex captures. Run them on macOS with a local Codex login, the Foreman App key path configured, and
-`TMPDIR` under the worktree. The edit capture uses the local `python:3.12` Docker image. The script
-records exit statuses and byte counts from the actual tool results. The Grok native boundary capture
+Run `.venv/bin/python tests/capture-read-reach.py readonly` for the readonly probe. Use `edit` to
+request the full edit probe. Run the script on macOS with a local Codex login, the Foreman App key
+path configured, and `TMPDIR` under the worktree. The script pins the edit image by digest and
+records exit statuses and byte counts from the tool results. The Grok native boundary capture
 uses `.venv/bin/python tests/capture-native-permissions.py grok readonly-gap`.
 
 For the separate Grok editing slice, start with the lighter boundary. PR #144's
