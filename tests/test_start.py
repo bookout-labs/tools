@@ -53,7 +53,7 @@ class StartTest(unittest.TestCase):
         self.root, self.store = base / "checkout", base / "runs.sqlite3"
         self.root.mkdir()
         self.enterContext(patch.dict("os.environ", {"XDG_RUNTIME_DIR": str(self.root / "runtime"), "FOREMAN_APP_ID": "1"}))
-        self.app = self.enterContext(patch("foreman.cli.credentials.environment", return_value={"GH_TOKEN": "synthetic"}))
+        self.enterContext(patch.object(credentials, "token", return_value="synthetic"))
         self.forge = FakeGitHub()
         self.workspace = FakeWorkspace(self.root)
         self.worker_calls = 0
