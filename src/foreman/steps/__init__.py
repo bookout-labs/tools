@@ -15,7 +15,7 @@ from foreman.report import Rewrite, no_rewrite
 from foreman.github import Forge, ForgeError, ProductionConfirmation, human_comment_records
 from foreman.outcomes import Halt, stopped
 from foreman.readiness import Escape, MergeState
-from foreman.stage_output import AttemptRecord, DispatchStage, GateReply, GateStage, HumanAnswer, HumanPrompt, PlanState, ReviewState, spec_digest
+from foreman.stage_output import AttemptRecord, DispatchContinuation, DispatchStage, GateReply, GateStage, HumanAnswer, HumanPrompt, PlanState, ReviewState, spec_digest
 from foreman.state import ChecksState, DeliveryFields, DeliveryState, DeliveryUpdate, RunState, StartSettings
 from foreman.workspace import CheckLog, UnrecognizedCheckout, WorkState, Workspace, WorkspaceError
 
@@ -59,6 +59,14 @@ class StageInput(DeliveryFields, total=False):
 
 
 @dataclass(frozen=True)
+class StepResume:
+    name: str
+    steps: tuple[str, ...]
+    attempts: int
+    dispatch: DispatchContinuation
+
+
+@dataclass(frozen=True)
 class StageRun:
     """The live adapters and delivery callbacks that the stage steps share."""
 
@@ -73,14 +81,14 @@ class StageRun:
     greens: GreenChecks | None = None  # The host's green full checks (LiveRun.greens).
     reverts: Reverts = no_reverts  # The reverts the host's saved runs recorded (LiveRun.reverts).
     production_confirmation: ProductionConfirmation = no_production_confirmation
-    resumed_step: tuple[str, tuple[str, ...]] | None = None
+    resumed_step: StepResume | None = None
 
     def compile(
         self, stage: str, graph: StateGraph[DeliveryState, None, StageInput, DeliveryState],
         declarations: Mapping[str, object],
     ) -> CompiledStateGraph[DeliveryState, None, StageInput, DeliveryState]:
         entries = SPEC_ENTRIES if stage == "spec" else {"entry": STAGE_ENTRIES[stage]}
-        name, steps = self.resumed_step or ("", ())
+        name, steps = (self.resumed_step.name, self.resumed_step.steps) if self.resumed_step else ("", ())
         saved_stage, _, step = name.partition(".")
         def entry(state: DeliveryState) -> str:
             return state["plan"].triage if stage == "spec" else "entry"
@@ -128,7 +136,8 @@ class StageRun:
             steps = state.get("steps", [])
             if resumed(name, steps):
                 return step(state, replace(self, rewrite=no_rewrite))
-            if reconcile is not None and self.resumed_step == (name, tuple(steps)) and (halt := reconcile(state)):
+            if (reconcile is not None and self.resumed_step
+                    and (self.resumed_step.name, self.resumed_step.steps) == (name, tuple(steps)) and (halt := reconcile(state))):
                 return halt
             state = {**state, "steps": [*steps, name]}
             if not reads_stop:
@@ -138,8 +147,13 @@ class StageRun:
 
     def call(self, graph: DispatchGraph, name: DispatchStage, state: DeliveryState, owned: str = "") -> DispatchResult:
         """One dispatch for the step. Its calls' records are saved when it returns, so the run report is rewritten then."""
-        result = graph.invoke({"caller": state, "stage": name}, context=self.dispatch(name, state, owned))
-        self.rewrite({**state, "attempts": [*state.get("attempts", []), *result.get("attempts", [])]}, None)
+        attempts = state.get("attempts", [])
+        inputs: DispatchInput = {"caller": state, "stage": name}
+        # The resumed step can dispatch again after this call, with a longer ledger.
+        if (saved := self.resumed_step) and tuple(state.get("steps", [])) == (*saved.steps, saved.name) and len(attempts) == saved.attempts:
+            inputs = {**inputs, **saved.dispatch}
+        result = graph.invoke(inputs, context=self.dispatch(name, state, owned))
+        self.rewrite({**state, "attempts": [*attempts, *result.get("attempts", [])]}, None)
         return result
 
     def consult(

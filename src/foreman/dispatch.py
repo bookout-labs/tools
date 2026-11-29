@@ -11,7 +11,6 @@ from uuid import uuid4
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
-from typing_extensions import TypedDict
 
 from foreman._raw import is_dict, is_list
 from foreman.adapters import Outcome, Session
@@ -22,7 +21,8 @@ from foreman.finding import apply_weights, reported_findings, weighing_prompt
 from foreman.github import ForgeError, ReviewMoved
 from foreman.outcomes import Halt
 from foreman.redaction import redact
-from foreman.stage_output import Attempt, AttemptRecord, AttemptUsage, DispatchPlanRecord, Reservation, spec_digest
+from foreman.stage_output import (Attempt, AttemptRecord, AttemptUsage, DispatchContinuation, DispatchPlanRecord,
+                                  DispatchTarget, Followup, Reservation, spec_digest)
 from foreman.state import DeliveryState, StartSettings
 from foreman.stages import STAGES
 from foreman.usd import BudgetUsd, usd_text
@@ -34,31 +34,22 @@ class Handler(Protocol):
     def __call__(self, node: str, model: ModelSpec | None, state: DeliveryState, instruction: str, /) -> Outcome: ...
 
 
-class DispatchInput(TypedDict):
+class DispatchInput(DispatchContinuation):
     caller: DeliveryState
     stage: str
 
 
-class Followup(TypedDict):
-    session: Session | None
-    answer: str | dict[str, object]  # Validation error for repair, or the original output to weigh.
-
-
-class DispatchResult(TypedDict, total=False):
+class DispatchResult(DispatchTarget, total=False):
     attempts: Annotated[list[AttemptRecord], operator.add]
     output: dict[str, object]
     halt: Halt
     detail: str
-    plan: DispatchPlanRecord
-    fingerprint: str
     session: Session | None  # The native session of an accepted builder answer, which the builder keeps for the PR, or None to end it (D5).
     sessions: dict[str, Session]  # The builder conversations its quota-stopped calls left on the current tree, by model, which a halt keeps (D5).
 
 
 class DispatchState(DispatchInput, DispatchResult):
-    index: NotRequired[int]
     reservation: NotRequired[Reservation | None]
-    followup: NotRequired[Followup | None]
 
 
 @dataclass(frozen=True)
@@ -235,10 +226,10 @@ def reconcile(state: DispatchState, runtime: Runtime[DispatchRun]) -> dict[str, 
         parts = (f"{stage} {model.name} exhausted its dollar budget.", dollar_detail(caps.max_budget_usd, attempts),
                  record.get("detail"), outcome.detail)
         return {**update, "halt": Halt.budget_exceeded, "detail": " ".join(part for part in parts if part)}
-    if detail := budget_stop(caps.max_tokens, caps.max_budget_usd, attempts):
-        return {**update, "halt": Halt.budget_exceeded, "detail": detail}
     turn = state.get("followup")
     if not isinstance(evidence, WorkerResult) or outcome is None:
+        if detail := budget_stop(caps.max_tokens, caps.max_budget_usd, attempts):
+            return {**update, "halt": Halt.budget_exceeded, "detail": detail}
         return {**update, "sessions": {}, "followup": None if turn and turn["session"] else turn}
     try:
         if evidence.fingerprint is None:

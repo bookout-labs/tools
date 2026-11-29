@@ -291,6 +291,21 @@ class DispatchPlanRecord(TypedDict):
     scope: ReviewScopeRecord | None
 
 
+class Followup(TypedDict):
+    session: Session | None
+    answer: str | dict[str, object]  # Validation error for repair, or the original output to weigh.
+
+
+class DispatchTarget(TypedDict, total=False):
+    plan: DispatchPlanRecord
+    fingerprint: str
+
+
+class DispatchContinuation(DispatchTarget, total=False):
+    index: int
+    followup: Followup | None
+
+
 class DispatchPlan(RecordContract[DispatchPlanRecord]):
     @classmethod
     @override
