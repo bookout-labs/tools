@@ -18,10 +18,10 @@ from foreman.readiness import Escape, MergeReceipt, MergeState, MergeWait, Obser
 from foreman.review_round import ReviewRound, history
 from foreman.stage_output import HumanPrompt, StoredSlice, merge_marker, spec_digest
 from foreman.state import DeliveryState, DeliveryUpdate, ReviewState, WorkState, pull_request_number
-from foreman.steps import StageInput, StageRun, cancel, hand_fixes, human_stop
+from foreman.steps import StageInput, StageRun, cancel, hand_fixes, human_stop, merge_authorization, merge_authorized
+from foreman.workspace import LargePlan
 
 HALTS = [Halt.merge_held, Halt.merge_not_armed, Halt.readiness_unavailable, Halt.merged_unreviewed, Halt.production_unconfirmed]
-# GitHub reports a failure that the owning run repairs on the same pull request.
 REPAIRS = ("red", "conflict", "queue_rejected")
 # GitHub sends no event when it has computed mergeability, so the step that read the PR reads it again for up to a minute.
 MERGEABILITY_SECONDS, REREAD_SECONDS = 60, 5
@@ -53,6 +53,10 @@ class Reviewed:
     def answers(self) -> list[str]:  # The human's saved answers at the head_unverified gate. The last one may cancel the run.
         return [saved["answer"] for saved in self.state["plan"].human_qa if saved["stage"] == "merge"]
 
+    @property
+    def large_plan(self) -> bool:
+        return LargePlan.from_request(self.state["run"].request) is not None
+
     def observe(self, merge: MergeState) -> tuple[Observation, MergeState]:
         repo, issue, branch, head = self.target
         assert issue is not None
@@ -72,12 +76,14 @@ class Reviewed:
     def halt(merge: MergeState, code: Halt, detail: str) -> DeliveryUpdate:
         return {**stopped(code, detail), "merge": merge}
 
-    def repair(self, merge: MergeState, detail: str, moved: str | None = None, *, conflict: bool = False) -> DeliveryUpdate:
+    def repair(self, merge: MergeState, detail: str, moved: str | None = None, *,
+               conflict: bool = False, fresh_base: bool = False) -> DeliveryUpdate:
         """Implement repairs the owned pull request with GitHub's evidence, after fetching a moved owned head. On a confirmed
         conflict with the base, the evidence tells prepare to make the base merge."""
+        if self.large_plan and (conflict or fresh_base):
+            return self.halt(merge, Halt.merge_not_armed, f"{detail} Cancel and reconcile a fresh base before admitting the plan again.")
         work, review = self.state.get("work", WorkState()), self.state["review"]
         checks = self.state["checks"].for_attempt().model_copy(update={"verify": "fail", "failure_output": f"GitHub: {detail}"})
-        # A repaired head needs a fresh arm, so the old receipt is never reconciled again.
         return {"stop": "repair", "merge": merge.model_copy(update={"status": "not_armed", "receipt": None}), "checks": checks,
                 "work": work.moved_to(moved, conflict=conflict),
                 "review": ReviewState(review_findings=review.review_findings, settled_rulings=review.settled_rulings,
@@ -86,7 +92,6 @@ class Reviewed:
 
 def arm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     if late := human_stop(state, run, Halt.readiness_unavailable, merging=True):
-        # A stop ends the run here. One that came after GitHub merged the PR goes on to observe the merge.
         return {"stop": "closed_or_merged", **late, "merge": state.get("merge", MergeState())}
     pull, receipt, forge, saved_merge = Reviewed(state, run), state["review"].review_receipt, run.forge, state.get("merge", MergeState())
     (repo, issue, branch, head), (report, number) = pull.target, pull.report
@@ -99,13 +104,11 @@ def arm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return {"stop": "head_unverified", "merge": merge}
     if merge.receipt and (saved := MergeReceipt.model_validate(merge.receipt)).source_head == head and (saved.repo, saved.pr) == (repo, number):
         if saved_merge.status == "armed":
-            # A wake restarts the stage at a confirmed arm, which observe reconciles at the current base.
             return {"stop": "already_armed", "merge": saved_merge}
-        # An arm that may have landed before an interruption is adopted once and never written again.
         try:
             confirmed = forge.reconcile_merge(saved)
         except QueueRejected as exc:
-            return pull.repair(merge, str(exc))
+            return pull.repair(merge, str(exc), fresh_base=True)
         except HandoffChanged:
             merge = merge.model_copy(update={"receipt": None})
         except MergeNotArmed as exc:
@@ -133,16 +136,25 @@ def arm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return pull.halt(merge, Halt.readiness_unavailable, observation.detail())
     # A failure goes to its repair before a moved base buys a review that the repair would discard.
     if observation.outcome in REPAIRS:
-        return pull.repair(merge, observation.detail(), conflict=observation.outcome == "conflict")
+        return pull.repair(merge, observation.detail(), conflict=observation.outcome == "conflict",
+                           fresh_base=observation.outcome == "queue_rejected" or pr.base.sha != report.base)
     if pr.base.sha != report.base:
-        # The checked head stands, but its review read an older base.
         return {"stop": "reviewable_head", "merge": merge}
     if observation.outcome == "pending":
         pull.wait(MergeWait(step="arm", detail=observation.detail()))
+    if pull.large_plan:
+        try:
+            gate = merge_authorization(state, forge, observation, report)
+        except ForgeError as exc:
+            return pull.halt(merge, Halt.readiness_unavailable, f"GitHub could not confirm repository approval: {exc}")
+        if isinstance(gate, str):
+            return pull.halt(merge, Halt.merge_not_armed, gate)
+        if gate:
+            pull.wait(gate)
     try:
         armed = forge.arm_auto_merge(repo, issue, branch, head, observation)
     except QueueRejected as exc:
-        return pull.repair(merge, str(exc))
+        return pull.repair(merge, str(exc), fresh_base=True)
     except MergeNotArmed as exc:
         return pull.halt(merge, Halt.merge_not_armed, str(exc))
     update = ({"status": "skipped"} if armed is None
@@ -152,8 +164,7 @@ def arm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
 
 def observe(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     pull, forge, merge = Reviewed(state, run), run.forge, state.get("merge", MergeState())
-    (repo, _, _, head), (_, number) = pull.target, pull.report
-    # A cancel answer from the head_unverified question. One that came after GitHub merged the PR is recorded on the merge.
+    (repo, _, _, head), (report, number) = pull.target, pull.report
     late: DeliveryUpdate = cancel(state, run, Halt.readiness_unavailable, merging=True) if pull.answers[-1:] == ["cancel"] else {}
     if late.get("stop"):
         return {**late, "merge": merge}
@@ -166,6 +177,10 @@ def observe(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         if (pr.number, pr.head.sha) != (number, head):
             return pull.halt(merge.model_copy(update={"observed_head": pr.head.sha}), Halt.merged_unreviewed,
                              f"GitHub merged PR #{pr.number} at {pr.head.sha}, not the reviewed head {head}. No delivery credit or dependent release.")
+        if pull.large_plan and (report is None or not report.complete or report.blockers or report.reviewed_head != head
+                                or not merge_authorized(state, pr.number, head, report.base)):
+            return pull.halt(merge.model_copy(update={"observed_head": pr.head.sha}), Halt.merged_unreviewed,
+                             f"GitHub merged PR #{pr.number} at {pr.head.sha} without the required review and authorization.")
         return {**late, "stop": "merged", "merge": merge.model_copy(update={"status": "merged", "merge_commit_sha": pr.merge_commit_sha or ""})}
     if observation.outcome == "closed":
         return {"stop": "closed", "merge": merge.model_copy(update={"status": "closed"})}
@@ -186,7 +201,8 @@ def observe(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         revision = spec_digest(["merge", repo, pr.number, pr.head.sha, *pull.answers])
         pull.wait(HumanPrompt(stage="merge", question=question, revision=revision))
     if observation.outcome in REPAIRS:
-        return pull.repair(merge, observation.detail(), conflict=observation.outcome == "conflict")
+        return pull.repair(merge, observation.detail(), conflict=observation.outcome == "conflict",
+                           fresh_base=observation.outcome == "queue_rejected" or report is None or pr.base.sha != report.base)
     if observation.outcome in UNAVAILABLE:
         return pull.halt(merge, Halt.readiness_unavailable, observation.detail())
     if merge.receipt is None:
@@ -199,7 +215,7 @@ def observe(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             receipt = MergeReceipt.model_validate(merge.receipt).model_copy(update={"base": pr.base.sha})
             status = forge.reconcile_merge(receipt).status
         except QueueRejected as exc:
-            return pull.repair(merge, str(exc))
+            return pull.repair(merge, str(exc), fresh_base=True)
         except HandoffChanged as exc:
             status = str(exc)
         except MergeNotArmed as exc:
@@ -271,12 +287,10 @@ def release(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                                       if dependent.casefold() not in children))
     except ForgeError as exc:
         return Reviewed.halt(state.get("merge", MergeState()), Halt.readiness_unavailable, f"Dependent release could not read GitHub: {exc}")
-    # The receiver starts each one through triage.admit, so release prints nothing for a person to start.
     return {"released": released, "stop": "released"}
 
 
 def report(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
-    # Released dependents follow a confirmed merge, which is the run's typed result.
     return {"stop": "merged"} if state.get("stop") == "released" else {}
 
 

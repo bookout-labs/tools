@@ -288,6 +288,9 @@ class DryRun:
             head=Ref(sha=sha, ref=branch), base=Ref(sha="<base>", ref=self.default_branch(repo)),
             mergeable=True, merge_commit_sha=None, mergeable_state="clean"), checks=[], outcome="ready", recovery="")
 
+    def approved_for_merge(self, repo: str, number: int, head: str, base: str) -> bool:
+        return True
+
     def arm_auto_merge(self, repo: str, issue: int, branch: str, sha: str, observation: Observation) -> None:
         return None
 

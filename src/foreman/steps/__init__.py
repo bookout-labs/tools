@@ -14,8 +14,9 @@ from foreman.dispatch import DispatchInput, DispatchResult, DispatchRun, Dispatc
 from foreman.report import Rewrite, no_rewrite
 from foreman.github import Forge, ForgeError, ProductionConfirmation, human_comment_records
 from foreman.outcomes import Halt, stopped
-from foreman.readiness import Escape, MergeState
-from foreman.stage_output import AttemptRecord, DispatchContinuation, DispatchStage, GateReply, GateStage, HumanAnswer, HumanPrompt, PlanState, ReviewState, spec_digest
+from foreman.readiness import Escape, MergeState, MergeWait, Observation
+from foreman.review_round import ReviewRound
+from foreman.stage_output import AttemptRecord, DispatchContinuation, DispatchStage, GateReply, GateStage, HumanAnswer, HumanPrompt, LARGE_PLAN_TRACE, PlanState, ReviewState, VerifyState, spec_digest
 from foreman.state import ChecksState, DeliveryFields, DeliveryState, DeliveryUpdate, RunState, StartSettings
 from foreman.workspace import CheckLog, UnrecognizedCheckout, WorkState, Workspace, WorkspaceError
 
@@ -197,6 +198,43 @@ class StageRun:
             current = {**current, **update, "attempts": [*state.get("attempts", []), *attempts]}
             update.update(answered(current, answer))
             current = {**current, **update}
+
+
+def merge_authorization_revision(state: DeliveryState, number: int, head: str, base: str) -> str:
+    review = state["review"]
+    receipt = review.review_receipt
+    return spec_digest(["large plan merge", review.review_run_id, state["run"].repo.lower(), number, head, base,
+                        receipt["id"] if receipt else None, len(review.review_findings)])
+
+
+def merge_authorized(state: DeliveryState, number: int, head: str, base: str) -> bool:
+    revision = merge_authorization_revision(state, number, head, base)
+    return any(answer["stage"] == "merge" and answer.get("revision") == revision and answer["answer"] == f"merge {head}"
+               for answer in state["plan"].human_qa)
+
+
+def merge_authorization(state: DeliveryState, forge: Forge, observation: Observation,
+                        report: ReviewRound) -> HumanPrompt | MergeWait | str | None:
+    pr, repo = observation.pr, observation.repo
+    number, head, base = pr.number, pr.head.sha, report.base
+    verify = state.get("verify", VerifyState())
+    trace = next((row for row in verify.criteria if row["criterion"] == LARGE_PLAN_TRACE), None)
+    if (verify.outcome != "posted" or verify.stale or verify.tested_head != head or not verify.evidence_url
+            or trace is None or trace["result"] != "passed"):
+        return "The reviewed head needs head-bound Verify evidence of unaided completion."
+    if not forge.approved_for_merge(repo, number, head, base):
+        return MergeWait(step="arm", detail="Waiting for repository approval at the reviewed head and base.")
+    if merge_authorized(state, number, head, base):
+        return None
+    checks = ", ".join(f"{check.context}: {check.state}" for check in observation.checks)
+    notes = "\n".join(f"- {finding.summary}" for finding in report.findings if not finding.blocking)
+    receipt = state["review"].review_receipt
+    assert receipt is not None
+    review_url = f"https://github.com/{repo}/pull/{number}#pullrequestreview-{receipt['id']}"
+    question = (f"Authorize this reviewed large-plan head?\n\nPR #{number} at {head}. Review base: {base}.\n"
+                f"Review: {review_url}\nRequired checks: {checks}\nUnaided Verify evidence: {verify.evidence_url}\n"
+                f"Remaining notes:\n{notes or 'None.'}\n\nReply with `merge {head}` or `cancel`.")
+    return HumanPrompt(stage="merge", question=question, revision=merge_authorization_revision(state, number, head, base))
 
 
 def is_stop(comment: str) -> bool:

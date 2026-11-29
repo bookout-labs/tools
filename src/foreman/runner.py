@@ -599,6 +599,8 @@ def _wake(graph: Graph, config: RunnableConfig, saved: StateSnapshot, client: Fo
                 cancelled["cut_off"] = CutOffCall(stage=call.running.stage, model=call.running.model, methods=call.running.methods)
         graph.update_state(config, cancelled, as_node=stage)
         return Wake(None, stopped=True)
+    if is_dict(pause) and pause.get("stage") == "merge" and parse_output(HumanPrompt, pause).exact_answer:
+        return Wake(None, comments=comments)
     # The PR merged first, so the stop is too late: it is recorded on the run, once, and the run stays as it was.
     detail = values.get("halt_detail", "")
     if held == "halted":
@@ -770,6 +772,7 @@ def run_live_delivery(
                                                     "stop": Halt.git_failed})
                 resumes = False  # Like any early result, the origin's refusal resumes nothing.
         prompt: HumanPrompt | None = None
+        merge_changed = False
         if saved.interrupts and not merge_wait and saved_values is not None and resumes:
             prompt = parse_output(HumanPrompt, saved.interrupts[0].value)
             if prompt.revision is not None:
@@ -781,6 +784,23 @@ def run_live_delivery(
                 if answer is not None and answer not in replies:
                     raise AnswerError("This question needs a matching answer posted under the configured GitHub identity.")
                 answer = answer or next((reply for reply in reversed(replies) if reply), None)
+                if prompt.stage == "merge" and prompt.exact_answer and (wake or answer is not None):
+                    # Read after collecting replies, so a reply found after the PR merged never grants authority.
+                    try:
+                        pr = client.pull_request_for(repo, paused.get("work", WorkState()).branch)
+                    except ForgeError as exc:
+                        early_result = snapshot_result(saved)
+                        shown = _shown(early_result, saved) or running("merge")
+                        early_status = not_continued("The read of the pull request", exc.answer,
+                                                     exc.status in REFUSALS and not exc.rate_limited, "gate", shown)
+                        resumes = False
+                    else:
+                        reviewed = (paused.get("dispatch_plan") or {}).get("target")
+                        merge_changed = (pr is None or reviewed is None or pr.state != "OPEN"
+                                         or (pr.number, pr.headRefOid, pr.baseRefOid) !=
+                                         (reviewed["number"], reviewed["headRefOid"], reviewed["baseRefOid"]))
+                        if merge_changed and answer != "cancel":
+                            answer = None
         if answer is not None and resumes:
             if merge_wait:
                 raise AnswerError("This issue has no pending question.")
@@ -811,7 +831,7 @@ def run_live_delivery(
                 "plan": PlanState(),
                 "review": ReviewState(),
             })
-        elif merge_wait or merge_gate:
+        elif merge_wait or merge_gate or merge_changed:
             # A paused merge keeps its confirmed arm and any answer so GitHub can be read again.
             saved_values = checkpoint_state(paused_values(saved))
             assert saved_values is not None

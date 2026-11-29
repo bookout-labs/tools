@@ -683,7 +683,10 @@ class HumanPrompt(Contract):
     def reply(self) -> str:
         text = f"Reply on the issue under the configured GitHub identity. Start with {self.answer_marker}"
         if expected := self.exact_answer:
-            return f"{text}. On the next line, enter `{expected}` or `cancel`."
+            reply = f"{text}. On the next line, enter `{expected}` or `cancel`."
+            if self.stage == "merge" and (base := re.search(r"Review base: ([0-9a-f]{40})\.", self.question)):
+                reply += f" Review base: `{base[1]}`."
+            return reply
         return f"{text} and put the answer on the next line."
 
     def answer_in(self, comment: str) -> str | None:
