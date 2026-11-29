@@ -4228,6 +4228,7 @@ class MergeStageTest(WakeTest):
 
         with (patch.object(FakeWorkspace, "tracked_file", files),
               patch("foreman.steps.merge.TOOLS", "example/engine"),
+              patch("foreman.doctor.run_production_check", return_value=(0, "")),
               patch("foreman.steps.merge.pending", side_effect=[True, False]) as deployment,
               patch("foreman.steps.merge.run_production_check", return_value=(0, "")) as confirm):
             parked = self.walk(self.REPLIES)
