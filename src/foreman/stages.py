@@ -21,7 +21,7 @@ from foreman.stage_output import (
 from foreman.check_output import canonical_test_id
 from foreman.contracts import InvalidOutput
 from foreman.review_round import PASS_LABELS, history, accept
-from foreman.workspace import RelatedCheckout, Workspace, ReviewScope, WorktreeInspectionFailed, related_path
+from foreman.workspace import LargePlan, RelatedCheckout, Workspace, ReviewScope, WorktreeInspectionFailed, related_path
 from foreman.github import Forge, PullRequest, reread_git
 from foreman.review_context import ReviewContext
 
@@ -127,6 +127,8 @@ def spec_instructions(state: "DeliveryState", workspace: Workspace, forge: Forge
     pinned, _, _ = pinned_instructions(state, workspace, forge)
     if "checks" in state and (skill := state["checks"].verify_skill):
         pinned += f"\nVerify skill path from the pinned contract: {skill}"
+    if selection := LargePlan.from_request(state["run"].request):
+        pinned += selection.instructions()
     return pinned, None, None
 
 

@@ -18,15 +18,17 @@ from tempfile import TemporaryDirectory
 import time
 from typing import TYPE_CHECKING, Annotated, Literal, NewType, Protocol, TextIO
 from uuid import uuid4
-from typing_extensions import TypedDict
-from pydantic import BaseModel, BeforeValidator, ConfigDict, TypeAdapter, with_config
+from typing_extensions import Self, TypedDict
+from pydantic import BaseModel, BeforeValidator, ConfigDict, TypeAdapter, ValidationError, with_config
 from unidiff.errors import UnidiffParseError
 from unidiff.patch import PatchSet
+import yaml
 
 from foreman.check_output import CheckEvidence, CheckOutput, check_reports
 from foreman.container import (CheckLog as CheckLog, ContainerHost, ContainerSpec, ContainerUnavailable as ContainerUnavailable,
                                DockerHost, Mount, SETUP_SECONDS, SetupFailed as SetupFailed, TimedOut as TimedOut, ended as ended)
 from foreman.contract import CONTRACT_PATH, Contract, parse_contract
+from foreman.contracts import InvalidOutput
 from foreman.credentials import CredentialFailure, COMMAND_TIMEOUT, credentials, failure, git_auth, validate_remote
 from foreman.redaction import redact, register_test_values
 from foreman.review_context import ReviewContext, ReviewSide
@@ -240,6 +242,57 @@ def repository_parts(path: str) -> list[str] | None:
     return None if "\\" in path or "\0" in path or any(part in {"", ".", ".."} for part in parts) else parts
 
 
+class LargePlanIndex(TypedDict):
+    base: str
+    brief: str
+    drawing: str
+    glossary: str
+    decisions: str
+    projection: str
+    keep_or_drop: str
+    slices: str
+    trace: str
+    fixture: str
+    starting_state: str
+
+
+@dataclass(frozen=True)
+class LargePlan:
+    drawing: str
+    index: str
+
+    @classmethod
+    def from_body(cls, body: str) -> Self | None:
+        fields = body.partition("\n")[0].split()
+        if fields[:2] != ["large", "plan"]:
+            return None
+        if len(fields) != 4 or commit_sha(fields[2]) is None or repository_parts(fields[3]) is None:
+            raise InvalidOutput("Use large plan <full commit SHA> <plan index path> on the issue body's first line.")
+        return cls(fields[2].lower(), fields[3])
+
+    @classmethod
+    def from_request(cls, request: str) -> Self | None:
+        return cls.from_body(request.partition("\n\n")[2])
+
+    def read(self, workspace: "Workspace", base: str) -> LargePlanIndex:
+        data = workspace.tracked_file(self.drawing, self.index)
+        if data is None:
+            raise InvalidOutput(f"Add a plan index at {self.index} in the drawing commit {self.drawing}.")
+        try:
+            index = TypeAdapter(LargePlanIndex).validate_python(yaml.safe_load(data), strict=True)
+        except (UnicodeError, yaml.YAMLError, ValidationError) as exc:
+            raise InvalidOutput(f"Correct the large-plan index at {self.drawing}:{self.index}: {exc}") from exc
+        if index["base"] != base:
+            raise InvalidOutput(f"Reconcile the drawing against the admitted base {base} and submit a corrected index.")
+        for key, path in index.items():
+            if key != "base" and isinstance(path, str) and workspace.tracked_file(self.drawing, path) is None:
+                raise InvalidOutput(f"Correct {key} in {self.index}: {path} must be a tracked file at {self.drawing}.")
+        return index
+
+    def instructions(self) -> str:
+        return f"\n\nLarge plan. Read the index and its referenced files at the pinned drawing: {self.drawing}:{self.index}."
+
+
 class Workspace(Protocol):
     root: Path
 
@@ -276,6 +329,7 @@ class Workspace(Protocol):
     def push(self, branch: str, repo: str) -> None: ...
     def tracked_path(self, base: str, path: str) -> PathKind | None: ...
     def tracked_file(self, base: str, path: str) -> bytes | None: ...
+    def fetch_commit(self, revision: str) -> None: ...
     def contains_commit(self, base: str, commit: str) -> bool: ...
     def review_diff(self, base: str, head: str) -> ReviewDiff: ...
     def review_scope(self, base: str, head: str) -> ReviewScope: ...
@@ -581,6 +635,12 @@ class LiveWorkspace:
         if self.tracked_path(base, path) != "file":
             return None
         return self._git("--no-replace-objects", "cat-file", "blob", f"{base}:{path}")
+
+    def fetch_commit(self, revision: str) -> None:
+        if commit_sha(revision) is None:
+            raise WorkspaceError(f"Expected a full drawing commit SHA, got {revision!r}.")
+        self._git("fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "origin", revision, cwd=self._home)
+        self._git("--no-replace-objects", "rev-parse", "--verify", f"{revision}^{{commit}}", cwd=self._home)
 
     def contains_commit(self, base: str, commit: str) -> bool:
         if commit_sha(commit) is None:

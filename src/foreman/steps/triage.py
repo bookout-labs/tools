@@ -1,5 +1,7 @@
 """Triage: admit one issue against its pinned repository and route it to research or planning."""
 
+from uuid import uuid4
+
 from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
@@ -11,7 +13,7 @@ from foreman.outcomes import Halt, stopped
 from foreman.stage_output import load_stored_slice, merge_marker
 from foreman.state import DeliveryState, DeliveryUpdate
 from foreman.steps import StageInput, StageRun, human_stop
-from foreman.workspace import WorkspaceError
+from foreman.workspace import WorkspaceError, LargePlan
 
 HALTS = [Halt.missing_slice, Halt.skill_missing, Halt.invalid_output, Halt.git_failed, Halt.not_ready]
 ROUTES = ("question", "plan", "supplied_slice", "cancelled", "halted")
@@ -38,6 +40,13 @@ def admit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             # Only an issue that carries Ready is admitted, so a delivery that outlived its label leaves it unadmitted.
             return {"stop": "blocked", "halt_detail": f"#{number} does not carry the {READY_LABEL} label."}
         plan = state["plan"].model_copy(update={"issue_kind": "slice" if "slice" in issue["labels"] else "parent"})
+        selection = LargePlan.from_body(issue["body"])
+        if selection and (plan.issue_kind != "parent" or run.start is None
+                          or issue["author"].casefold() != run.start.human_login.casefold()):
+            return stopped(Halt.invalid_output, "Select a large plan on a parent issue authored by the configured human.")
+        if selection:
+            plan = plan.model_copy(update={"triage": "plan"})
+            review = review.model_copy(update={"review_run_id": review.review_run_id or uuid4().hex})
         item = None
         if plan.issue_kind == "slice":
             try:
@@ -61,6 +70,8 @@ def admit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         pinned = workspace.pin_base(base, observe=reread_git)
         assert run.greens is not None
         pinned_contract, related = admitted(workspace, forge, repo, pinned, run.greens, run.check_log)
+    except InvalidOutput as exc:
+        return stopped(Halt.invalid_output, str(exc))
     except NotReady as exc:
         return stopped(Halt.not_ready, exc.halt_detail())
     except (ForgeError, WorkspaceError) as exc:
