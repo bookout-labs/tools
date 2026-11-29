@@ -49,7 +49,8 @@ def main(*, unit_only: bool = False) -> int:
         return int(not passed)
 
     pyright = subprocess.run(
-        [sys.executable, "-m", "pyright"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        [sys.executable, "-m", "pyright", "--pythonpath", sys.executable],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     print(pyright.stdout.rstrip(), flush=True)
     suite = ET.SubElement(report, "testsuite", name="pyright", tests="1",

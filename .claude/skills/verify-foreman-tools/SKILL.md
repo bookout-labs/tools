@@ -13,7 +13,7 @@ description: Verify a bookout-labs/tools change at its published head using offl
    FOREMAN_PINNED_SKILL_REPO=/opt/foreman-pstack \
    FOREMAN_PINNED_MATT_SKILLS=/opt/foreman-matt-skills \
    .venv/bin/python -m unittest discover -s tests -p test_doctor.py
-   .venv/bin/python -m pyright
+   .venv/bin/python -m pyright --pythonpath .venv/bin/python
    ```
 
    Run the contract's check for the full suite and JUnit evidence. Pyright passes with zero errors. For each criterion, cite the test assertion or offline observation that proves it. Mark skipped tests and missing evidence explicitly.
