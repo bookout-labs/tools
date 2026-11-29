@@ -24,7 +24,7 @@ from foreman.stage_output import (
     PlanState, DispatchStage, DispatchPlan, DispatchPlanRecord, AttemptRecord, StageOutput, StoredSlice, parse_output, spec_digest,
 )
 from foreman.stages import STAGES, Acceptance, InvalidSlicePlan, reject_candidate
-from foreman.steps import Reverts, StageRun, implement, merge, no_production_confirmation, no_reverts, research, review, spec, triage, verify
+from foreman.steps import Reverts, StageRun, StepResume, implement, merge, no_production_confirmation, no_reverts, research, review, spec, triage, verify
 from foreman.state import (BuilderSession, ReviewState, ChecksState, RunState, StartSettings, SCHEMA_VERSION, checkpoint_serializer,
                            DeliveryGraphState, DeliveryState, DeliveryUpdate, DeliveryResult)
 from foreman.outcomes import Halt, halted
@@ -104,7 +104,7 @@ def compile_delivery(
     run: LiveRun,
     scratch: Path | None = None,
     checkpointer: BaseCheckpointSaver[str] | None = None,
-    resumed_step: tuple[str, tuple[str, ...]] | None = None,
+    resumed_step: StepResume | None = None,
 ) -> CompiledStateGraph[DeliveryState, LiveRun, DeliveryGraphState, DeliveryResult]:
     missing = [name for name in MODEL_STAGES if name not in config.nodes]
     if missing:

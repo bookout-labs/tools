@@ -17,7 +17,7 @@ from foreman.budget import claude_spend
 from foreman.cli import run_exit_code
 from foreman.config import ModelSpec, load_config
 from foreman.delivery import MODEL_STAGES, LiveRun, compile_delivery
-from foreman.dry_run import CLEAR, DryRun, ScriptHandler
+from foreman.dry_run import CLEAR, SCRIPTED_SESSION_ID, SCRIPTED_TOTALS, DryRun, ScriptHandler, scripted_weights
 from foreman.runner import run_live_delivery, snapshot_result
 from foreman.state import ReviewState, PlanState, ChecksState, RunState, StartSettings, checkpoint_serializer
 from foreman.usd import BudgetUsd
@@ -27,7 +27,7 @@ from test_dollar_allowance import NEEDS_HUMAN, attempt
 from skill_fixture import fixture_skills, skill_fixture, verify_checkout
 from foreman.contract import CONTRACT_PATH
 from publication_fixture import contract_text
-from test_runner import APPROVE, EMPTY_SLICE, FakeGitHub, FakeWorkspace, fixture_process, worker_reply
+from test_runner import APPROVE, EMPTY_SLICE, FINDING, FakeGitHub, FakeWorkspace, fixture_process, worker_reply
 from container_double import container_route
 
 
@@ -86,10 +86,12 @@ class DispatchBudgetTests(unittest.TestCase):
     def test_cli_worker_sends_one_exact_remainder_flag_only_to_claude(self):
         argv = []
 
+        overshoot = False
+
         def runner(args, cwd, env):
             argv.append(args)
-            cost = 0.1 if len(argv) == 1 else 0.01
-            process = (fixture_process(args, "quota", 1) if len(argv) == 1
+            cost = 2.94 if overshoot else 0.1 if len(argv) == 1 else 0.01
+            process = (fixture_process(args, "quota", 1) if len(argv) == 1 and not overshoot
                        else worker_reply(args, NEEDS_HUMAN))
             envelope = json.loads(process.stdout)
             envelope["total_cost_usd"] = cost
@@ -97,12 +99,20 @@ class DispatchBudgetTests(unittest.TestCase):
                 row["costUSD"] = cost if index == 0 else 0.0
             return CompletedProcess(process.args, process.returncode, json.dumps(envelope), process.stderr)
 
-        result = walk(CliWorker(Path.cwd(), runner, scratch_root=Path(self.enterContext(TemporaryDirectory())), containers=container_route))
+        worker = CliWorker(Path.cwd(), runner, scratch_root=Path(self.enterContext(TemporaryDirectory())), containers=container_route)
+        result = walk(worker)
         self.assertEqual(result["stop"], "needs_human")
         self.assertEqual(len(argv), 2)
         for args, expected in zip(argv, ("0.2", "0.1")):
             self.assertEqual(args.count("--max-budget-usd"), 1)
             self.assertEqual(args[args.index("--max-budget-usd") + 1], expected)
+        overshoot = True
+        argv.clear()
+        result = walk(worker, prior=0.75)
+        self.assertEqual(result["stop"], "needs_human")
+        args, = argv
+        self.assertEqual(args[args.index("--max-budget-usd") + 1], "0.25")
+        self.assertEqual([row["usage"]["cost_usd"] for row in result["attempts"]], [0.75, 2.94])
         for model in (GPT, GROK):
             with self.subTest(model=model.name):
                 received = []
@@ -129,12 +139,12 @@ class DispatchBudgetTests(unittest.TestCase):
         self.assertEqual(claude_spend(result["attempts"]), Decimal("0.8"))
         self.assertTrue(all(a["usage"]["cost_usd"] == 0.0 for a in result["attempts"][1:]))
 
-    def test_quota_or_success_at_the_limit_stops_before_fallback_or_output(self):
+    def test_a_cap_blocks_quota_fallback_but_allows_a_valid_answer_to_open_a_gate(self):
         for kind in ("quota", "ran"):
-            for cost, expected, count in ((0.1, "needs_human", 2 if kind == "quota" else 1),
-                                          (0.2, "budget_exceeded", 1), (0.25, "budget_exceeded", 1)):
+            for cost in (0.1, 0.2, 0.25):
                 with self.subTest(kind=kind, cost=cost):
                     calls = []
+                    blocked = kind == "quota" and cost >= 0.2
 
                     def handler(node, model, state, instruction):
                         calls.append(state["dispatch_plan"]["budget_usd"])
@@ -143,10 +153,10 @@ class DispatchBudgetTests(unittest.TestCase):
                                                    total_cost_usd=cost if len(calls) == 1 else 0.0))
 
                     result = walk(handler)
-                    self.assertEqual(result["stop"], expected)
-                    self.assertEqual(len(calls), count)
+                    self.assertEqual(result["stop"], "budget_exceeded" if blocked else "needs_human")
+                    self.assertEqual(len(calls), 2 if kind == "quota" and not blocked else 1)
                     self.assertEqual(claude_spend(result["attempts"]), Decimal("0.8") + Decimal(str(cost)))
-                    if expected == "budget_exceeded":
+                    if blocked:
                         self.assertEqual(run_exit_code(result), 75)
                         self.assertEqual(result["plan"].triage, "")
                         self.assertEqual(result["halt_detail"], {
@@ -155,6 +165,18 @@ class DispatchBudgetTests(unittest.TestCase):
                         }[cost])
                     else:
                         self.assertTrue(result["halt_detail"].startswith("Which?"))
+
+    def test_a_valid_research_answer_at_the_cap_reaches_the_ordinary_end(self):
+        script = ScriptHandler(triage="question")
+
+        def handler(node, model, state, instruction):
+            reply = script(node, model, state, instruction)
+            return replace(reply, usage=reply.usage.model_copy(update={"total_cost_usd": 0.2})) if node == "research" else reply
+
+        result = walk(handler, config=configured("research"), parent=True)
+        self.assertEqual(result["stop"], "answered")
+        self.assertEqual([call["node"] for call in script.calls], ["triage", "research"])
+        self.assertEqual(claude_spend(result["attempts"]), Decimal("1"))
 
     def test_spent_or_unknown_allowance_never_starts_a_candidate(self):
         for prior, expected in ((1.0, "budget_exceeded"), (1.05, "budget_exceeded"), (None, "budget_exceeded")):
@@ -174,18 +196,19 @@ class DispatchBudgetTests(unittest.TestCase):
 
                 def handler(node, model, state, instruction):
                     calls.append(model.name)
-                    return Outcome(kind, NEEDS_HUMAN,
+                    return Outcome(kind, {"triage": "plan", "work_kind": "feature", "human_question": None},
                                    usage=Usage(cache_read_input_tokens=0, cache_creation_input_tokens=0, input_tokens=1, output_tokens=0) if has_usage else None)
 
                 result = walk(handler)
-                # D10: unknown usage is charged at the remaining allowance, so the run stops.
+                # DP2: the charge consumes the remaining allowance. A valid plan route still reaches the caller.
                 self.assertEqual(result["stop"], "invalid_output" if kind == "failed" else "budget_exceeded")
                 self.assertEqual(len(calls), 1)
                 if has_usage and kind != "failed":
                     self.assertIn("usage_unknown", result["halt_detail"])
                     self.assertIn("Dollar allowance: $1.", result["halt_detail"])
                     self.assertEqual(run_exit_code(result), 75)
-                    self.assertEqual(result["plan"].triage, "")
+                self.assertEqual(result["plan"].triage, "supplied_slice" if kind == "ran" else "")
+                self.assertEqual(result["attempts"][-1]["dollar_charge"], "0.2")
 
     def test_zero_cost_and_missing_cli_allow_the_next_candidate(self):
         for kind in ("quota", "cli_missing"):
@@ -204,14 +227,15 @@ class DispatchBudgetTests(unittest.TestCase):
                 self.assertEqual(claude_spend(result["attempts"]), Decimal("0.8"))
 
     def test_stop_precedence_and_budget_stop_detail(self):
+        plan_route = {"triage": "plan", "work_kind": "feature", "human_question": None}
         cases = (
             (Outcome("budget_exhausted"), 100, "budget_exceeded", "usage_unknown"),
             (Outcome("budget_exhausted", usage=Usage(cache_read_input_tokens=0, cache_creation_input_tokens=0, input_tokens=99, output_tokens=0)), 100, "budget_exceeded", "usage_unknown"),
             (Outcome("budget_exhausted", usage=Usage(cache_read_input_tokens=0, cache_creation_input_tokens=0, input_tokens=99, output_tokens=0, total_cost_usd=0.1)),
              100, "budget_exceeded", "spend: $0.9"),
-            (Outcome("ran", NEEDS_HUMAN), 100, "budget_exceeded",
+            (Outcome("ran", plan_route), 100, "budget_exceeded",
              "claude-opus-5-5-high was charged the remaining allowance of 99 work tokens. An in-flight attempt can overshoot the cap. usage_unknown:"),
-            (Outcome("ran", NEEDS_HUMAN, usage=Usage(cache_read_input_tokens=0, cache_creation_input_tokens=0, input_tokens=99, output_tokens=0, total_cost_usd=0.2)),
+            (Outcome("ran", plan_route, usage=Usage(cache_read_input_tokens=0, cache_creation_input_tokens=0, input_tokens=99, output_tokens=0, total_cost_usd=0.2)),
              100, "budget_exceeded", "Run used 100 work tokens; cap is 100"),
         )
         for reply, cap, expected, detail in cases:
@@ -226,7 +250,7 @@ class DispatchBudgetTests(unittest.TestCase):
                 self.assertEqual(received, ["0.2"])
                 self.assertEqual(result["stop"], expected)
                 self.assertIn(detail, result["halt_detail"])
-                self.assertEqual(result["plan"].triage, "")
+                self.assertEqual(result["plan"].triage, "supplied_slice" if reply.kind == "ran" else "")
                 self.assertEqual(run_exit_code(result), 75)
 
     def test_mixed_providers_spend_only_the_claude_allowance(self):
@@ -251,7 +275,7 @@ class DispatchBudgetTests(unittest.TestCase):
 
 
 class BudgetResumeTests(unittest.TestCase):
-    """DP7 and DP8: a run stopped on its budget resumes at the interrupted step once the operator raises the cap."""
+    """DP7 and DP8: raising the cap lets the blocked call proceed."""
 
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
@@ -287,13 +311,15 @@ class BudgetResumeTests(unittest.TestCase):
         return run_live_delivery(repo="Example/Engine", issue=8, checkpoint=self.root / "runs.sqlite3",
                                  run=LiveRun(self.forge, self.workspace, skills=fixture_skills), dispatcher=handler)
 
-    def test_a_call_near_the_cap_is_charged_once_and_a_raised_cap_resumes_it_on_the_builders_edits(self):
-        costs = {"triage": [0.1], "spec_check": [2.65], "implement": [2.94, 0.5], "verify": [0.1], "review": [0.1] * 3}
+    def test_a_builder_overshoot_is_charged_once_and_ready_resumes_at_verify(self):
+        costs = {"triage": [0.1], "spec_check": [2.65], "implement": [2.94], "verify": [0.1], "review": [0.1] * 3}
         stopped = self.deliver(self.handler(costs), max_budget_usd=BudgetUsd(Decimal("3")))
         # DP8: the last $0.25 admits the builder with that CLI cap, its $2.94 is charged once and no further call starts.
         self.assertEqual(stopped["stop"], "budget_exceeded")
         self.assertEqual(self.calls, [("triage", "3"), ("spec_check", "2.9"), ("implement", "0.25")])
         self.assertEqual(claude_spend(stopped["attempts"]), Decimal("5.69"))
+        self.assertEqual(stopped["implementation"], "built")
+        self.assertEqual(stopped["steps"][-1], "verify.drive")
         self.assertEqual(run_exit_code(stopped), 75)
         # A cap below what the run spent stops it at the first reservation, before any paid call.
         for limits in ({"max_budget_usd": "2"}, {"max_budget_usd": "3", "max_tokens": 1}):
@@ -305,37 +331,39 @@ class BudgetResumeTests(unittest.TestCase):
         self.assertEqual((again["stop"], again["attempts"]), ("budget_exceeded", stopped["attempts"]))
         self.assertEqual(len(self.calls), 3)
         self.forge.ready_again(8)
-        # DP7: Ready again after the operator raises the cap resumes the builder's step on the edits it made.
+        # DP7: Ready again resumes the verifier on the builder's published change.
         resumed = self.deliver(self.handler(costs), max_budget_usd=BudgetUsd(Decimal("10")))
         self.assertEqual(resumed["stop"], "merged", resumed.get("halt_detail"))
-        self.assertEqual(self.calls[3:], [("implement", "4.31"), ("verify", "3.81"), *(("review", budget) for budget in ("3.71", "3.61", "3.51"))])
+        self.assertEqual(self.calls[3:], [("verify", "4.31"), *(("review", budget) for budget in ("4.21", "4.11", "4.01"))])
         self.assertEqual(resumed["start"].max_budget_usd, "10")
         self.assertEqual(resumed["attempts"][:len(stopped["attempts"])], stopped["attempts"])
-        self.assertEqual([a["usage"]["cost_usd"] for a in resumed["attempts"] if a["stage"] == "implement"], [2.94, 0.5])
+        self.assertEqual([a["usage"]["cost_usd"] for a in resumed["attempts"] if a["stage"] == "implement"], [2.94])
         self.assertEqual((self.root / "partial.txt").read_text(), "builder edits\n")
 
     def test_a_raised_token_cap_resumes_and_a_lower_one_stops_before_any_call(self):
-        costs = {"triage": [0.0], "spec_check": [0.0], "implement": [0.0, 0.0], "verify": [0.0], "review": [0.0] * 3}
-        stopped = self.deliver(self.handler(costs, tokens=40), max_tokens=100)
-        self.assertEqual(stopped["stop"], "budget_exceeded")
+        costs = {"triage": [0.0], "spec_check": [0.0], "implement": [0.0], "verify": [0.0], "review": [0.0] * 3}
+        stopped = self.deliver(self.handler(costs, tokens=40), max_tokens=120)
+        self.assertEqual((stopped["stop"], stopped["steps"][-1]), ("budget_exceeded", "verify.drive"))
         self.assertEqual([node for node, _ in self.calls], ["triage", "spec_check", "implement"])
         lowered = self.deliver(self.handler(costs, tokens=40), max_tokens=99)
         self.assertEqual((lowered["stop"], lowered["start"].max_tokens, len(self.calls)), ("budget_exceeded", 99, 3))
         resumed = self.deliver(self.handler(costs, tokens=40), max_tokens=1000)
         self.assertEqual(resumed["stop"], "merged", resumed.get("halt_detail"))
         self.assertEqual(resumed["start"].max_tokens, 1000)
-        self.assertEqual([node for node, _ in self.calls[3:]], ["implement", "verify", *["review"] * 3])
+        self.assertEqual([node for node, _ in self.calls[3:]], ["verify", *["review"] * 3])
+        self.assertEqual(resumed["attempts"][:len(stopped["attempts"])], stopped["attempts"])
 
-    def test_a_raised_cap_resumes_a_budget_halt_in_triage_with_the_issue_it_admitted(self):
-        costs = {"triage": [3.5, 0.1], "spec_check": [0.1], "implement": [0.1], "verify": [0.1], "review": [0.1] * 3}
+    def test_a_raised_cap_after_triage_continues_with_the_issue_it_admitted(self):
+        costs = {"triage": [3.0], "spec_check": [0.1], "implement": [0.1], "verify": [0.1], "review": [0.1] * 3}
         stopped = self.deliver(self.handler(costs), max_budget_usd=BudgetUsd(Decimal("3")))
-        self.assertEqual((stopped["stop"], stopped["steps"][-1:]), ("budget_exceeded", ["triage.route"]))
+        self.assertEqual((stopped["stop"], stopped["steps"][-1]), ("budget_exceeded", "spec.check"))
         self.forge.body += "\n\nEdited after the halt."
         self.forge.ready_again(8)
         resumed = self.deliver(self.handler(costs), max_budget_usd=BudgetUsd(Decimal("10")))
         self.assertEqual(resumed["stop"], "merged", resumed.get("halt_detail"))
         self.assertEqual((resumed["run"], resumed["start"].max_budget_usd), (stopped["run"], "10"))
-        self.assertEqual([node for node, _ in self.calls], ["triage", "triage", "spec_check", "implement", "verify", *["review"] * 3])
+        self.assertEqual([node for node, _ in self.calls], ["triage", "spec_check", "implement", "verify", *["review"] * 3])
+        self.assertEqual(resumed["attempts"][:len(stopped["attempts"])], stopped["attempts"])
 
     def test_a_resume_from_any_halt_takes_the_caps_it_read_and_keeps_its_pinned_setup(self):
         costs = {"triage": [0.1], "spec_check": [0.1], "implement": [0.1], "review": [0.1] * 3}
@@ -348,3 +376,35 @@ class BudgetResumeTests(unittest.TestCase):
         self.assertEqual((resumed["stop"], resumed["start"].max_budget_usd, resumed["start"].max_tokens), ("env_unavailable", "10", 30_000_000))
         self.assertIn("Setup command 'exit 1' exited with 1.", resumed["halt_detail"])
         self.assertEqual(self.calls, calls)
+
+    def test_ready_at_a_blocked_weighing_turn_keeps_the_answer_and_session(self):
+        costs = {"triage": [0.1], "spec_check": [0.1], "implement": [0.1], "verify": [0.1], "review": [0.1, 0.5, 0.1, 0.1]}
+        ordinary = self.handler(costs)
+        review_calls = []
+        finding = {**FINDING, "weight": {**FINDING["weight"], "cost": "misleading text"}}
+
+        def handler(node, model, state, instruction):
+            reply = ordinary(node, model, state, instruction)
+            if node != "review":
+                return reply
+            review_calls.append((state["dispatch_plan"].get("resume"), instruction))
+            if len(review_calls) == 2:
+                return replace(reply, output={**APPROVE, "findings": [finding]}, session_id=SCRIPTED_SESSION_ID, totals=SCRIPTED_TOTALS)
+            if weights := scripted_weights(instruction):
+                return replace(reply, output=weights)
+            return reply
+
+        stopped = self.deliver(handler, max_budget_usd="1")
+        self.assertEqual(stopped["stop"], "budget_exceeded")
+        self.assertEqual(len(review_calls), 2)
+        self.forge.ready_again(8)
+        again = self.deliver(handler, max_budget_usd="1")
+        self.assertEqual((again["stop"], again["attempts"], len(review_calls)), ("budget_exceeded", stopped["attempts"], 2))
+        self.forge.ready_again(8)
+        resumed = self.deliver(handler, max_budget_usd="2")
+        self.assertEqual(resumed["stop"], "merged", resumed.get("halt_detail"))
+        self.assertEqual(len(review_calls), 4)
+        session, prompt = review_calls[2]
+        self.assertEqual(session["id"], SCRIPTED_SESSION_ID)
+        self.assertEqual(scripted_weights(prompt), {"weights": [finding["weight"]]})
+        self.assertEqual(resumed["attempts"][:len(stopped["attempts"])], stopped["attempts"])

@@ -122,7 +122,7 @@ class AttemptMetricsTests(unittest.TestCase):
 
     def test_prompt_bytes_do_not_replace_unknown_usage(self):
         with skill_fixture() as (config, scratch):
-            result = run_delivery(lambda *_: Outcome("ran", prompt_bytes=2658),
+            result = run_delivery(lambda *_: Outcome("ran", {"triage": "plan", "work_kind": "feature", "human_question": None}, prompt_bytes=2658),
                                   repo="Example/Engine", request="List items", config=config, scratch=scratch)
         self.assertEqual(result["stop"], "budget_exceeded")
         self.assertIn("usage_unknown", result["halt_detail"])

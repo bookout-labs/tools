@@ -21,9 +21,9 @@ from test_runner import FakeGitHub, FakeWorkspace
 
 class TokenCapTests(unittest.TestCase):
     def test_persisted_history_boundary_and_quota_fallback(self):
-        cases = ((90, (("ran", 9),), "needs_human"), (90, (("ran", 10),), "budget_exceeded"),
-                 (90, (("ran", 11),), "budget_exceeded"), (90, (("quota", 10),), "budget_exceeded"),
-                 (95, (("quota", 3), ("ran", 2)), "budget_exceeded"))
+        cases = ((90, (("ran", 9),), "needs_human"), (90, (("ran", 10),), "needs_human"),
+                 (90, (("ran", 11),), "needs_human"), (90, (("quota", 10),), "budget_exceeded"),
+                 (95, (("quota", 3), ("ran", 2)), "needs_human"))
         for prior, replies, expected in cases:
             with self.subTest(prior=prior, replies=replies), skill_fixture() as (config, scratch), TemporaryDirectory() as folder:
                 checkpoint = str(Path(folder) / "cap.sqlite")
@@ -58,17 +58,17 @@ class TokenCapTests(unittest.TestCase):
                     self.assertIn(f"Run used {total} work tokens; cap is 100. Last attempt: triage", result["halt_detail"])
                     self.assertEqual(run_exit_code(result), 75)
 
-    def test_reached_cap_never_calls_handler_and_unknown_never_applies_output(self):
+    def test_reached_cap_never_calls_handler_and_unknown_usage_keeps_a_valid_answer(self):
         with skill_fixture() as (config, scratch):
             calls = []
             def unknown(node, model, state, instruction):
                 calls.append(node)
-                return Outcome("ran", {"triage": "plan"})
+                return Outcome("ran", {"triage": "plan", "work_kind": "feature", "human_question": None})
             result = run_delivery(unknown, repo="a/b", request="x", config=config, scratch=scratch)
-            # D10: unknown usage is charged at the remaining allowance and its output is not applied.
+            # The answer is applied and the next paid call stops after the worst-case charge.
             self.assertEqual(result["stop"], "budget_exceeded")
             self.assertIn("usage_unknown", result["halt_detail"])
-            self.assertEqual(result["plan"].triage, "")
+            self.assertEqual(result["plan"].triage, "plan")
             self.assertIsNone(result["attempts"][0]["usage"])
             self.assertEqual(run_exit_code(result), 75)
             start = StartSettings(human_login="fixture-owner", max_tokens=1, max_budget_usd="3")

@@ -256,9 +256,8 @@ class ReviewerAvailabilityTest(unittest.TestCase):
                 self.assertEqual(provenance["reason"], "no_other_family_configured")
                 self.assertIn(f"Pass (a) reviewer {provenance['reviewer']}; implemented by {', '.join(provenance['contributors'])}; same-family fallback: no other family configured.", result["posted"][-1]["body"])
 
-    def test_budget_and_indeterminate_usage_stop_before_same_family_call(self):
-        # D10: unknown usage is charged at the remaining allowance, which stops the run.
-        for outcome, halt in (("quota_budget", "budget_exceeded"), ("unknown", "budget_exceeded")):
+    def test_unusable_answers_at_the_cap_make_no_fallback_call(self):
+        for outcome, halt in (("quota_budget", "budget_exceeded"), ("unknown", "invalid_output")):
             with self.subTest(outcome=outcome), TemporaryDirectory(dir=self.root) as directory:
                 result = self.invoke(Path(directory), "gpt", [outcome], 75)
                 self.assertEqual(result["calls"], ["claude-opus-5-5-high"])
