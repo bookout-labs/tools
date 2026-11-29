@@ -275,6 +275,10 @@ class LargePlan:
         return cls.from_body(request.partition("\n\n")[2])
 
     def read(self, workspace: "Workspace", base: str) -> LargePlanIndex:
+        index, _ = self._read(workspace, base)
+        return index
+
+    def _read(self, workspace: "Workspace", base: str) -> tuple[LargePlanIndex, dict[str, bytes]]:
         data = workspace.tracked_file(self.drawing, self.index)
         if data is None:
             raise InvalidOutput(f"Add a plan index at {self.index} in the drawing commit {self.drawing}.")
@@ -284,17 +288,44 @@ class LargePlan:
             raise InvalidOutput(f"Correct the large-plan index at {self.drawing}:{self.index}: {exc}") from exc
         if index["base"] != base:
             raise InvalidOutput(f"Reconcile the drawing against the admitted base {base} and submit a corrected index.")
+        files = {self.index: data}
         for key, path in index.items():
-            if key != "base" and isinstance(path, str) and workspace.tracked_file(self.drawing, path) is None:
+            if key == "base" or not isinstance(path, str) or path in files:
+                continue
+            content = workspace.tracked_file(self.drawing, path)
+            if content is None:
                 raise InvalidOutput(f"Correct {key} in {self.index}: {path} must be a tracked file at {self.drawing}.")
-        return index
+            files[path] = content
+        return index, files
 
-    def instructions(self) -> str:
-        return f"\n\nLarge plan. Read the index and its referenced files at the pinned drawing: {self.drawing}:{self.index}."
+    def export(self, workspace: "Workspace", base: str) -> tuple[Path, tuple[Path, ...]]:
+        """Publish the exact indexed blobs together, without checking out any other files or running Git filters."""
+        assert workspace.scratch is not None
+        root = workspace.scratch.resolve() / "large-plan" / self.drawing
+        _, files = self._read(workspace, base)
+        try:
+            if not root.is_dir():
+                root.parent.mkdir(parents=True, exist_ok=True)
+                with TemporaryDirectory(dir=root.parent) as directory:
+                    pending = Path(directory) / "tree"
+                    for relative, content in files.items():
+                        path = pending / relative
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(content)
+                        path.chmod(0o444)
+                    pending.replace(root)
+        except OSError as exc:
+            raise WorkspaceError(f"Could not export the drawing at {self.drawing}: {exc}") from exc
+        return root, tuple(root / path for path in files)
+
+    def instructions(self, root: Path | None = None) -> str:
+        index = f"{self.drawing}:{self.index}" if root is None else f"{root / self.index} (read-only export of {self.drawing})"
+        return f"\n\nLarge plan. Read the index and its referenced files at the pinned drawing: {index}."
 
 
 class Workspace(Protocol):
     root: Path
+    scratch: Path | None
 
     def prepare_container(self, *, base: str, log: CheckLog | None) -> None: ...
     def container_route(self, base: str) -> tuple[str, float]: ...
@@ -467,6 +498,9 @@ class LiveWorkspace:
                   *(mount for _, root in related for mount in (Mount(root, read_only=True), Mount(self._common_dir(root), read_only=True))))
         if self.scratch:
             self.scratch.mkdir(parents=True, exist_ok=True)
+            drawings = self.scratch / "large-plan"
+            if drawings.is_dir():
+                mounts += (Mount(drawings, read_only=True),)
         name = self.containers.create(ContainerSpec(self._label, contract.image, checkout, mounts, values), deadline - time.monotonic())
         try:
             # The container host shares only some host paths, such as the home directory under colima. Docker refuses a path

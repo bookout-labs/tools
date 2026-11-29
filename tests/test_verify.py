@@ -225,7 +225,7 @@ class VerifyTest(unittest.TestCase):
             git("commit", "-qm", "Change")
             head = git("rev-parse", "HEAD")
             driving = state(directory, run=RunState(base_sha=pinned), work=WorkState(published_head=head, base_merge=BaseMerge(head=base)))
-            context, _, _ = STAGES["verify"].prepare(driving, LiveWorkspace(root), Forge())
+            context = STAGES["verify"].prepare(driving, LiveWorkspace(root), Forge()).instruction
 
         self.assertIn(f"Published head verified by Foreman: {head}", context)
         self.assertIn(f"Changed paths since candidate base {base}, with tracked kinds at base and head: ", context)
@@ -492,7 +492,7 @@ class VerifyTest(unittest.TestCase):
             head = workspace.inspect().head
             driving = state(str(root), run=RunState(base_sha=head), work=WorkState(published_head=head),
                             related=[related], plan=PlanState(slice=slice_, assumptions=[assumption]))
-            context, _, _ = STAGES["verify"].prepare(driving, workspace, Forge())
+            context = STAGES["verify"].prepare(driving, workspace, Forge()).instruction
         instruction = " ".join((stage_text("verify") + context).split())
         for text in ("the plan's assumptions and the related services the contract starts",
                      "A contract criterion calls the related repository's real service started from its pinned checkout, or its "

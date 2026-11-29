@@ -161,6 +161,7 @@ class DryRun:
     links: dict[int, tuple[int, list[int]]] = field(default_factory=dict[int, tuple[int, list[int]]])
     # A target checkout whose HEAD stands in for the pinned base, so the stages read its tracked skills.
     checkout: Path | None = None
+    scratch: Path | None = None
 
     def prepare_container(self, *, base: str, log: CheckLog | None) -> None:
         pass

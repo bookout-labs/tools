@@ -614,17 +614,17 @@ class CliWorkerTest(unittest.TestCase):
     def test_implement_instruction_names_the_exact_granted_check_only(self):
         check = "npm run check && ./scripts/smoke.py 9"
         state = {"checks": ChecksState(check=check)}
-        instruction, target, scope = STAGES["implement"].prepare(state, FakeWorkspace(Path(".")), None)
-        self.assertEqual((target, scope), (None, None))
-        self.assertTrue(instruction.endswith(f"granted exactly as written. Run it unchanged, with no wrapper, prefix, suffix or "
+        prepared = STAGES["implement"].prepare(state, FakeWorkspace(Path(".")), None)
+        self.assertEqual((prepared.target, prepared.scope), (None, None))
+        self.assertTrue(prepared.instruction.endswith(f"granted exactly as written. Run it unchanged, with no wrapper, prefix, suffix or "
                                              f"chained command, and never run one segment of it alone:\n{check}"))
-        self.assertEqual(STAGES["implement"].prepare({"checks": ChecksState()}, FakeWorkspace(Path(".")), None), ("", None, None))
+        self.assertEqual(STAGES["implement"].prepare({"checks": ChecksState()}, FakeWorkspace(Path(".")), None).instruction, "")
 
     def test_spec_worker_receives_paired_questions_once(self):
         qa = [{"stage": "triage", "question": "Which scope?", "answer": "Items"},
               {"stage": "spec", "question": "Which policy?", "answer": "Sort"}]
         state = {"plan": PlanState(human_qa=qa), "run": RunState(repo="a/b", base_sha=BASE)}
-        instruction, _, _ = STAGES["spec"].prepare(state, FakeWorkspace(Path(".")), None)
+        instruction = STAGES["spec"].prepare(state, FakeWorkspace(Path(".")), None).instruction
 
         def run(args, cwd, env):
             prompt = args[-1]
@@ -2449,6 +2449,93 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                 result = self.walk([draft], workspace=workspace)
                 self.assertEqual(result.get("halt"), "invalid_output", result.get("halt_detail"))
                 self.assertEqual(self.github.created, [])
+
+    def test_large_plan_spec_and_review_read_the_pinned_drawing(self):
+        from foreman.stage_output import LARGE_PLAN_TRACE
+
+        for model_name in ("claude-opus-5-5-high", "gpt-6.2-sol-high"):
+            with self.subTest(model=model_name):
+                self.cwd = self.cwd.parent / model_name
+                self.cwd.mkdir()
+                self.checkpoint = self.cwd.parent / f"{model_name}.sqlite3"
+                workspace, draft = self.large_plan()
+                index_name = "plans/index.yaml"
+                index = json.loads(workspace.base_files.pop("plan.yaml"))
+                index["drawing"] = "plans/drawing's notes.md"
+                files = {path: workspace.base_files.pop(path) for key, path in index.items()
+                         if key not in ("base", "drawing")}
+                files[index["drawing"]] = b"Pinned drawing\n"
+                files[index_name] = json.dumps(index).encode()
+                for name, content in files.items():
+                    path = self.cwd / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(content)
+                actual_base = workspace._git("rev-parse", "HEAD").decode().strip()
+                workspace._git("add", "--all")
+                workspace._git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-m", "Pinned drawing")
+                drawing = workspace._git("rev-parse", "HEAD").decode().strip()
+                workspace._git("checkout", "--detach", actual_base)
+                self.github.body = f"large plan {drawing} {index_name}\n\nBuild the two feature slices."
+                config = load_config()
+                nodes = {**config.nodes, **{name: replace(config.nodes[name], models=(ModelSpec.parse(model_name),))
+                                            for name in ("spec", "review")}}
+
+                def tracked_file(revision, path):
+                    if revision == drawing:
+                        return LiveWorkspace(self.cwd).tracked_file(revision, path)
+                    return FakeWorkspace.tracked_file(workspace, revision, path)
+
+                with (patch("foreman.runner.load_config", return_value=replace(
+                        config, nodes=nodes, pstack=self.pin, matt_skills=self.pin.model_copy(update={"directory": "skills"}))),
+                      patch.object(workspace, "fetch_commit", side_effect=lambda sha: LiveWorkspace._git(workspace, "rev-parse", "--verify", sha)),
+                      patch.object(workspace, "tracked_file", side_effect=tracked_file)):
+                    self.argvs.clear()
+                    paused = self.walk([draft], workspace=workspace)
+                    self.assertEqual(paused["stop"], "needs_human", paused.get("halt_detail"))
+                    self.assertNotEqual(paused["run"].base_sha, drawing)
+                    spec, = (args for args in self.argvs if args[-1].startswith(stage_text("spec") + "\n"))
+                    exact = re.search(r"approve [0-9a-f ]{146}", self.question)[0]
+                    self.github.answer(self.question, exact)
+                    evidence = {"tested_head": HEAD, "criteria": [
+                        {"criterion": label, "observation": "Fixture completed unaided.", "result": "passed", "evidence": "capture"}
+                        for label in ("#101 criterion 1", "#102 criterion 1", LARGE_PLAN_TRACE)
+                    ]}
+                    reviewed = self.walk([{"implementation": "Built."}, evidence, APPROVE], workspace=workspace, wake=True)
+                    self.assertEqual(reviewed["stop"], "needs_human", reviewed.get("halt_detail"))
+                    review_args = next(args for args in self.argvs if args[-1].startswith(stage_text("review") + "\n"))
+
+                read_root = workspace.scratch.resolve() / "large-plan" / drawing
+                adapter = "claude" if model_name.startswith("claude-") else "codex"
+                for args in (spec, review_args):
+                    self.assertEqual(args[0], adapter)
+                    self.assertIn(str(read_root / index_name), args[-1])
+                    if args[0] == "claude":
+                        self.assertIn(("--add-dir", str(read_root)), list(zip(args, args[1:])))
+                        self.assertEqual(args[args.index("--tools") + 1], "Read,Glob,Grep")
+                    else:
+                        self.assertTrue(any(arg.startswith("permissions.foreman=") and
+                                            f'{json.dumps(str(read_root))}="read"' in arg for arg in args))
+                self.assertEqual({str(path.relative_to(read_root)) for path in read_root.rglob("*") if path.is_file()}, files.keys())
+                commands = reviewed["dispatch_plan"]["scope"]["command"].splitlines()
+                if adapter == "codex":
+                    setting, = (arg for arg in review_args if arg.startswith("mcp_servers.foreman.args="))
+                    self.assertEqual(json.loads(setting.partition("=")[2])[4:],
+                                     [command for command in commands if not command.startswith("#")] + ["exit 0"])
+                for name, content in files.items():
+                    path = read_root / name
+                    self.assertEqual(path.stat().st_mode & 0o222, 0)
+                    self.assertIn(command := shlex.join(("cat", str(path))), commands)
+                    self.assertEqual(subprocess.check_output(["sh", "-c", command], cwd=self.cwd), content)
+
+    def test_ordinary_spec_and_review_have_no_drawing_context(self):
+        self.github = FakeGitHub(["Ready"])
+        result = self.walk([{"triage": "plan"}, {"spec": "Ordinary plan", "spec_gate": "ready", "slices": [SLICE]},
+                            {"implementation": "Built."}, APPROVE])
+        for stage in ("spec", "review"):
+            calls = [args for args in self.argvs if args[-1].startswith(stage_text(stage) + "\n")]
+            self.assertTrue(calls, result.get("halt_detail"))
+            self.assertFalse(any("large-plan/" in arg for args in calls for arg in args))
+        self.assertNotIn("granted read commands", result["dispatch_plan"]["instruction"])
 
     def test_large_plan_requires_current_approvals_and_releases_children_together(self):
         import hmac
