@@ -64,7 +64,7 @@ class ProofTest(unittest.TestCase):
                 self.assertIn(f"{test} ({result})", evidence)
 
     def test_partial_and_missing_reports_cannot_reuse_earlier_cases(self):
-        root = Path(self.enterContext(TemporaryDirectory()))
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
         xml = '<testsuite name="outer"><testsuite name="inner">{}</testsuite></testsuite>'
         same = '<testcase file="{}" classname="c" name="n">{}</testcase>'
 

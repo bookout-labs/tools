@@ -29,8 +29,8 @@ from foreman.runner import ready_resumes, issue_thread, run_live_delivery
 from foreman.steps import CANCELLATION, implement
 from foreman.workspace import WorkState, WorkspaceError, LiveWorkspace
 from foreman.container import ContainerSpec, DockerHost, Mount, TimedOut, stream
-from publication_fixture import (CHECK, EMPTY_SLICE, IMAGE, PublicationFixture, REPO, TOTALS, VERIFY_SKILL_PATH, contract_text, resume_id,
-                                 run_subprocess, slice_body)
+from publication_fixture import (CHECK, EMPTY_SLICE, IMAGE, MUTATION, PROOF_LAUNCHER, PublicationFixture, REPO, TOTALS, VERIFY_SKILL_PATH, contract_text,
+                                 proof_command, resume_id, run_subprocess, slice_body)
 from test_delivery import BaseMergeFixture
 
 BUILDER_SESSION = "00000000-0000-4000-8000-00000000b11d"
@@ -224,7 +224,7 @@ class PublicationTest(PublicationFixture):
         result = self.walk(edit)
         self.assertEqual(result["stop"], "merged")
         head = result["work"].head_sha
-        self.assertEqual(self.git("ls-tree", "-r", "--name-only", head).split(), [VERIFY_SKILL_PATH, CONTRACT_PATH, "items.txt"])
+        self.assertEqual(self.git("ls-tree", "-r", "--name-only", head).split(), [VERIFY_SKILL_PATH, CONTRACT_PATH, PROOF_LAUNCHER, "items.txt"])
         self.assertIn(head, self.git("ls-remote", "origin"))
 
     def test_two_review_rounds_keep_the_checked_tree_while_origin_advances(self):
@@ -1703,7 +1703,7 @@ class AttemptContainerTest(PublicationFixture):
         # Prepare runs the check at the base, edit runs it on the candidate and mutate runs the sample there (:525, :527, :529).
         self.assertEqual(ran, [("test -e .git", self.checkout), (f"echo one >> {installs}", self.checkout),
                                (f"echo two >> {installs}", self.checkout), (self.check, self.checkout), (self.check, self.checkout),
-                               ("printf '%s\\n' items.txt:1 | {\ncat >/dev/null\n}", self.checkout)])
+                               (f"printf '%s\\n' items.txt:1 | {{\n{proof_command(MUTATION)}\n}}", self.checkout)])
         # The network is the container's only during setup.
         self.assertEqual(self.containers.isolated, {name})
 
