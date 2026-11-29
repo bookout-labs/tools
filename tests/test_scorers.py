@@ -50,7 +50,7 @@ class ScorerTest(unittest.TestCase):
         result = finished()
         scores = score_run(result, load_config(), asked)
         self.assertEqual([(score["scorer"], score["label"], score["model"], score["spend_usd"]) for score in scores],
-                         [("task_compliance", "compliant", "gpt-6.1-sol-high", "0.25"),
+                         [("task_compliance", "compliant", "gpt-6.2-sol-high", "0.25"),
                           ("review_quality", "actionable", "claude-opus-5-5-high", "0.5")])
         self.assertTrue(all(score["reason"] for score in scores))
         # Each scorer's instruction is its drawn question, and its schema allows only its labels.
@@ -62,7 +62,7 @@ class ScorerTest(unittest.TestCase):
         self.assertEqual((result["stop"], len(asked.calls)), ("merged", 2))
         # The run report lists each scorer's spend apart from the run's budget.
         text = run_report({**result, "scores": scores}, None)
-        self.assertIn("Score: task_compliance compliant by gpt-6.1-sol-high. Scorer spend: $0.25, outside the run's budget.", text)
+        self.assertIn("Score: task_compliance compliant by gpt-6.2-sol-high. Scorer spend: $0.25, outside the run's budget.", text)
 
     def test_SR2_a_later_escape_scores_the_review_again_once_for_each(self):
         asked = Asked({"gpt": answer("compliant"), "claude": answer("vague")})

@@ -191,7 +191,7 @@ class ReviewerAvailabilityTest(unittest.TestCase):
                 first = self.invoke(root, author, outcomes, 75)
                 self.assertEqual((first["result"]["halt"], first["result"]["stop"]), ("worker_unavailable", "worker_unavailable"))
                 self.assertEqual([a["outcome"] for a in first["result"]["attempts"] if a["stage"] == "review"], outcomes)
-                expected = ["gpt-6.1-sol-high", "claude-opus-5-5-high"] if author == "claude" else ["claude-opus-5-5-high", "gpt-6.1-sol-high"]
+                expected = ["gpt-6.2-sol-high", "claude-opus-5-5-high"] if author == "claude" else ["claude-opus-5-5-high", "gpt-6.2-sol-high"]
                 self.assertEqual(first["calls"], expected)
                 for model, kind in zip(expected, outcomes):
                     self.assertIn(f"{model}: {kind}. review fixture", first["result"]["halt_detail"])
@@ -208,14 +208,14 @@ class ReviewerAvailabilityTest(unittest.TestCase):
 
     def test_failover_recovers_but_invalid_or_failed_reviews_are_terminal(self):
         for author, outcomes, code, rounds, posts, models in (
-            ("gpt", ["cli_missing", "ran"], 0, 1, 1, ["claude-opus-5-5-high", "gpt-6.1-sol-high"]),
-            ("gpt", ["quota", "ran"], 0, 1, 1, ["claude-opus-5-5-high", "gpt-6.1-sol-high"]),
-            ("claude", ["failed"], 1, 0, 0, ["gpt-6.1-sol-high"]),
-            ("claude", ["invalid"], 1, 0, 0, ["gpt-6.1-sol-high"]),
-            ("grok", ["quota", "failed"], 1, 0, 0, ["claude-opus-5-5-high", "gpt-6.1-sol-high"]),
-            ("grok", ["cli_missing", "invalid"], 1, 0, 0, ["claude-opus-5-5-high", "gpt-6.1-sol-high"]),
-            ("claude", ["changes", "failed"], 1, 1, 1, ["gpt-6.1-sol-high"] * 2),
-            ("grok", ["changes", "quota", "invalid"], 1, 1, 1, ["claude-opus-5-5-high"] * 2 + ["gpt-6.1-sol-high"]),
+            ("gpt", ["cli_missing", "ran"], 0, 1, 1, ["claude-opus-5-5-high", "gpt-6.2-sol-high"]),
+            ("gpt", ["quota", "ran"], 0, 1, 1, ["claude-opus-5-5-high", "gpt-6.2-sol-high"]),
+            ("claude", ["failed"], 1, 0, 0, ["gpt-6.2-sol-high"]),
+            ("claude", ["invalid"], 1, 0, 0, ["gpt-6.2-sol-high"]),
+            ("grok", ["quota", "failed"], 1, 0, 0, ["claude-opus-5-5-high", "gpt-6.2-sol-high"]),
+            ("grok", ["cli_missing", "invalid"], 1, 0, 0, ["claude-opus-5-5-high", "gpt-6.2-sol-high"]),
+            ("claude", ["changes", "failed"], 1, 1, 1, ["gpt-6.2-sol-high"] * 2),
+            ("grok", ["changes", "quota", "invalid"], 1, 1, 1, ["claude-opus-5-5-high"] * 2 + ["gpt-6.2-sol-high"]),
         ):
             with self.subTest(outcomes=outcomes), TemporaryDirectory(dir=self.root) as directory:
                 result = self.invoke(Path(directory), author, outcomes, code)
@@ -279,8 +279,8 @@ class ReviewerAvailabilityTest(unittest.TestCase):
             self.assertTrue(first["same_family"])
             self.assertFalse(second["same_family"])
             self.assertIsNone(second["reason"])
-            self.assertEqual(second["contributors"], ["gpt-6.1-sol-high"])
-            self.assertIn("Pass (a) reviewer claude-opus-5-5-high; implemented by gpt-6.1-sol-high; same-family fallback: not needed.", result["posted"][-1]["body"])
+            self.assertEqual(second["contributors"], ["gpt-6.2-sol-high"])
+            self.assertIn("Pass (a) reviewer claude-opus-5-5-high; implemented by gpt-6.2-sol-high; same-family fallback: not needed.", result["posted"][-1]["body"])
 
     def test_post_retry_keeps_provenance_and_marker_without_another_call(self):
         with TemporaryDirectory(dir=self.root) as directory:
@@ -308,7 +308,7 @@ class ReviewerAvailabilityTest(unittest.TestCase):
         with TemporaryDirectory(dir=self.root) as directory:
             root = Path(directory)
             old = self.invoke(root, "claude", ["quota", "cli_missing", "interrupt"], 99, "pending")
-            self.assertEqual(old["calls"], ["gpt-6.1-sol-high", "gpt-6.1-terra-high", "grok-4.7-high"])
+            self.assertEqual(old["calls"], ["gpt-6.2-sol-high", "gpt-6.1-terra-high", "grok-4.7-high"])
             result = self.invoke(root, "claude", ["ran"], 75)
             self.assertEqual(result["calls"], [])
             self.assertEqual(result["result"]["halt"], "budget_exceeded")
