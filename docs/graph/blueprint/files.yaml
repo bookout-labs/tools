@@ -157,8 +157,13 @@ docs/graph/blueprint/prompts/review.md:
       If a new test mocks a boundary named in the plan''s assumptions, cite the mock''s
       file:line and
 
-      the assumption in pass (b). Honor settled rulings while their evidence applies,
-      including any inherited from the parent issue. Verify evidence is
+      the assumption in pass (b). Honor applicable settled rulings by ID, including
+      choices in the admitted issue and rulings
+
+      inherited from the parent. A change that violates a settled requirement still
+      needs a finding.
+
+      Verify evidence is
 
       context. In pass (b), rule on each mutation the builder named as equivalent.
       If the mutation can
@@ -224,7 +229,21 @@ docs/graph/blueprint/prompts/spec.md:
       without Ready. Every other protected slice carries Ready and runs first. On
       revision, use the saved candidate,
 
-      findings and settled rulings. Return one typed draft or grounded questions about
+      findings and settled rulings. Apply the admitted issue and relevant rulings
+      by ID. Treat an
+
+      explicit compatibility, release or interface decision in the admitted issue
+      as settled. Quote
+
+      the complete issue lines for the decisions relevant to each slice in its settled_rulings.
+
+      Carry each slice''s scope, prerequisites and interface constraints in its acceptance,
+      non-goals
+
+      and dependencies. Ask through the existing gate only about a material conflict
+      or a choice the
+
+      issue and rulings leave open. Return one typed draft or grounded questions about
       product,
 
       repository, architecture or policy for the coordinator or personal agent to

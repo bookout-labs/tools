@@ -376,6 +376,8 @@ def _describe_slice(schema: dict[str, JsonValue]) -> None:
     if isinstance(required, list) and isinstance(properties, dict) and isinstance(repository := properties.get("repository"), dict):
         repository.pop("default", None)
         required.append("repository")
+        if "settled_rulings" in properties:
+            required.append("settled_rulings")
 
 
 class SliceContent(RecordContract[Record], Generic[Record, Kind]):
@@ -407,6 +409,10 @@ class SliceContent(RecordContract[Record], Generic[Record, Kind]):
 
 
 class Slice(SliceContent[SliceRecord, SliceKind]):
+    settled_rulings: list[TrimmedText] = Field(default_factory=list[str], exclude=True, description=(
+        "Quote the complete issue lines that settle compatibility, release or interface choices for this slice. "
+        "Foreman assigns a ruling ID to each quote. Use an empty list when none apply."))
+
     @classmethod
     @override
     def record_adapter(cls) -> TypeAdapter[SliceRecord]:

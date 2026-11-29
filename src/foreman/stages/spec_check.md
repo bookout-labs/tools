@@ -19,6 +19,8 @@ with the repository and the root-relative path of a tracked file at its pin. Exp
 source supports the finding. Set cites to null when there is no such source. State the concrete path,
 likelihood and cost of each finding. A finding needs a verified citation to block.
 
-Ask the human only when the issue's own text cannot be met by any candidate, citing the issue line.
-Return the question on its own. Use settled rulings from the spec history, including applicable rulings inherited from the parent, as context. Give a finding
-the ruling ID that settles it, and ask again only about a choice those rulings leave open.
+Apply the admitted issue and the applicable settled rulings by ID. Check that each slice
+carries the relevant scope, prerequisites and interface constraints. A choice settled by the
+issue or a ruling needs no question. When a ruling settles a finding, cite its ID. An actual
+conflict or a candidate that contradicts a settled requirement still needs a finding or, if the
+intent is genuinely unresolved, a question. Cite the issue and return a question on its own.

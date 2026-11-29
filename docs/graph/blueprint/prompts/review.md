@@ -13,7 +13,9 @@ occurs, and what goes wrong. For pass (a) or (b), supply a demonstration that fa
 when available. Give a command, or a test file's path and content that Foreman writes and runs.
 For pass (c), cite the file:line of the existing code the change duplicates or works around.
 If a new test mocks a boundary named in the plan's assumptions, cite the mock's file:line and
-the assumption in pass (b). Honor settled rulings while their evidence applies, including any inherited from the parent issue. Verify evidence is
+the assumption in pass (b). Honor applicable settled rulings by ID, including choices in the admitted issue and rulings
+inherited from the parent. A change that violates a settled requirement still needs a finding.
+Verify evidence is
 context. In pass (b), rule on each mutation the builder named as equivalent. If the mutation can
 change behavior, report a finding that names it and the input it changes. Foreman's
 mutation run is its demonstration. Return a question about unresolved

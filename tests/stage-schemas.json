@@ -328,6 +328,15 @@
             },
             "title": "Depends On",
             "type": "array"
+          },
+          "settled_rulings": {
+            "description": "Quote the complete issue lines that settle compatibility, release or interface choices for this slice. Foreman assigns a ruling ID to each quote. Use an empty list when none apply.",
+            "items": {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "title": "Settled Rulings",
+            "type": "array"
           }
         },
         "required": [
@@ -339,7 +348,8 @@
           "removed_tests",
           "files",
           "depends_on",
-          "repository"
+          "repository",
+          "settled_rulings"
         ],
         "title": "Slice",
         "type": "object"

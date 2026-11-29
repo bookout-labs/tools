@@ -16,5 +16,10 @@ commit. If you cannot cite it, ask a grounded question instead. A plan that need
 check command, CI workflows, the verify skill, accepted tests or the contract file puts that change
 in its own slice, filed as its own issue that the feature slice depends on. File a CI workflow slice
 without Ready. Every other protected slice carries Ready and runs first. On revision, use the saved candidate,
-findings and settled rulings. Return one typed draft or grounded questions about product,
+findings and settled rulings. Apply the admitted issue and relevant rulings by ID. Treat an
+explicit compatibility, release or interface decision in the admitted issue as settled. Quote
+the complete issue lines for the decisions relevant to each slice in its settled_rulings.
+Carry each slice's scope, prerequisites and interface constraints in its acceptance, non-goals
+and dependencies. Ask through the existing gate only about a material conflict or a choice the
+issue and rulings leave open. Return one typed draft or grounded questions about product,
 repository, architecture or policy for the coordinator or personal agent to relay.

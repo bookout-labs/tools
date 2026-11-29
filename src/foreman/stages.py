@@ -13,7 +13,8 @@ from foreman.outcomes import Halt, stopped
 from foreman.spec_check import SpecHistory, accept as accept_checked
 from foreman.stage_output import (
     Assumption, StageOutput, TriageOutput, ResearchOutput, SpecOutput, SpecCheckOutput, SpecCandidate, SpecCitation, SpecRejection, PlanState,
-    AcceptanceTestsOutput, ImplementOutput, ReviewOutput, UpdateContext, StoredSlice, SliceRecord, WorkKind,
+    AcceptanceTestsOutput, ImplementOutput, ReviewOutput, UpdateContext, SettledRuling, SettledRulingRecord, StoredSlice, SliceRecord,
+    WorkKind, spec_digest,
     InvalidSlicePlan as InvalidSlicePlan, AttemptRecord, ReviewSelection, ReviewState, VerifyOutput, VerifyState,
 )
 
@@ -137,6 +138,18 @@ def accept_spec(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
                     raise InvalidOutput(f"checked_paths: {path} is not a tracked regular file at the pinned base")
     plan = state["plan"]
     slices = [item.record() for item in output.slices or []]
+    run = state["run"]
+    issue_lines = "\n" + "\n".join(line.strip() for line in run.request.splitlines()) + "\n"
+    for raw, item in zip(output.slices or [], slices, strict=True):
+        rulings: list[SettledRulingRecord] = []
+        for quote in dict.fromkeys(raw.settled_rulings):
+            text = "\n".join(line.strip() for line in quote.splitlines())
+            if f"\n{text}\n" not in issue_lines:
+                raise InvalidOutput("settled_rulings: quote the complete decision as it appears in the admitted issue.")
+            ruling = SettledRuling(id=f"issue:{run.issue}:{spec_digest([run.repo.lower(), text])[:12]}", text=text)
+            rulings.append(ruling.record())
+        if rulings:
+            item["settled_rulings"] = rulings
     if output.spec_gate == "ready" and not slices and plan.slice is not None:
         slices = [plan.slice]
     if output.spec_gate == "ready" and not slices:
@@ -176,8 +189,9 @@ def accept_spec_check(output: StageOutput, context: Acceptance) -> "DeliveryUpda
             return workspace is not None and workspace.tracked_path(run.base_sha, path) == "file"
         return repository in related and related_path(related[repository], path) == "file"
 
-    checked = accept_checked(SpecHistory.model_validate(plan.spec_history), output, candidate, cited=cited)
-    planning = plan.model_copy(update={"spec_history": {"rounds": checked.history.rounds, "settled": checked.history.settled}})
+    past = SpecHistory.model_validate(plan.spec_history)
+    checked = accept_checked(past.model_copy(update={"settled": past.rulings_for(*plan.slices)}), output, candidate, cited=cited)
+    planning = plan.model_copy(update={"spec_history": {"rounds": checked.history.rounds, "settled": past.settled}})
     if checked.approval:
         return {"plan": planning, "human_question": ""}
     detail = "\n".join(finding.summary for finding in checked.findings)
@@ -451,7 +465,7 @@ def spec_check_projection(state: "DeliveryState", workspace: Workspace) -> tuple
     # The checker reads the human's answers for the issue. Only its own question is bound to the candidate it was asked about.
     revision = plan.spec_candidate["revision"]
     answers = [answer for answer in plan.human_qa if answer.get("candidate", revision) == revision]
-    settled = SpecHistory.model_validate(plan.spec_history).settled
+    settled = SpecHistory.model_validate(plan.spec_history).rulings_for(*plan.slices)
     return {**state, "plan": plan.model_copy(update={"human_qa": answers, "spec_history": {"settled": settled}}),
             "human_answers": [answer["answer"] for answer in answers]}, None
 

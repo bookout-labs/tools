@@ -8,7 +8,7 @@ from unittest.mock import Mock
 from foreman.dispatch import InvalidOutput
 from foreman.github import IssueComment
 from foreman.spec_check import AcceptedSpecCheck, SpecHistory, SpecRound, accept
-from foreman.stage_output import PlanState, SpecAuthor, SpecCandidate, SpecCheckOutput, parse_output
+from foreman.stage_output import PlanState, SpecAuthor, SpecCandidate, SpecCheckOutput, load_stored_slice, parse_output
 from foreman.delivery import run_delivery, stage_text
 from foreman.adapters import Outcome
 from foreman.dry_run import ScriptHandler, SCRIPTED_SESSION_ID, SCRIPTED_TOTALS, SCRIPTED_USAGE
@@ -191,6 +191,67 @@ class SpecCheckTests(unittest.TestCase):
                 steps = result["steps"]
                 self.assertEqual(steps[steps.index("spec.draft"):steps.index("implement.prepare")],
                                  ["spec.draft", "spec.validate", "spec.check"] * 2)
+
+    def test_SC9_admitted_decisions_reach_single_reviews_and_the_relevant_children(self):
+        compatibility = "Reloading at page one after deployment is allowed."
+        scope = "Repair the route, check and drawing without an index or migration."
+        request = f"Repair cursor pagination.\n\n{compatibility}\n{scope}"
+        route = {**WORKER_SLICE, "title": "Repair the route", "settled_rulings": [compatibility, scope],
+                 "criteria": [{"text": "At the end the cursor is null.", "proof": {"kind": "drive", "not_drivable": None}}]}
+        drawing = {**route, "title": "Document scope", "settled_rulings": [scope], "depends_on": [route["title"]]}
+        for slices in ([route], [route, drawing]):
+            with self.subTest(slices=len(slices)), skill_fixture() as (config, scratch):
+                script = ScriptHandler(triage="plan", slices=slices)
+                commands = []
+                seen = {}
+
+                def handler(node, model, state, instruction):
+                    if node == "spec":
+                        self.assertEqual(state["run"].request, request)
+                        self.assertIn("explicit compatibility, release or interface decision", instruction)
+                    if node == "spec_check":
+                        settled = SpecHistory.model_validate(state["plan"].spec_history).settled
+                        seen.update((ruling.text, ruling.id) for ruling in settled)
+                        self.assertEqual(set(seen), {compatibility, scope})
+                        self.assertIn("An assertion", instruction)
+                    if node == "review":
+                        for decision, ruling_id in seen.items():
+                            self.assertIn(decision, instruction)
+                            self.assertIn(ruling_id, instruction)
+                    return script(node, model, state, instruction)
+
+                result = run_delivery(handler, repo="org/repo", request=request, config=config, scratch=scratch, commands=commands)
+                self.assertEqual(result["stop"], "merge_pending", result.get("halt_detail"))
+                self.assertFalse(result["plan"].human_qa)
+                self.assertEqual({ruling["text"]: ruling["id"] for ruling in result["review"].settled_rulings}, seen)
+                children = [load_stored_slice(json.loads(command[2])["body"]) for command in commands
+                            if command[:2] == ["POST", "/repos/org/repo/issues"]]
+                if len(slices) == 2:
+                    self.assertEqual([child.depends_on for child in children], [[], [route["title"]]])
+                    self.assertEqual([{ruling.id for ruling in child.settled_rulings} for child in children],
+                                     [{seen[compatibility], seen[scope]}, {seen[scope]}])
+                else:
+                    self.assertEqual(children, [])
+
+    def test_SC9_an_unanswered_choice_still_opens_the_checker_gate(self):
+        request = "Repair cursor pagination. Reloading at page one after deployment is allowed."
+        question = "Which ordering should apply to tied records?"
+        item = {**WORKER_SLICE, "settled_rulings": [request]}
+        script = ScriptHandler(triage="plan", slices=[item])
+
+        def handler(node, model, state, instruction):
+            if node == "spec_check":
+                ruling, = SpecHistory.model_validate(state["plan"].spec_history).settled
+                self.assertEqual(ruling.text, request)
+                return Outcome("ran", {"findings": [], "human_question": question}, usage=SCRIPTED_USAGE)
+            return script(node, model, state, instruction)
+
+        with skill_fixture() as (config, scratch):
+            result = run_delivery(handler, repo="org/repo", request=request, config=config, scratch=scratch)
+        self.assertEqual(result["stop"], "needs_human")
+        self.assertEqual(result["steps"][-1], "spec.check")
+        self.assertIn(question, result["halt_detail"])
+        self.assertNotIn("implement.prepare", result["steps"])
 
     def test_a_cleared_plan_proceeds_without_the_human_and_a_stop_ends_the_run_first(self):
         """SC5: the model's clearance alone moves a validated plan on. The human's stop, read at the spec entry, ends the run
