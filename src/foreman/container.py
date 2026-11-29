@@ -128,16 +128,32 @@ stop() {
     # Signal the PID first in case it has yet to enter its own group.
     kill -s KILL "$child" "-$child" 2>/dev/null || :
     wait "$child" 2>/dev/null
+    # Docker's init reaps orphaned descendants. Keep the slot until the group is gone.
+    while kill -0 "-$child" 2>/dev/null; do sleep 0.01; done
+    wait "$relay"
     exit 137
 }
 trap stop USR1
 exec 3<&0
-setsid sh -c "$1" </dev/null 3<&- &
+
+# Own the output pipe so Docker keeps stdin attached while any descendant holds output open.
+pipe_dir=$(mktemp -d) || exit
+mkfifo "$pipe_dir/output" || { rmdir "$pipe_dir"; exit 1; }
+# FD 4 keeps both opens from blocking. Only the relay and command inherit the ends they use.
+exec 4<>"$pipe_dir/output" 5<"$pipe_dir/output" 6>"$pipe_dir/output"
+rm "$pipe_dir/output"
+rmdir "$pipe_dir"
+exec 4<&-
+cat <&5 3<&- 5<&- 6>&- &
+relay=$!
+setsid sh -c "$1" </dev/null >&6 2>&1 3<&- 5<&- 6>&- &
 child=$!
+exec 5<&- 6>&-
 (read -r interrupt; kill -s USR1 "$$") <&3 &
 watcher=$!
 wait "$child"
 status=$?
+wait "$relay"
 kill "$watcher" 2>/dev/null || :
 wait "$watcher" 2>/dev/null
 exit "$status"

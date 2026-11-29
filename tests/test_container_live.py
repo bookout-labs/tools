@@ -5,6 +5,7 @@ the host has, such as python:3.12, which carries sh and git."""
 import tests
 
 import json
+from itertools import product
 import os
 from pathlib import Path
 import subprocess
@@ -73,19 +74,21 @@ class LiveContainerTest(unittest.TestCase):
             return json.dumps({"jsonrpc": "2.0", "id": request_id, "method": "tools/call",
                                "params": {"name": "exec", "arguments": {"command": command}}}) + "\n"
 
-        for cancelled in (False, True):
-            with self.subTest(cancelled=cancelled):
+        for cancelled, background in product((False, True), repeat=2):
+            with self.subTest(cancelled=cancelled, background=background):
                 workspace, base = self.checkout("setup: []\n")
                 name, _ = workspace.container_route(base)
                 old_command = """
                     echo before interruption
                     (while [ ! -f successor ]; do sleep 0.02; done; echo leaked > late-write) &
+                    echo $! > child-pid
                     echo $$ > command-pid
-                    wait
-                """
+                """ + ("exit 0" if background else "wait")
                 next_command = """
                     : > successor
-                    if kill -0 "$(cat command-pid)" 2>/dev/null; then echo old-command-alive; exit 1; fi
+                    for pidfile in command-pid child-pid; do
+                        if kill -0 "$(cat "$pidfile")" 2>/dev/null; then echo "$pidfile still alive"; exit 1; fi
+                    done
                     sleep 0.1
                     test ! -f late-write && echo next output
                 """
@@ -97,9 +100,14 @@ class LiveContainerTest(unittest.TestCase):
                         server.stdin.write(call(1, old_command))
                         server.stdin.flush()
                         until = time.monotonic() + 5
-                        while not (workspace.root / "command-pid").exists() and time.monotonic() < until:
+                        pidfile = workspace.root / "command-pid"
+                        while not (pidfile.exists() and pidfile.read_text().strip()) and time.monotonic() < until:
                             time.sleep(0.02)
-                        self.assertTrue((workspace.root / "command-pid").exists())
+                        self.assertTrue(pidfile.exists() and pidfile.read_text().strip())
+                        if background:
+                            subprocess.run(["docker", "exec", name, "sh", "-c",
+                                            'while kill -0 "$1" 2>/dev/null; do sleep 0.02; done',
+                                            "sh", pidfile.read_text().strip()], check=True, timeout=5)
                         requests = call(2, next_command)
                         if cancelled:
                             requests += json.dumps({"jsonrpc": "2.0", "method": "notifications/cancelled",
