@@ -2376,14 +2376,13 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.assertNotIn("related", json.loads(verify.split("Delivery state:\n")[1]))
 
     def test_a_protected_slice_runs_on_its_own_checked_by_the_pinned_base_check(self):
-        """SC6: the filed protected child is a single slice run. Its candidate is checked by the check command and verify
-        skill of the pinned base, whatever the candidate changes, so a change never checks itself."""
+        """SC6: the filed protected child is a single slice run with the pinned contract command and verify skill."""
         self.github.body = slice_body({**EMPTY_SLICE, "kind": "protected", "files": [CONTRACT_PATH]})
         result = self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE], check="exit 0")
         self.assertEqual(result["stop"], "merged")
         self.assertEqual((result["plan"].slice["kind"], result["checks"].check), ("protected", proof_command("exit 0")))
         self.assertTrue(any("granted exactly as written. Run it unchanged, with no wrapper, prefix, suffix or chained command, "
-                            "and never run one segment of it alone:\nexit 0" in prompt for prompt in self.prompts))
+                            f"and never run one segment of it alone:\n{proof_command('exit 0')}" in prompt for prompt in self.prompts))
         self.assertTrue(any(f"{VERIFY_SKILL_PATH} at the pinned base" in prompt for prompt in self.prompts))
 
     def test_feature_children_share_one_parent_build_review_and_merge(self):

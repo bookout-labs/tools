@@ -420,7 +420,7 @@ class SliceContent(RecordContract[Record], Generic[Record, Kind]):
     @property
     def ci_workflow(self) -> bool:
         """A protected slice that changes a CI workflow, which Foreman never builds (protected_rule)."""
-        return self.kind == "protected" and any(under_directory(path, WORKFLOWS_PATH.rstrip("/")) for path in self.files)
+        return self.kind == "protected" and any(under_directory(path, WORKFLOWS_PATH) for path in self.files)
 
 
 class Slice(SliceContent[SliceRecord, SliceKind]):

@@ -16,7 +16,7 @@ from foreman.process_group import owned_group
 FOREMAN_DIRECTORY = ".foreman"
 CONTRACT_PATH = f"{FOREMAN_DIRECTORY}/contract.yaml"
 # GitHub runs a PR's own workflow version, so a change under this directory is never built by Foreman (protected_rule).
-WORKFLOWS_PATH = ".github/workflows/"
+WORKFLOWS_PATH = ".github/workflows"
 
 
 def under_directory(path: str, directory: str) -> bool:
@@ -30,7 +30,7 @@ def verify_directory(verify_skill: str) -> str:
 def protected(path: str, verify_skill: str) -> bool:
     """Whether a path is protected by the contract (accepted tests are tracked separately)."""
     directory = verify_directory(verify_skill)
-    return (under_directory(path, FOREMAN_DIRECTORY) or under_directory(path, WORKFLOWS_PATH.rstrip("/"))
+    return (under_directory(path, FOREMAN_DIRECTORY) or under_directory(path, WORKFLOWS_PATH)
             or path == verify_skill or bool(directory and under_directory(path, directory)))
 
 

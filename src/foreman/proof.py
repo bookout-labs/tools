@@ -100,7 +100,7 @@ def weakened_paths(workspace: "Workspace", checks: "ChecksState", changed: Colle
     allowed = item["files"] if item is not None and item["kind"] == "protected" else []
     lines = [f"{path} is a protected file" for path in sorted(changed)
              if protected(path, checks.verify_skill)
-             and (path not in allowed or under_directory(path, WORKFLOWS_PATH.rstrip("/")))]
+             and (path not in allowed or under_directory(path, WORKFLOWS_PATH))]
     if checks.accepted_digest and digest(workspace.root, checks.acceptance_tests) != checks.accepted_digest:
         lines.append(f"The accepted tests changed: {', '.join(sorted(checks.acceptance_tests))}")
     return ("The candidate weakens the checks. Restore these before the build can publish:\n"
