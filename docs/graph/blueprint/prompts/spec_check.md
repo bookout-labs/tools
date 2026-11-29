@@ -16,11 +16,13 @@ repository checkouts. Keep repository and GitHub state read-only.
    Read the verify skill at the pinned contract path if the proof depends on it. Use the named
    proof when it can run. If it is blocked, check that an alternative retains the blocker and
    covers the same criterion, relevant inputs, assertions and boundaries at the same candidate
-   revision. Separate captures must show that their parts meet at the same interface. A failed
-   assertion is a failure, and an unexecuted action proves nothing. Use ordinary permissions. Keep required checks,
-   protected files, production confirmation and real contract boundaries in force. Ask through
-   the existing Spec gate only for a concrete proof choice outside this policy, naming the
-   blocker, what the proposed method covers and what remains unproved.
+   revision. A repository test at that revision can count if it exercises the required boundary.
+   For combined captures, check that each covers a named part of the claim and shows how its
+   part meets the others at the same interface. Check that the plan names each action, its
+   revision and relevant environment, its expected observation and any remaining gap. A failed
+   assertion is a failure. An action that did not run supplies no observation. Use ordinary
+   permissions. Keep required repository checks, protected files, production confirmation and
+   real contract boundaries in force.
 
 Report concrete defects in findings. Set cites to a verbatim excerpt of the issue text or to an object
 with the repository and the root-relative path of a tracked file at its pin. Explain how the cited
@@ -31,4 +33,7 @@ Apply the admitted issue and the applicable settled rulings by ID. Check that ea
 carries the relevant scope, prerequisites and interface constraints. A choice settled by the
 issue or a ruling needs no question. When a ruling settles a finding, cite its ID. An actual
 conflict or a candidate that contradicts a settled requirement still needs a finding or, if the
-intent is genuinely unresolved, a question. Cite the issue and return a question on its own.
+intent is genuinely unresolved, a question. For proof policy, ask through the existing Spec
+gate only about a concrete choice outside the equivalent-proof rule. State the blocked proof,
+what the proposed method would establish and what would remain unproved. Cite the issue and
+return a question on its own.

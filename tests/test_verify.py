@@ -303,16 +303,19 @@ class VerifyTest(unittest.TestCase):
 
     def test_vf7_and_vf8_route_equivalent_proof_on_observed_boundary_coverage(self):
         blocker = "The combined engine-image turn was declined before it ran."
-        for covered in (True, False):
-            with self.subTest(covered=covered):
+        adapter = "The Python image adapter turn ran the routed command."
+        git_checks = "The pinned engine image ran the Git checks separately."
+        denials = "The native edit-profile capture confirmed the same command boundary and denials."
+        cases = (
+            ("passed", f"{adapter} {git_checks} {denials}"),
+            ("unverified", f"{adapter} {git_checks} The native capture used a different profile."),
+            ("unverified", f"{adapter} {git_checks} No capture ties the edit-profile boundary to those checks."),
+            ("unverified", f"{adapter} {denials} The declined turn produced no Git observation."),
+        )
+        for verdict, observation in cases:
+            with self.subTest(observation=observation):
                 script = ScriptHandler()
                 commands = []
-                verdict = "passed" if covered else "unverified"
-                observation = (
-                    "The Python image adapter turn ran the routed command. The pinned engine image ran the Git checks separately. "
-                    + ("The native edit-profile capture confirmed the same command boundary and denials." if covered
-                       else "The native capture used a different profile, leaving the edit-profile boundary unproved.")
-                )
 
                 def handler(node, model, state, instruction):
                     outcome = script(node, model, state, instruction)
@@ -326,6 +329,7 @@ class VerifyTest(unittest.TestCase):
                     return outcome
 
                 result = walk(handler, commands=commands)
+                covered = verdict == "passed"
                 self.assertEqual(result["stop"], "merge_pending" if covered else "criterion_unverified")
                 self.assertEqual(any(call["node"] == "review" for call in script.calls), covered)
                 self.assertFalse(result["plan"].human_qa)

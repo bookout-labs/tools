@@ -125,9 +125,8 @@ def pinned_instructions(state: "DeliveryState", workspace: Workspace, forge: For
 
 def spec_instructions(state: "DeliveryState", workspace: Workspace, forge: Forge) -> tuple[str, PullRequest | None, ReviewScope | None]:
     pinned, _, _ = pinned_instructions(state, workspace, forge)
-    checks = state.get("checks")
-    if checks is not None and checks.verify_skill:
-        pinned += f"\nVerify skill path from the pinned contract: {checks.verify_skill}"
+    if "checks" in state and (skill := state["checks"].verify_skill):
+        pinned += f"\nVerify skill path from the pinned contract: {skill}"
     return pinned, None, None
 
 

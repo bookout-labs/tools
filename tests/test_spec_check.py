@@ -3,7 +3,7 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from foreman.dispatch import InvalidOutput
 from foreman.github import IssueComment
@@ -11,7 +11,7 @@ from foreman.spec_check import AcceptedSpecCheck, SpecHistory, SpecRound, accept
 from foreman.stage_output import PlanState, SpecAuthor, SpecCandidate, SpecCheckOutput, load_stored_slice, parse_output
 from foreman.delivery import run_delivery, stage_text
 from foreman.adapters import Outcome
-from foreman.dry_run import DRY_CONTRACT, ScriptHandler, SCRIPTED_SESSION_ID, SCRIPTED_TOTALS, SCRIPTED_USAGE
+from foreman.dry_run import DRY_CONTRACT, DryRun, ScriptHandler, SCRIPTED_SESSION_ID, SCRIPTED_TOTALS, SCRIPTED_USAGE
 from foreman.skill_rules import git
 from foreman.stage_output import InvalidSlicePlan, Slice
 from foreman.stages import STAGES, clean_slices
@@ -147,15 +147,21 @@ class SpecCheckTests(unittest.TestCase):
         return accept(SpecHistory(), output([FINDING]), candidate(), cited=lambda _: True)
 
     def test_SC8_a_wrong_literal_boundary_or_check_returns_to_draft(self):
+        week_proof = ("In the existing database check, request a historical week using PostgreSQL now() "
+                      "and assert a tally of one for an eligible row between the UTC and Central cutoffs.")
+        week_issue = "Use the Central cutoff for historical weeks and keep PostgreSQL now() as the clock."
+        cursor_proof = ("In the engine check, seed 51 eligible rows including imported rows whose ID order differs "
+                        "from time order and tied rows across pages. Assert the exact IDs and order on both pages "
+                        "and a final next_before === null.")
+        cursor_issue = "The engine check asserts exact page order for imported and tied rows and the final null cursor."
         cases = (
             ("Assert seven bytes before LF in the repository check.", "Assert eight bytes before LF in the repository check for smoke 72.",
              "The file is exactly smoke 72 followed by LF."),
-            ("Assert the week-end tally with the only row before both cutoffs.",
-             "Assert the week-end tally in the database check with one eligible row between the UTC and Central cutoffs.",
-             "The week ends at the Central cutoff."),
-            ("Assert page order in the repository check and the final null cursor in Drive.",
-             "Assert page order and a final null cursor in the repository check with ties split across two pages.",
-             "The repository check asserts the final null cursor."),
+            ("Use the UTC cutoff for historical weeks.", week_proof, week_issue),
+            ("Replace PostgreSQL now() with the application clock.", week_proof, week_issue),
+            ("Assert the week-end tally with the only row before both cutoffs.", week_proof, week_issue),
+            ("Assert page order with chronological IDs and no ties across pages.", cursor_proof, cursor_issue),
+            ("Assert page order in the engine check and the final null cursor in Drive.", cursor_proof, cursor_issue),
         )
         for wrong, exact, issue in cases:
             with self.subTest(wrong=wrong), TemporaryDirectory() as directory, skill_fixture() as (config, scratch):
@@ -175,7 +181,8 @@ class SpecCheckTests(unittest.TestCase):
                         self.assertIn("pinned assertion, fixture and repository check entry", instruction)
                         proposed = plan.spec_candidate["slices"][0]["criteria"][0]["text"]
                         if proposed == wrong:
-                            finding = {**FINDING, "kind": "proof-obligation", "summary": exact, "cites": issue}
+                            finding = {**FINDING, "kind": "proof-obligation",
+                                       "summary": f"The proposed proof misses the requirement: {wrong}", "cites": issue}
                             return Outcome("ran", {"findings": [finding], "human_question": None}, usage=SCRIPTED_USAGE,
                                            session_id=SCRIPTED_SESSION_ID, totals=SCRIPTED_TOTALS)
                         self.assertEqual(proposed, exact)
@@ -183,7 +190,9 @@ class SpecCheckTests(unittest.TestCase):
 
                 result = run_delivery(handler, repo="org/repo", request=issue, config=config, scratch=scratch, checkout=root)
                 plan = result["plan"]
-                rejected, cleared = SpecHistory.model_validate(plan.spec_history).rounds
+                rounds = SpecHistory.model_validate(plan.spec_history).rounds
+                self.assertEqual(len(rounds), 2, result.get("halt_detail"))
+                rejected, cleared = rounds
                 self.assertEqual(plan.rejected_revisions, [rejected.candidate["revision"]])
                 self.assertEqual(rejected.findings[0].cites, issue)
                 self.assertEqual(cleared.candidate["slices"][0]["criteria"][0]["text"], exact)
@@ -196,8 +205,10 @@ class SpecCheckTests(unittest.TestCase):
         compatibility = "Reloading at page one after deployment is allowed."
         scope = "Repair the route, check and drawing without an index or migration."
         request = f"Repair cursor pagination.\n\n{compatibility}\n{scope}"
+        final_cursor = "On the last page, next_before === null."
         route = {**WORKER_SLICE, "title": "Repair the route", "settled_rulings": [compatibility, scope],
-                 "criteria": [{"text": "At the end the cursor is null.", "proof": {"kind": "drive", "not_drivable": None}}]}
+                 "non_goals": ["An index or migration"],
+                 "criteria": [{"text": final_cursor, "proof": {"kind": "drive", "not_drivable": None}}]}
         drawing = {**route, "title": "Document scope", "settled_rulings": [scope], "depends_on": [route["title"]]}
         for slices in ([route], [route, drawing]):
             with self.subTest(slices=len(slices)), skill_fixture() as (config, scratch):
@@ -210,10 +221,12 @@ class SpecCheckTests(unittest.TestCase):
                         self.assertEqual(state["run"].request, request)
                         self.assertIn("explicit compatibility, release or interface decision", instruction)
                     if node == "spec_check":
-                        settled = SpecHistory.model_validate(state["plan"].spec_history).settled
+                        plan = state["plan"]
+                        settled = SpecHistory.model_validate(plan.spec_history).settled
                         seen.update((ruling.text, ruling.id) for ruling in settled)
                         self.assertEqual(set(seen), {compatibility, scope})
-                        self.assertIn("An assertion", instruction)
+                        self.assertIn("assigned to the repository check must run there", instruction)
+                        self.assertEqual(plan.spec_candidate["slices"][0]["criteria"], route["criteria"])
                     if node == "review":
                         for decision, ruling_id in seen.items():
                             self.assertIn(decision, instruction)
@@ -227,6 +240,8 @@ class SpecCheckTests(unittest.TestCase):
                 children = [load_stored_slice(json.loads(command[2])["body"]) for command in commands
                             if command[:2] == ["POST", "/repos/org/repo/issues"]]
                 if len(slices) == 2:
+                    self.assertEqual(children[0].non_goals, route["non_goals"])
+                    self.assertEqual(children[0].criteria[0].text, final_cursor)
                     self.assertEqual([child.depends_on for child in children], [[], [route["title"]]])
                     self.assertEqual([{ruling.id for ruling in child.settled_rulings} for child in children],
                                      [{seen[compatibility], seen[scope]}, {seen[scope]}])
@@ -255,7 +270,8 @@ class SpecCheckTests(unittest.TestCase):
 
     def test_historical_week_proof_uses_the_pinned_skill_and_repository_check(self):
         skill_path = "verification/guide.md"
-        observation = "The existing database check asserts a historical week includes an eligible row between the UTC and Central cutoffs."
+        observation = ("The existing database check requests a historical week and asserts a tally of one with "
+                       "a single eligible row between the UTC and Central cutoffs.")
         request = "Use the Central cutoff for historical weeks. The browser fixture is unavailable."
         item = {**WORKER_SLICE, "criteria": [{"text": observation, "proof": {"kind": "test"}}]}
         script = ScriptHandler(triage="plan", slices=[item])
@@ -274,6 +290,7 @@ class SpecCheckTests(unittest.TestCase):
                 if node in ("spec", "spec_check"):
                     self.assertIn(f"Verify skill path from the pinned contract: {skill_path}", instruction)
                     self.assertIn("same candidate revision", " ".join(instruction.split()))
+                    self.assertIn(f"git show {base}:<path>", instruction)
                     self.assertEqual(git(root, "show", f"{base}:{skill_path}"),
                                      "The database check calls the historical-week endpoint.")
                 if node in ("spec_check", "implement_tests"):
@@ -281,8 +298,9 @@ class SpecCheckTests(unittest.TestCase):
                     self.assertEqual(criterion, item["criteria"][0])
                 return script(node, model, state, instruction)
 
-            result = run_delivery(handler, repo="org/repo", request=request, contract=contract,
-                                  config=config, scratch=scratch, checkout=root)
+            with patch("foreman.delivery.DryRun", side_effect=lambda **kwargs: DryRun(root=root, head=base, **kwargs)):
+                result = run_delivery(handler, repo="org/repo", request=request, contract=contract,
+                                      config=config, scratch=scratch, checkout=root)
         self.assertTrue(SpecHistory.cleared(result["plan"]))
         self.assertFalse(result["plan"].human_qa)
         self.assertIn("implement.tests", result["steps"])

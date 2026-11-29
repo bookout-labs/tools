@@ -6,18 +6,21 @@ non-goals and how each criterion is proven, by test, drive or contract. A test o
 names behavior the base lacks, so its acceptance test fails at the base. In the criterion text,
 name the repository check that will collect the test and state exactly what it must observe.
 Include the literal, fixture values and boundaries that distinguish the required behavior from a
-wrong result. When a proof depends on the verify skill, read it at the pinned contract path.
-Use the named proof when it can run. If it is blocked, record the blocker and use an alternative
-whose observations at the same candidate revision cover the same criterion, inputs, assertions
-and boundaries. An exact-revision repository test can count if it exercises the required boundary.
-Combine captures only when they show how all the required parts meet at the same interface.
-A failed assertion stays a failure. An action that did not run supplies no observation. Use
-ordinary permissions. Keep required checks, protected files, production confirmation and real
-contract boundaries in force.
-For proof policy, use the Spec gate only for a concrete choice outside these rules. Name the
-blocker, what the proposed method would establish and what would remain unproved. Prove a criterion the base
-already meets, as in a refactor or a perf change, by drive. Mark a drive criterion that cannot be driven, with the reason. Never name a code
-edit, an expression or a function to write. Give each slice its depends_on parents and an advisory
+wrong result. Prove a criterion the base already meets, as in a refactor or a perf change, by
+drive. Mark a drive criterion that cannot be driven, with the reason.
+
+When a proof depends on the verify skill, read it at the pinned contract path. Plan to use
+the named proof when it can run. If it is blocked, record the blocker and propose an alternative
+whose observations at the same candidate revision would cover the same criterion, relevant
+inputs, assertions and boundaries. A repository test at that revision can count if it exercises
+the required boundary. Combine captures only when each covers a named part of the claim and
+they show how the parts meet at the same interface. Name each action, its revision and relevant
+environment, its expected observation and any remaining gap. A failed assertion stays a
+failure. An action that did not run supplies no observation. Use ordinary permissions. Keep
+required repository checks, protected files, production confirmation and real contract
+boundaries in force.
+
+Never name a code edit, an expression or a function to write. Give each slice its depends_on parents and an advisory
 list of files you expect it to touch. List each existing test a slice removes or renames, with the
 reason. List every fact the plan relies on outside the target
 checkout as an assumption, citing a tracked file in a related repository checkout at its pinned
@@ -29,6 +32,8 @@ findings and settled rulings. Apply the admitted issue and relevant rulings by I
 explicit compatibility, release or interface decision in the admitted issue as settled. Quote
 the complete issue lines for the decisions relevant to each slice in its settled_rulings.
 Carry each slice's scope, prerequisites and interface constraints in its acceptance, non-goals
-and dependencies. Ask through the existing gate only about a material conflict or a choice the
-issue and rulings leave open. Return one typed draft or grounded questions about product,
+and dependencies. Ask through the existing gate about a material conflict or a choice the
+issue and rulings leave open. For proof policy, ask only about a concrete choice outside the
+equivalent-proof rule. State the blocked proof, what the proposed method would establish and
+what would remain unproved. Return one typed draft or grounded questions about product,
 repository, architecture or policy for the coordinator or personal agent to relay.
