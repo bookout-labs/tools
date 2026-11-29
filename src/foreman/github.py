@@ -115,7 +115,8 @@ class CommandTimedOut(ForgeError):
 
 
 NO_RESPONSE = re.compile(r"\b(?:timeout|timed out|connection (?:reset|refused)|could not resolve host|"
-                         r"network is unreachable|unexpected eof|no such host|eof)\b", re.I)
+                         r"network is unreachable|unexpected eof|no such host|eof|"
+                         r"invalid character '<' looking for beginning of value)\b", re.I)
 
 
 class GitHubRead(Protocol):
