@@ -2,6 +2,7 @@ import tests
 from tests import RUN_ID
 
 from contextlib import ExitStack
+from functools import wraps
 import json
 import os
 from pathlib import Path
@@ -206,7 +207,7 @@ class PublicationTest(PublicationFixture):
                 if stop == "merged":
                     self.assertEqual(result["run"].base_sha, base)
                 else:
-                    self.assertEqual(result["path"], ["admit"])
+                    self.assertEqual(result["steps"], ["triage.admit"])
                     self.assertFalse(result.get("attempts"))
                     self.assertEqual(self.created, [])
 
@@ -833,7 +834,7 @@ class PublicationTest(PublicationFixture):
         self.assertEqual(result["stop"], "merged")
         self.assertEqual(result["checks"].verify_failures, 1)
         self.assertEqual([a["stage"] for a in result["attempts"]].count("implement"), 2)
-        self.assertEqual(result["path"].count("check"), 2)
+        self.assertEqual(result["steps"].count("implement.edit"), 2)
         head = result["work"].head_sha
         self.assertEqual((self.remote_head(), self.created), (head, [head]))
         self.assertEqual(self.git("--git-dir", str(self.remote), "rev-parse", f"{head}^{{tree}}"), result["checks"].checked_tree)
@@ -980,7 +981,7 @@ class PublicationTest(PublicationFixture):
         self.assertEqual(self.git("branch", "--show-current"), self.branch)
         self.assertFalse(result.get("work", WorkState()).attempt_head)
         self.assertEqual([a["stage"] for a in result["attempts"]], ["triage", "spec_check"])
-        self.assertEqual(result["path"][-2:], ["spec_check", "prepare"])
+        self.assertEqual(result["steps"][-2:], ["spec.check", "implement.prepare"])
         self.assertIn("unavailable", "".join(logs))
 
     def test_quota_resume_guards_preserve_attempt_and_partial_tree(self):
@@ -1048,7 +1049,7 @@ class PublicationTest(PublicationFixture):
                 self.reset_fixture()
                 (self.checkout / "foreign.txt").touch()
                 halted = self.walk(self.no_worker)
-                self.assertEqual((halted["stop"], halted["path"][-1:]), ("dirty_worktree", ["prepare"]))
+                self.assertEqual((halted["stop"], halted["steps"][-1:]), ("dirty_worktree", ["implement.prepare"]))
                 self.assertTrue(ready_resumes(self.checkpoint, issue_thread(REPO, 8)))
                 if restored:
                     (self.checkout / "foreign.txt").unlink()
@@ -1067,12 +1068,13 @@ class PublicationTest(PublicationFixture):
         """Implement preserves the tree on a branch mismatch (target.yaml implement invariants), and Ready resumes it."""
         original = implement.commit
 
+        @wraps(original)
         def move_then_commit(state, run):
             self.git("switch", "-q", "-c", "moved")
             return original(state, run)
         with patch.object(implement, "commit", move_then_commit):
             halted = self.walk(self.edit)
-        self.assertEqual((halted["stop"], halted["path"][-1]), ("dirty_worktree", "commit"), halted.get("halt_detail"))
+        self.assertEqual((halted["stop"], halted["steps"][-1]), ("dirty_worktree", "implement.commit"), halted.get("halt_detail"))
         self.assertEqual(self.git("branch", "--show-current"), "moved")
         self.assertEqual(self.git("rev-parse", "HEAD"), halted["work"].attempt_head)
         self.assertEqual((self.checkout / "items.txt").read_text(), "one\n")
@@ -1117,7 +1119,7 @@ class PublicationTest(PublicationFixture):
                 self.reset_fixture()
                 with self.moving_check(move):
                     halted = self.walk(self.edit)
-                self.assertEqual((halted["stop"], halted["path"][-1]), ("dirty_worktree", "commit"), halted.get("halt_detail"))
+                self.assertEqual((halted["stop"], halted["steps"][-1]), ("dirty_worktree", "implement.commit"), halted.get("halt_detail"))
                 attempt_head = halted["work"].attempt_head
                 checkout = LiveWorkspace(self.checkout).inspect()
                 if move == "switch":
@@ -1144,7 +1146,7 @@ class PublicationTest(PublicationFixture):
                     self.edit()
                 with self.moving_check(move, exit_code=1):
                     halted = self.walk(edit)
-                self.assertEqual((halted["stop"], halted["path"][-1]), ("dirty_worktree", "implement"), halted.get("halt_detail"))
+                self.assertEqual((halted["stop"], halted["steps"][-1]), ("dirty_worktree", "implement.edit"), halted.get("halt_detail"))
                 self.assertEqual(calls, [self.branch])
                 attempt_head = halted["work"].attempt_head
                 checkout = LiveWorkspace(self.checkout).inspect()
@@ -1166,12 +1168,13 @@ class PublicationTest(PublicationFixture):
         """Publish names a checkout off its branch dirty_worktree, not a write GitHub rejected, and Ready resumes it."""
         original = implement.publish
 
+        @wraps(original)
         def move_then_publish(state, run):
             self.git("switch", "-q", "-c", "moved")
             return original(state, run)
         with patch.object(implement, "publish", move_then_publish):
             halted = self.walk(self.edit)
-        self.assertEqual((halted["stop"], halted["path"][-1]), ("dirty_worktree", "publish"), halted.get("halt_detail"))
+        self.assertEqual((halted["stop"], halted["steps"][-1]), ("dirty_worktree", "implement.publish"), halted.get("halt_detail"))
         checkout = LiveWorkspace(self.checkout).inspect()
         self.assertEqual((checkout.branch, checkout.head, checkout.clean), ("moved", halted["work"].head_sha, True))
         self.assertEqual(self.git("ls-remote", str(self.remote), self.ref), "")
@@ -1185,12 +1188,13 @@ class PublicationTest(PublicationFixture):
         """Foreman's own read of the checkout failed and nothing was written, so publish names it git_failed and Ready resumes it."""
         original = implement.publish
 
+        @wraps(original)
         def break_head_then_publish(state, run):
             self.git("symbolic-ref", "HEAD", "refs/heads/missing")
             return original(state, run)
         with patch.object(implement, "publish", break_head_then_publish):
             halted = self.walk(self.edit)
-        self.assertEqual((halted["stop"], halted["path"][-1]), ("git_failed", "publish"), halted.get("halt_detail"))
+        self.assertEqual((halted["stop"], halted["steps"][-1]), ("git_failed", "implement.publish"), halted.get("halt_detail"))
         self.assertEqual(self.git("ls-remote", str(self.remote), self.ref), "")
         self.assertEqual((self.published_heads, self.created), ([], []))
         self.git("symbolic-ref", "HEAD", self.ref)
@@ -1415,7 +1419,7 @@ class BaseMergeRecoveryTest(BaseMergeFixture):
                 return Outcome("budget_exhausted", usage=SCRIPTED_USAGE)
             return edit(model, state, instruction)
         halted = self.walk(model_edit=halting, reviews=["approve", "approve"])
-        self.assertEqual((halted["stop"], halted["path"][-1]), ("budget_exceeded", "implement"), halted.get("halt_detail"))
+        self.assertEqual((halted["stop"], halted["steps"][-1]), ("budget_exceeded", "implement.edit"), halted.get("halt_detail"))
         # The merge is in progress in the checkout, with nothing committed.
         self.assertEqual((self.git("rev-parse", "MERGE_HEAD"), self.git("rev-parse", "HEAD")), (seen["base"], self.published_heads[0]))
         exhausted = False
@@ -1430,7 +1434,7 @@ class BaseMergeRecoveryTest(BaseMergeFixture):
         logs = []
         edit, seen = self.builder({"items.txt": "<<<<<<< main\n"}, lambda: self.fail("No worker runs when the base's check fails"))
         halted = self.walk(model_edit=edit, reviews=["approve", "approve"], check_log=logs.append)
-        self.assertEqual((halted["stop"], halted["path"][-1]), ("base_check_failed", "prepare"), halted.get("halt_detail"))
+        self.assertEqual((halted["stop"], halted["steps"][-1]), ("base_check_failed", "implement.prepare"), halted.get("halt_detail"))
         self.assertIn("Nothing was merged", halted["halt_detail"])
         # The check ran at the base head: its first line is the commit it ran at.
         self.assertEqual(logs[-1].strip(), seen["base"])
@@ -1454,7 +1458,7 @@ class BaseMergeRecoveryTest(BaseMergeFixture):
             return original(workspace, base, observe=observe)
         with patch.object(LiveWorkspace, "base_head", rewound):
             result = self.walk(model_edit=edit, reviews=["approve", "approve"])
-        self.assertEqual((result["stop"], result["path"][-1]), ("git_failed", "prepare"), result.get("halt_detail"))
+        self.assertEqual((result["stop"], result["steps"][-1]), ("git_failed", "implement.prepare"), result.get("halt_detail"))
         self.assertIn(f"Git could not start merging the base head {pinned}", result["halt_detail"])
         self.assert_preserved(self.published_heads[0])
 
@@ -1490,7 +1494,7 @@ class BaseMergeRecoveryTest(BaseMergeFixture):
                     resumed = self.walk(self.no_worker, reviews=["approve"])
                 self.assertEqual(commits, [])
                 if single_parent:
-                    self.assertEqual((resumed["stop"], resumed["path"][-1]), ("dirty_worktree", "commit"), resumed.get("halt_detail"))
+                    self.assertEqual((resumed["stop"], resumed["steps"][-1]), ("dirty_worktree", "implement.commit"), resumed.get("halt_detail"))
                     self.assertEqual(self.remote_head(), first)
                 else:
                     self.assertEqual(resumed["stop"], "merged", resumed.get("halt_detail"))
@@ -1511,7 +1515,7 @@ class BaseMergeRecoveryTest(BaseMergeFixture):
 
     def assert_unrecognized(self, result, *paths):
         """Prepare preserves the checkout, and the status comment names its path and each path that differs."""
-        self.assertEqual((result["stop"], result["path"][-1]), ("dirty_worktree", "prepare"), result.get("halt_detail"))
+        self.assertEqual((result["stop"], result["steps"][-1]), ("dirty_worktree", "implement.prepare"), result.get("halt_detail"))
         assert self.status is not None
         self.assertIn(f"The checkout {self.checkout} is preserved", result["halt_detail"])
         for words in ("is preserved", *paths):
@@ -1623,7 +1627,7 @@ class BaseMergeRecoveryTest(BaseMergeFixture):
             return result
         with patch("foreman.workspace.subprocess.run", at_limit):
             halted = self.walk(model_edit=edit, reviews=["approve", "approve"])
-        self.assertEqual((halted["stop"], halted["path"][-1]), ("git_failed", "prepare"), halted.get("halt_detail"))
+        self.assertEqual((halted["stop"], halted["steps"][-1]), ("git_failed", "implement.prepare"), halted.get("halt_detail"))
         self.assertIn("timed out", halted["halt_detail"])
         self.assertEqual(limits, [None])
         self.assertFalse((self.checkout / ".git/index.lock").exists())
@@ -1638,7 +1642,7 @@ class BaseMergeRecoveryTest(BaseMergeFixture):
         lock = self.checkout / ".git/index.lock"
         self.killed(edit, after=lock.touch)
         halted = self.walk(self.no_worker)
-        self.assertEqual((halted["stop"], halted["path"][-1]), ("git_failed", "prepare"), halted.get("halt_detail"))
+        self.assertEqual((halted["stop"], halted["steps"][-1]), ("git_failed", "implement.prepare"), halted.get("halt_detail"))
         for words in ("index.lock", str(self.checkout)):
             self.assertIn(words, halted["halt_detail"])
         self.assertTrue(lock.exists() and self.merging())
@@ -1677,7 +1681,7 @@ class BaseMergeRecoveryTest(BaseMergeFixture):
             self.git("commit", "-qam", "The builder's own merge commit")
         edit, _ = self.builder({"items.txt": "main\n", "notes.txt": "main\n"}, commit_itself)
         result = self.walk(model_edit=edit, reviews=["approve", "approve"])
-        self.assertEqual((result["stop"], result["path"][-1]), ("dirty_worktree", "commit"), result.get("halt_detail"))
+        self.assertEqual((result["stop"], result["steps"][-1]), ("dirty_worktree", "implement.commit"), result.get("halt_detail"))
         self.assertEqual(self.remote_head(), self.published_heads[0])
         self.assertEqual(self.git("log", "-1", "--format=%s"), "The builder's own merge commit")
 
@@ -1709,7 +1713,7 @@ class AttemptContainerTest(PublicationFixture):
     def test_a_setup_that_changes_the_checkout_stops_dirty_worktree_before_the_builder(self):
         self.set_contract(setup=["echo installed > items.txt"])
         result = self.walk(self.no_worker)
-        self.assertEqual((result["stop"], result["path"][-1]), ("dirty_worktree", "prepare"))
+        self.assertEqual((result["stop"], result["steps"][-1]), ("dirty_worktree", "implement.prepare"))
         self.assertIn("setup commands changed tracked files", result["halt_detail"])
 
     def test_each_secret_gets_its_test_value_and_no_text_foreman_writes_holds_it(self):
@@ -1738,7 +1742,7 @@ class AttemptContainerTest(PublicationFixture):
                 if value is not None:
                     os.environ[f"FOREMAN_TEST_{self.SECRET}"] = value
                 result = self.walk(self.no_worker)
-                self.assertEqual((result["stop"], result["path"][-1]), ("env_unavailable", "prepare"))
+                self.assertEqual((result["stop"], result["steps"][-1]), ("env_unavailable", "implement.prepare"))
                 self.assertIn(f"FOREMAN_TEST_{self.SECRET} is not set on the Foreman host", result["halt_detail"])
                 self.assertEqual(self.containers.specs, {})
 
@@ -1754,7 +1758,7 @@ class AttemptContainerTest(PublicationFixture):
             return run(name, command, **kwargs)
         with patch.object(self.containers, "run", side_effect=lost):
             result = self.walk()
-        self.assertEqual((result["stop"], result["path"][-1]), ("env_unavailable", "check"))
+        self.assertEqual((result["stop"], result["steps"][-1]), ("env_unavailable", "implement.edit"))
         self.assertIn(f"The container that ran {self.check!r} is gone", result["halt_detail"])
         self.assertEqual((result["checks"].verify_failures, result["checks"].verify), (0, ""))
         # Ready added again builds a new container and runs the check there.
@@ -1986,8 +1990,8 @@ fi
         result = self.deliver(self.reverting(), lambda: (self.checkout / "cases/added.t").unlink())
         self.assertEqual(result["stop"], "merged", result.get("halt_detail"))
         # Prepare routed prepared without the acceptance test writer, edit accepted the removal and mutate sampled nothing.
-        self.assertNotIn("tests", result["path"])
-        self.assertIn("mutate", result["path"])
+        self.assertNotIn("implement.tests", result["steps"])
+        self.assertIn("implement.mutate", result["steps"])
         self.assertEqual((len(self.builds), result["checks"].verify_failures, result["checks"].acceptance_tests), (1, 0, []))
         self.assertNotIn("cases/added.t", self.git("ls-tree", "-r", "--name-only", result["work"].head_sha))
 

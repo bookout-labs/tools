@@ -49,7 +49,7 @@ def resumed(step: str, steps: Sequence[str]) -> bool:
 
 
 class StageInput(DeliveryFields, total=False):
-    """Everything but the step path, which a stage returns as its own entries."""
+    """The state carried into a stage."""
 
     review: ReviewState
     plan: PlanState
@@ -109,8 +109,8 @@ class StageRun:
                 return {}
         except (WorkspaceError, ForgeError) as exc:
             code = Halt.dirty_worktree if isinstance(exc, UnrecognizedCheckout) else Halt.git_failed
-            return stopped(code, str(exc), "prepare")
-        return stopped(Halt.dirty_worktree, f"The checkout differs from the saved attempt on {work.branch}. It is preserved.", "prepare")
+            return stopped(code, str(exc))
+        return stopped(Halt.dirty_worktree, f"The checkout differs from the saved attempt on {work.branch}. It is preserved.")
 
     def bind(self, step: Callable[[DeliveryState, "StageRun"], DeliveryUpdate], *,
              reconcile: Callable[[DeliveryState], DeliveryUpdate] | None = None) -> Callable[[DeliveryState], DeliveryUpdate]:
@@ -153,30 +153,28 @@ class StageRun:
         Returns the applied update and the fingerprint of the edits the worker owns."""
         update: DeliveryUpdate = {}
         attempts: list[AttemptRecord] = []
-        path: list[str] = []
         current: DeliveryState = state
         while True:
             # A resumed step replays its earlier calls from their checkpoints.
             result = self.call(graph, name, current, owned)
             applied = self.apply(name, current, result)
             attempts += applied.pop("attempts", [])
-            path += applied.pop("path", [])
             update.update(applied)
             owned = result.get("fingerprint", owned)
             if halt := update.get("halt"):
                 # The stage ends with the named halt.
-                return {**update, "stop": halt, "attempts": attempts, "path": path}, owned
+                return {**update, "stop": halt, "attempts": attempts}, owned
             question = update.get("human_question")
             if not question:
-                return {**update, "attempts": attempts, "path": path}, owned
+                return {**update, "attempts": attempts}, owned
             current = {**current, **update}
             plan = current["plan"]
             revision = spec_digest([name, *scope(current), question])
-            reply: GateReply = interrupt(HumanPrompt(stage=name, question=question, revision=revision, attempts=attempts, path=path,
+            reply: GateReply = interrupt(HumanPrompt(stage=name, question=question, revision=revision, attempts=attempts,
                                                      models_used=update.get("models_used", {})).model_dump())
             answer = reply["answer"]
             if answer == "cancel":
-                return {**update, "human_question": "", "attempts": attempts, **cancel(current, self, name), "path": path}, owned
+                return {**update, "human_question": "", "attempts": attempts, **cancel(current, self)}, owned
             asked: HumanAnswer = {"stage": name, "question": question, "answer": answer, "revision": revision}
             if name == "spec_check" and plan.spec_candidate is not None:
                 asked["candidate"] = plan.spec_candidate["revision"]
@@ -196,7 +194,7 @@ def is_escape(comment: str) -> bool:
     return comment.strip().partition("\n")[0].strip() == ESCAPE
 
 
-def human_stop(state: DeliveryState, run: StageRun, step: str, failure: Halt = Halt.git_failed, *,
+def human_stop(state: DeliveryState, run: StageRun, failure: Halt = Halt.git_failed, *,
                merging: bool = False) -> DeliveryUpdate:
     """Each stage's first step reads the issue for the human's stop before any paid call or write (rules.gates.continuation).
 
@@ -210,7 +208,7 @@ def human_stop(state: DeliveryState, run: StageRun, step: str, failure: Halt = H
     def requested() -> bool:
         return read_stop(run.forge, start.human_login, target.repo, issue)[0]
 
-    if not (update := cancel(state, run, step, failure, requested, merging=merging)):
+    if not (update := cancel(state, run, failure, requested, merging=merging)):
         run.rewrite(state, None)
     return update
 
@@ -223,18 +221,18 @@ def read_stop(forge: Forge, login: str, repo: str, issue: int) -> tuple[bool, li
     return counted, [(comment.body or "").strip() for comment in records]
 
 
-def cancel(state: DeliveryState, run: StageRun, step: str, failure: Halt = Halt.git_failed,
+def cancel(state: DeliveryState, run: StageRun, failure: Halt = Halt.git_failed,
            requested: Callable[[], bool] = lambda: True, *, merging: bool = False) -> DeliveryUpdate:
     """End the run cancelled when requested, or halt when GitHub cannot settle it."""
-    update, failed = settle_cancellation(state, run.forge, step, requested, merging=merging, observe=reread)
+    update, failed = settle_cancellation(state, run.forge, requested, merging=merging, observe=reread)
     if failed is not None:
         _, exc = failed
-        return stopped(failure, f"GitHub could not settle the cancellation ({exc}).", step)
+        return stopped(failure, f"GitHub could not settle the cancellation ({exc}).")
     return update
 
 
 def settle_cancellation(
-    state: DeliveryState, forge: Forge, step: str, requested: Callable[[], bool], *, merging: bool,
+    state: DeliveryState, forge: Forge, requested: Callable[[], bool], *, merging: bool,
     observe: GitHubRead | None = None,
 ) -> tuple[DeliveryUpdate, tuple[str, ForgeError] | None]:
     """Read the PR before the issue in merge. If a close races a merge, observed merge wins."""
@@ -262,7 +260,7 @@ def settle_cancellation(
     except ForgeError as exc:
         return {}, (failed, exc)
     if not merging:
-        return {"stop": "cancelled", "path": [step]}, None
+        return {"stop": "cancelled"}, None
     return ({"halt_detail": TOO_LATE} if pr is not None and pr.state == "MERGED" else {"stop": "cancelled"}), None
 
 

@@ -237,7 +237,7 @@ class RevertAdmissionTest(WakeTest):
     def admit_stops(self, issue):
         calls = len(self.calls)
         ended = self.walk([], issue=issue)
-        self.assertEqual((ended.get("halt"), ended["path"], ended["run"].base_sha), ("invalid_output", ["admit"], ""), ended.get("halt_detail"))
+        self.assertEqual((ended.get("halt"), ended["steps"], ended["run"].base_sha), ("invalid_output", ["triage.admit"], ""), ended.get("halt_detail"))
         # It stopped before any paid call or build checkout.
         self.assertEqual(len(self.calls), calls)
 
@@ -363,7 +363,7 @@ class AnswerWakeTest(WakeTest):
         code, _, woken = self.command(["wake", "--repo", "Example/Engine", "--issue", "8"], [{"implementation": "built"}, APPROVE])
         self.assertEqual((code, woken["stop"], woken["human_answers"]), (0, "merged", ["Keep it."]))
         self.assertEqual(woken["plan"].human_qa[-1]["stage"], "implement")
-        self.assertEqual(woken["path"][len(paused["path"]):][:2], ["implement", "check"])
+        self.assertEqual(woken["steps"][len(paused["steps"]):][:2], ["implement.mutate", "implement.commit"])
         # A start would stop not_ready on the cap that won't parse. Only merge.arm reads a variable, its merge hold.
         self.assertEqual((woken["start"].human_login, woken["start"].max_budget_usd), ("fixture-owner", "3"))
         self.assertEqual(self.github.variable_reads, [*reads, "Example/Engine"])
@@ -397,7 +397,7 @@ class AnswerWakeTest(WakeTest):
         with patch("foreman.delivery.uuid4", return_value=SimpleNamespace(hex="e" * 32)):
             _, _, woken = self.command(["wake", "--repo", "Example/Engine", "--issue", "8"],
                                        [{"implementation": "built"}, {**APPROVE, "findings": [FINDING]}, {"implementation": "built"}, APPROVE])
-        self.assertEqual(woken["path"].count("prepare"), 2)
+        self.assertEqual(woken["steps"].count("implement.prepare"), 2)
         self.assertEqual((woken["stop"], woken["work"].branch, list(self.github.opened)), ("merged", BRANCH, [BRANCH]))
         self.assertEqual(self.github.merge_calls[-1][2], BRANCH)
 
@@ -477,7 +477,7 @@ class AnswerWakeTest(WakeTest):
                 _, _, stopped = self.wake()
                 self.assertEqual((stopped["stop"], stopped.get("halt"), self.github.pr_closes),
                                  ("cancelled", None, [("Example/Engine", 12, CANCELLATION)]))
-                self.assertEqual(stopped["path"][-1], halted["path"][-1] if stage == "verify" else "implement")
+                self.assertEqual(stopped["steps"][-1], halted["steps"][-1] if stage == "verify" else "implement.edit")
                 self.assertTrue(shows(self.github, "Example/Engine", 8, "Done"))
         self.assertEqual(len(self.calls), calls)
         cancelled = (self.github.opened[BRANCH], self.github.branches[BRANCH])
@@ -487,7 +487,7 @@ class AnswerWakeTest(WakeTest):
         with patch("foreman.delivery.uuid4", return_value=SimpleNamespace(hex="f" * 32)):
             _, _, again = self.command(["start", "--repo", "Example/Engine", "--issue", "8"], [{"triage": "plan"}, built, APPROVE])
         # The earlier stops are older than the new Ready, so the new run is admitted and goes on past its stage entries.
-        self.assertEqual((again["path"][0], bool(again["run"].base_sha), "publish" in again["path"]), ("triage", True, True))
+        self.assertEqual((again["steps"][0], bool(again["run"].base_sha), "implement.publish" in again["steps"]), ("triage.admit", True, True))
         self.assertNotIn(again["stop"], ("cancelled", "publish_failed", "git_failed"))
         branch = again["work"].branch
         self.assertEqual(branch, "8-list-items-once-ffffffff")
@@ -516,7 +516,7 @@ class AnswerWakeTest(WakeTest):
         _, _, stopped = self.wake()
         self.assertEqual((stopped["stop"], stopped.get("halt"), self.github.pr_closes),
                          ("cancelled", None, [("Example/Engine", 12, CANCELLATION)]))
-        self.assertEqual((stopped["path"][-1], len(self.calls)), ("implement", calls))
+        self.assertEqual((stopped["steps"][-1], len(self.calls)), ("implement.edit", calls))
         self.assertTrue(shows(self.github, "Example/Engine", 8, "Done"))
 
     def test_a_stop_that_ends_the_run_ends_the_wake(self):

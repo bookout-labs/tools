@@ -328,20 +328,6 @@
             },
             "title": "Depends On",
             "type": "array"
-          },
-          "screen": {
-            "description": "When the change alters a screen described under docs/screens/, name that Markdown file directly under docs/screens/ without '..'. Use an empty string when no documented screen changes.",
-            "pattern": "^(docs/screens/(?:[^./\\\\\\x00-\\x1f]|\\.[^./\\\\\\x00-\\x1f])+\\.md)?$",
-            "title": "Screen",
-            "type": "string"
-          },
-          "properties": {
-            "type": "array",
-            "items": {
-              "$ref": "#/$defs/SliceProperty"
-            },
-            "description": "List only named PostgreSQL CHECK, UNIQUE, FOREIGN KEY, EXCLUSION, or NOT NULL constraints. Use an empty list when the slice adds no database rule.",
-            "title": "Properties"
           }
         },
         "required": [
@@ -353,34 +339,9 @@
           "removed_tests",
           "files",
           "depends_on",
-          "screen",
-          "properties",
           "repository"
         ],
         "title": "Slice",
-        "type": "object"
-      },
-      "SliceProperty": {
-        "additionalProperties": false,
-        "properties": {
-          "name": {
-            "description": "State the database rule in plain words.",
-            "pattern": "\\S",
-            "title": "Name",
-            "type": "string"
-          },
-          "constraint": {
-            "description": "Give the exact PostgreSQL constraint name, such as deals_external_id_key.",
-            "pattern": "\\S",
-            "title": "Constraint",
-            "type": "string"
-          }
-        },
-        "required": [
-          "name",
-          "constraint"
-        ],
-        "title": "SliceProperty",
         "type": "object"
       },
       "SpecQuestion": {

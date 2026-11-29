@@ -12,7 +12,7 @@ from unittest.mock import patch
 from foreman.dry_run import DryRun, ScriptHandler
 from foreman.github import LinkedIssue
 from foreman.review_context import ReviewContext, ReviewSide, SCRIPTED_REVIEW_CONTEXT
-from foreman.review_round import QUESTIONS, history
+from foreman.review_round import PASS_LABELS, history
 from foreman.workspace import LiveWorkspace, WorktreeInspectionFailed, changed_paths, line_counts
 
 
@@ -313,7 +313,7 @@ class ReviewPassesTest(unittest.TestCase):
     def test_one_round_is_three_fresh_passes_and_one_report(self):
         # RV10: three fresh sessions, one per fixed question, one diff command and no per-file read list, and one posted report.
         result, calls, posts = self.walk()
-        self.assertEqual([[name for name, question in QUESTIONS.items() if question in instruction] for _, instruction in calls],
+        self.assertEqual([[name for name, question in PASS_LABELS.items() if question in instruction] for _, instruction in calls],
                          [["a"], ["b"], ["c"]])
         for state, instruction in calls:
             plan = state["dispatch_plan"]

@@ -19,7 +19,7 @@ ROUTES = ("question", "plan", "supplied_slice", "cancelled", "halted")
 
 def admit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     target = state["run"]
-    if (stop := human_stop(state, run, "admit")).get("stop"):
+    if (stop := human_stop(state, run)).get("stop"):
         return stop
     if target.base_sha:
         return {}
@@ -30,24 +30,24 @@ def admit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     try:
         issue = reread(lambda: forge.load_issue(repo, number))
         if (issue["repo"].lower(), issue["number"]) != (repo.lower(), number):
-            return stopped(Halt.invalid_output, "foreign_repository: issue identity differs from the requested assignment.", "admit")
+            return stopped(Halt.invalid_output, "foreign_repository: issue identity differs from the requested assignment.")
         app_filed = issue["author"].casefold() == BOT_LOGIN.casefold()
         if is_batch_child(issue["author"], issue["body"]):
-            return {"stop": "blocked", "halt_detail": f"#{number} is built by its parent run.", "path": ["admit"]}
+            return {"stop": "blocked", "halt_detail": f"#{number} is built by its parent run."}
         if READY_LABEL not in issue["labels"]:
             # Only an issue that carries Ready is admitted, so a delivery that outlived its label leaves it unadmitted.
-            return {"stop": "blocked", "halt_detail": f"#{number} does not carry the {READY_LABEL} label.", "path": ["admit"]}
+            return {"stop": "blocked", "halt_detail": f"#{number} does not carry the {READY_LABEL} label."}
         plan = state["plan"].model_copy(update={"issue_kind": "slice" if "slice" in issue["labels"] else "parent"})
         item = None
         if plan.issue_kind == "slice":
             try:
                 item = load_stored_slice(issue["body"])
             except InvalidOutput as exc:
-                return stopped(Halt.missing_slice, str(exc), "admit")
+                return stopped(Halt.missing_slice, str(exc))
             # Only merge.revert files a revert: the App's issue, marked for the merge commit a saved run recorded it for (TR8).
             if item.kind == "revert" and not (app_filed and (sha := run.reverts(repo, number))
                                               and sha == item.merge_commit_sha and merge_marker("revert", repo, sha) in issue["body"]):
-                return stopped(Halt.invalid_output, f"#{number} carries a revert slice that no Foreman run filed for its merge commit.", "admit")
+                return stopped(Halt.invalid_output, f"#{number} carries a revert slice that no Foreman run filed for its merge commit.")
             plan = plan.model_copy(update={"slice": item.record(), "work_kind": item.work_kind})
             if item.settled_rulings and app_filed:
                 plan = plan.model_copy(update={"spec_history": {"settled": item.settled_rulings}})
@@ -56,15 +56,15 @@ def admit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         blockers = reread(lambda: forge.blockers(repo, number))
         if detail := unmet_prerequisites(forge, repo, blockers, item, run.production_confirmation):
             # A later recheck can admit the issue once its prerequisites are satisfied.
-            return {"stop": "blocked", "halt_detail": detail, "path": ["admit"]}
+            return {"stop": "blocked", "halt_detail": detail}
         base = reread(lambda: forge.default_branch(repo))
         pinned = workspace.pin_base(base, observe=reread)
         assert run.greens is not None
         pinned_contract, related = admitted(workspace, forge, repo, pinned, run.greens, run.check_log)
     except NotReady as exc:
-        return stopped(Halt.not_ready, exc.halt_detail(), "admit")
+        return stopped(Halt.not_ready, exc.halt_detail())
     except (ForgeError, WorkspaceError) as exc:
-        return stopped(Halt.git_failed, str(exc), "admit")
+        return stopped(Halt.git_failed, str(exc))
     request = issue["title"] + ("\n\n" + issue["body"] if issue["body"] else "")
     if target.request:
         request += f"\n\nOperator context:\n{target.request}"

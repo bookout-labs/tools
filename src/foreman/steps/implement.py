@@ -31,21 +31,18 @@ HALTS = [Halt.dirty_worktree, Halt.env_unavailable, Halt.git_failed, Halt.implem
 COAUTHOR_EMAILS = {"gpt": "noreply@openai.com", "claude": "noreply@anthropic.com", "grok": "noreply@x.ai"}
 VERDICTS = {"edit": ({"pass": "checked", "weakened": "checks_weakened"}, "check_failed"),
             "mutate": ({"survived": "mutation_survived"}, "mutations_caught")}
-STEPS = ("prepare", "implement_tests", "tests", "implement", "check", "mutate", "commit", "publish")
-
-
 def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
-    if (stop := human_stop(state, run, "prepare")).get("stop"):
+    if (stop := human_stop(state, run)).get("stop"):
         return stop
     work, checks, target = state.get("work", WorkState()), state["checks"], state["run"]
     if checks.verify_failures >= run.max_rounds:
         # A failed Verify criterion counted the round that reached the cap, and Implement owns it (:530, :541).
         failed = "; ".join(item["criterion"] for item in state.get("verify", VerifyState()).criteria if item["result"] == "failed")
-        return stopped(Halt.failed_check_cap, f"The checks failed {checks.verify_failures} times. Verify last failed: {failed}", "prepare")
+        return stopped(Halt.failed_check_cap, f"The checks failed {checks.verify_failures} times. Verify last failed: {failed}")
     workspace = run.workspace
     try:
         if work.attempt_head and not (work.head_sha and work.published_head == work.head_sha):
-            return run.reconcile_attempt(state) or {"path": ["prepare"]}
+            return run.reconcile_attempt(state)
         if work.base_merge is not None and not work.base_merge.head and not work.attempt_head:
             # A conflict repair whose merge is unsaved: a prepare that stopped inside its base merge left it, so the re-entry
             # abandons it and merges again from the fetch (D10). Merge confirms a conflict only at the last reviewed head,
@@ -53,7 +50,7 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             reviewed = history({"rounds": state["review"].review_findings}).rounds[-1].reviewed_head
             workspace.abandon_merge(work.branch, reviewed, target.base_branch)
         if not workspace.inspect().clean:
-            return stopped(Halt.dirty_worktree, "Unowned edits exist before this attempt.", "prepare")
+            return stopped(Halt.dirty_worktree, "Unowned edits exist before this attempt.")
         title = redact(state["plan"].build_title(target.request))
         slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:60].rstrip("-") or "change"
         # The run's id is minted at its first worker call and a new run starts without one, so no earlier run used this branch.
@@ -66,53 +63,53 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         workspace.prepare_container(base=target.base_sha, log=run.check_log)
         ready = workspace.inspect()
         if not ready.clean:
-            return stopped(Halt.dirty_worktree, "The contract's setup commands changed tracked files. They are preserved.", "prepare")
+            return stopped(Halt.dirty_worktree, "The contract's setup commands changed tracked files. They are preserved.")
         if not work.branch and not work.repair_head and ready.head != target.base_sha:
-            return stopped(Halt.git_failed, "The new build branch must start at the pinned base.", "prepare")
+            return stopped(Halt.git_failed, "The new build branch must start at the pinned base.")
         if checks.base_tests is None:
             # The check runs once for the candidate at the pinned base, and its report is the base's report (:525).
             output = CheckOutput(run.check_log)
             checked = workspace.check(base=target.base_sha, log=output)
             if result := checked.exit:
                 return stopped(Halt.base_check_failed, f"Check {checks.check!r} {ended(result)} at the pinned base "
-                               f"{target.base_sha}.\n\n{output.text}", "prepare")
+                               f"{target.base_sha}.\n\n{output.text}")
             checks = checks.model_copy(update={"base_tests": checked.report()})
         attempt = WorkState(branch=branch, base=target.base_branch, attempt_head=ready.head, base_merge=work.base_merge)
         if work.base_merge is None or work.base_merge.head:
             if work.repair_head and work.head_sha == work.repair_head:
                 attempt = attempt.model_copy(update={"built": True, "head_sha": work.head_sha})
-            return {"work": attempt, "checks": checks.for_attempt(), "path": ["prepare"]}
+            return {"work": attempt, "checks": checks.for_attempt()}
         # Merge confirmed a conflict with the base, so Foreman merges the base head into the owned branch without committing.
         # A run keeps the contract it was admitted with, and the check runs at the base head before the merge starts, so
         # either stop leaves nothing half-merged.
         head = workspace.base_head(target.base_branch)
         if workspace.tracked_file(target.base_sha, CONTRACT_PATH) != workspace.tracked_file(head, CONTRACT_PATH):
             return stopped(Halt.base_protected_changed, f"The base head {head} changed {CONTRACT_PATH} from the pinned base "
-                           f"{target.base_sha}. Nothing was merged.", "prepare")
+                           f"{target.base_sha}. Nothing was merged.")
         output = CheckOutput(run.check_log)
         checked = workspace.check(base=target.base_sha, log=output, commit=head)
         if result := checked.exit:
             return stopped(Halt.base_check_failed, f"Check {checks.check!r} {ended(result)} at the base head {head}. "
-                           f"Nothing was merged.\n\n{output.text}", "prepare")
+                           f"Nothing was merged.\n\n{output.text}")
         checks = checks.model_copy(update={"base_tests": checked.report()})
         unmerged = workspace.merge(head)
         # The fingerprint is taken after the merge starts, so a resume owns the merge instead of reading it as someone else's edits.
         attempt = attempt.model_copy(update={"base_merge": BaseMerge(head=head, unmerged=unmerged), "built": not unmerged,
                                              "owned": run.dispatch("implement", state, "").fingerprint()})
     except UnrecognizedCheckout as exc:
-        return stopped(Halt.dirty_worktree, str(exc), "prepare")
+        return stopped(Halt.dirty_worktree, str(exc))
     except ContainerUnavailable as exc:
-        return stopped(Halt.env_unavailable, str(exc), "prepare")
+        return stopped(Halt.env_unavailable, str(exc))
     except ReportUnreadable as exc:
-        return stopped(Halt.base_check_failed, str(exc), "prepare")
+        return stopped(Halt.base_check_failed, str(exc))
     except (WorkspaceError, ForgeError) as exc:
-        return stopped(Halt.git_failed, str(exc), "prepare")
+        return stopped(Halt.git_failed, str(exc))
     if unmerged:
         # The builder resolves the named files, with GitHub's conflict as its repair evidence.
-        return {"work": attempt, "checks": checks.for_attempt(), "path": ["prepare"]}
+        return {"work": attempt, "checks": checks.for_attempt()}
     # Git merged every file, so no builder is called. Edit checks the merged tree, and a failing check is a failed check.
     cleared = checks.for_attempt().model_copy(update={"verify": "", "failure_output": "", "check_exit_code": None})
-    return {"work": attempt, "checks": cleared, "path": ["prepare"]}
+    return {"work": attempt, "checks": cleared}
 
 
 def tests(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
@@ -124,8 +121,6 @@ def tests(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return {**update, "stop": halt}
     assert "output" in receipt
     work, checks, workspace = state["work"], update.get("checks", state["checks"]), run.workspace
-    # The path names the writer's call and the check run, not the halt's step label.
-    path = [*update.get("path", []), "tests"]
     output = CheckOutput(run.check_log)
     checked = None
     try:
@@ -136,20 +131,20 @@ def tests(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         declarations = batch_tests(receipt["output"]) if state["plan"].batch_issues else None
         evidence = rejected(checks.base_tests, checked.report(), checks.test_report, declarations)
     except ContainerUnavailable as exc:
-        return {**update, **stopped(Halt.env_unavailable, str(exc), "tests"), "path": path}
+        return {**update, **stopped(Halt.env_unavailable, str(exc))}
     except WorkspaceError as exc:
-        return {**update, **stopped(Halt.git_failed, str(exc), "tests"), "path": path}
+        return {**update, **stopped(Halt.git_failed, str(exc))}
     except ReportUnreadable as exc:
         evidence = str(exc)
     if not evidence:
         accepted = checks.model_copy(update={"accepted_digest": digest(workspace.root, checks.acceptance_tests), "failure_output": ""})
-        return {**update, "work": work, "checks": accepted, "path": path}
+        return {**update, "work": work, "checks": accepted}
     ran = f"\n\nCheck {checks.check!r} {ended(checked.exit)} with the tests.\n\n{output.text}" if checked else ""
     checks = checks.model_copy(update={"verify_failures": checks.verify_failures + 1, "failure_output": evidence + ran})
     if checks.verify_failures >= run.max_rounds:
         detail = f"The acceptance tests were rejected {checks.verify_failures} times. {evidence}"
-        return {**update, **stopped(Halt.failed_check_cap, detail, "tests"), "work": work, "checks": checks, "path": path}
-    return {**update, "work": work, "checks": checks, "path": path}
+        return {**update, **stopped(Halt.failed_check_cap, detail), "work": work, "checks": checks}
+    return {**update, "work": work, "checks": checks}
 
 
 def edit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
@@ -159,17 +154,16 @@ def edit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     update: DeliveryUpdate = {}
 
     def finish(result: DeliveryUpdate) -> DeliveryUpdate:
-        # The path names the builder call and the check run, not the halt's step label.
-        return {**update, "work": work, "checks": checks, **result, "path": update.get("path", [])}
+        return {**update, "work": work, "checks": checks, **result}
 
     if not work.built or checks.verify in FAILED:
         try:
             # The builder's call finds the run's container, built again if a check ended at its limit removed it.
             workspace.prepare_container(base=state["run"].base_sha, log=run.check_log)
         except ContainerUnavailable as exc:
-            return finish(stopped(Halt.env_unavailable, str(exc), "implement"))
+            return finish(stopped(Halt.env_unavailable, str(exc)))
         except WorkspaceError as exc:
-            return finish(stopped(Halt.git_failed, str(exc), "implement"))
+            return finish(stopped(Halt.git_failed, str(exc)))
         scope: list[object] = [state["run"].issue, work.attempt_head]
         consulted, owned = run.consult(DISPATCH, "implement", state, lambda _: scope, owned=work.owned)
         update.update(consulted)
@@ -178,7 +172,7 @@ def edit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             # A halt after the builder's call keeps the edits it returned owned, so a resumed prepare accepts only those.
             return {**update, "work": work.model_copy(update={"owned": owned})}
         if run.dispatch("implement", state, "").fingerprint() != owned:
-            return finish(stopped(Halt.dirty_worktree, "The worktree changed after the builder returned. It is preserved.", "implement"))
+            return finish(stopped(Halt.dirty_worktree, "The worktree changed after the builder returned. It is preserved."))
         work = work.model_copy(update={"built": True, "candidate": None, "owned": owned, "head_sha": None})
         checks = checks.model_copy(update={"verify": "", "failure_output": "", "check_exit_code": None, "checked_tree": ""})
     try:
@@ -191,14 +185,13 @@ def edit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                 # The builder returned edits that are gone, so a resumed edit asks the builder again.
                 work = work.model_copy(update={"built": False})
                 return finish(stopped(Halt.implementation_rejected, "The checkout has none of the edits the builder returned. "
-                                      "Restore the edits if they are still available.", "implement"))
+                                      "Restore the edits if they are still available."))
             work = work.model_copy(update={"candidate": candidate, "owned": run.dispatch("implement", state, "").fingerprint()})
         tree = workspace.tree(None)
         if tree != candidate["tree"]:
-            return finish(stopped(Halt.dirty_worktree, "The edits changed after reconciliation. They are preserved.", "check"))
+            return finish(stopped(Halt.dirty_worktree, "The edits changed after reconciliation. They are preserved."))
         if checks.verify == "pass" and checks.checked_tree == tree:
             return finish({})
-        update["path"] = [*update.get("path", []), "check"]
         # A check command owns nothing in the checkout, so the attempt keeps the branch and head the check ran on.
         checked = workspace.inspect()
         dispatch = run.dispatch("implement", state, "")
@@ -218,13 +211,13 @@ def edit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                         if exit_code == 0 and stable else "")
         work = work.model_copy(update={"owned": before if stable else dispatch.fingerprint(checked)})
     except UnrecognizedCheckout as exc:
-        return finish(stopped(Halt.dirty_worktree, str(exc), "implement"))
+        return finish(stopped(Halt.dirty_worktree, str(exc)))
     except ImplementationRejected as exc:
-        return finish(stopped(Halt.implementation_rejected, str(exc), "implement"))
+        return finish(stopped(Halt.implementation_rejected, str(exc)))
     except ContainerUnavailable as exc:
-        return finish(stopped(Halt.env_unavailable, str(exc), "check"))
+        return finish(stopped(Halt.env_unavailable, str(exc)))
     except WorkspaceError as exc:
-        return finish(stopped(Halt.git_failed, str(exc), "check" if work.candidate else "implement"))
+        return finish(stopped(Halt.git_failed, str(exc)))
     if exit_code == 0 and stable and not weakness:
         checks = checks.model_copy(update={"verify": "pass", "check_exit_code": 0, "checked_tree": tree})
         return finish({})
@@ -236,7 +229,7 @@ def edit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     if checks.verify_failures >= run.max_rounds:
         detail = (f"Verification failed after {checks.verify_failures} rounds. "
                   + (weakness or f"Check {checks.check or '(none)'} failed."))
-        return finish(stopped(Halt.failed_check_cap, detail, "check"))
+        return finish(stopped(Halt.failed_check_cap, detail))
     return finish({})
 
 
@@ -245,11 +238,11 @@ def mutate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     try:
         checks = survived(run.workspace, state, output=CheckOutput(run.check_log))
     except (ContainerUnavailable, WorkspaceError) as exc:
-        return stopped(Halt.env_unavailable if isinstance(exc, ContainerUnavailable) else Halt.git_failed, str(exc), "mutate")
+        return stopped(Halt.env_unavailable if isinstance(exc, ContainerUnavailable) else Halt.git_failed, str(exc))
     if checks.verify == "survived" and checks.verify_failures >= run.max_rounds:
         detail = f"Mutations survived {checks.verify_failures} rounds. {checks.failure_output}"
-        return {**stopped(Halt.failed_check_cap, detail, "mutate"), "checks": checks}
-    return {"checks": checks, "path": ["mutate"]}
+        return {**stopped(Halt.failed_check_cap, detail), "checks": checks}
+    return {"checks": checks}
 
 
 def commit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
@@ -259,17 +252,17 @@ def commit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     subject = f"{state['run'].issue or '<issue>'}: {' '.join(title.split())}"
     model = state.get("models_used", {}).get("implement")
     if not model:
-        return stopped(Halt.publication_model_missing, "Publication needs the implement model.", "commit")
+        return stopped(Halt.publication_model_missing, "Publication needs the implement model.")
     message = f"{textwrap.shorten(subject, width=72, placeholder='')}\n\nCo-Authored-By: {redact(model)} <{COAUTHOR_EMAILS[family(model)]}>"
     workspace = run.workspace
     try:
         observed = workspace.inspect()
         if observed.branch != work.branch:
-            return stopped(Halt.dirty_worktree, f"The checkout left the delivery branch {work.branch}. It is preserved.", "commit")
+            return stopped(Halt.dirty_worktree, f"The checkout left the delivery branch {work.branch}. It is preserved.")
         dispatch = run.dispatch("implement", state, "")
         if observed.head == work.attempt_head and observed.head != work.head_sha:
             if observed.clean or workspace.tree(None) != checks.checked_tree:
-                return stopped(Halt.dirty_worktree, "The edits differ from the checked tree. They are preserved.", "commit")
+                return stopped(Halt.dirty_worktree, "The edits differ from the checked tree. They are preserved.")
             workspace.commit(message)
             observed = workspace.inspect()
         elif observed.head != work.head_sha:
@@ -277,14 +270,14 @@ def commit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             if work.base_merge and not workspace.contains_commit(work.attempt_head, work.base_merge.head):
                 parents += (work.base_merge.head,)
             if not observed.clean or dispatch.fingerprint(observed) == work.owned or not workspace.committed(parents, message):
-                return stopped(Halt.dirty_worktree, "HEAD differs from the expected checked commit. It is preserved.", "commit")
+                return stopped(Halt.dirty_worktree, "HEAD differs from the expected checked commit. It is preserved.")
         if not observed.clean or workspace.tree(observed.head) != checks.checked_tree:
-            return stopped(Halt.dirty_worktree, "The commit differs from the checked tree. It is preserved.", "commit")
+            return stopped(Halt.dirty_worktree, "The commit differs from the checked tree. It is preserved.")
         committed = follow(state, work.owned, dispatch.fingerprint(observed))
     except WorkspaceError as exc:
-        return stopped(Halt.git_failed, str(exc), "commit")
+        return stopped(Halt.git_failed, str(exc))
     return {**committed, "work": work.model_copy(update={"head_sha": observed.head}),
-            "checks": checks.model_copy(update={"verified_head": observed.head}), "path": ["commit"]}
+            "checks": checks.model_copy(update={"verified_head": observed.head})}
 
 
 def publish(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
@@ -308,11 +301,11 @@ def publish(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     try:
         local = workspace.inspect()
     except WorkspaceError as exc:
-        return stopped(Halt.git_failed, str(exc), "publish")
+        return stopped(Halt.git_failed, str(exc))
     if not local.clean or local.branch != branch or local.head != head:
-        return stopped(Halt.dirty_worktree, f"The checkout differs from the checked commit {head} on {branch}. It is preserved.", "publish")
+        return stopped(Halt.dirty_worktree, f"The checkout differs from the checked commit {head} on {branch}. It is preserved.")
     if checks.verified_head != head:
-        return stopped(Halt.publish_failed, "Restore the clean delivery branch at its checked commit before publishing.", "publish")
+        return stopped(Halt.publish_failed, "Restore the clean delivery branch at its checked commit before publishing.")
     try:
         # A write from an interrupted attempt may have landed, so an unreadable observation stays unresolved.
         remote = reread(lambda: workspace.remote_head(branch))
@@ -320,21 +313,21 @@ def publish(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         moved = remote is not None and remote not in {work.attempt_head, head} and not workspace.contains_commit(head, remote)
         pr = reread(read_pr) if moved else None
     except (WorkspaceError, ForgeError) as exc:
-        return stopped(Halt.publication_unreconciled, f"The remote branch or pull request could not be read ({exc}).", "publish")
+        return stopped(Halt.publication_unreconciled, f"The remote branch or pull request could not be read ({exc}).")
     if moved:
         if not owned(pr) or pr is None or pr.headRefOid != remote:
             return stopped(Halt.publish_failed, f"The remote branch moved to {remote}, which this run does not own. "
-                           "It is preserved and never force-pushed.", "publish")
+                           "It is preserved and never force-pushed.")
         # Someone advanced the owned PR. Start a new attempt on its head without prior check or review authority.
         try:
             merge = hand_fixes(state.get("merge"), forge, repo, head, pr.headRefOid)
             workspace.uncommit(work.attempt_head)
         except (WorkspaceError, ForgeError) as exc:
-            return stopped(Halt.git_failed, str(exc), "publish")
+            return stopped(Halt.git_failed, str(exc))
         review = state["review"]
         return {"work": work.moved_to(remote), "checks": checks.for_attempt(), "merge": merge,
                 "review": ReviewState(review_findings=review.review_findings, settled_rulings=review.settled_rulings,
-                                      review_run_id=review.review_run_id), "path": ["publish"]}
+                                      review_run_id=review.review_run_id)}
     if remote != head:
         try:
             workspace.push(branch, repo)
@@ -343,13 +336,13 @@ def publish(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                 remote = reread(lambda: workspace.remote_head(branch),
                                 lagging=(lambda sha: sha != head) if isinstance(exc.__cause__, TimeoutExpired) else None)
             except WorkspaceError:
-                return stopped(Halt.publication_unreconciled, f"The push failed ({exc}) and the remote branch could not be read.", "publish")
+                return stopped(Halt.publication_unreconciled, f"The push failed ({exc}) and the remote branch could not be read.")
             if remote != head:
-                return stopped(Halt.publish_failed, str(exc), "publish")
+                return stopped(Halt.publish_failed, str(exc))
     try:
         pr = reread(read_pr, lagging=stale)
     except ForgeError as exc:
-        return stopped(Halt.publication_unreconciled, f"The pull request could not be read ({exc}).", "publish")
+        return stopped(Halt.publication_unreconciled, f"The pull request could not be read ({exc}).")
     if pr is None:
         try:
             title = " ".join(redact(state["plan"].build_title(target.request)).split())
@@ -362,22 +355,22 @@ def publish(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             error = None
         except ForgeError as exc:
             if exc.rejected:
-                return stopped(Halt.publish_failed, str(exc), "publish")
+                return stopped(Halt.publish_failed, str(exc))
             error = exc
         try:
             pr = reread(read_pr, lagging=lambda seen: stale(seen) or (seen is None and (error is None or error.unanswered)))
         except ForgeError as exc:
-            return stopped(Halt.publication_unreconciled, f"The pull request could not be observed after opening it ({error or exc}).", "publish")
+            return stopped(Halt.publication_unreconciled, f"The pull request could not be observed after opening it ({error or exc}).")
         if pr is None:
             if error is None:
-                return stopped(Halt.publication_unreconciled, "GitHub accepted the pull request but does not show it yet.", "publish")
-            return stopped(Halt.publish_failed, str(error), "publish")
+                return stopped(Halt.publication_unreconciled, "GitHub accepted the pull request but does not show it yet.")
+            return stopped(Halt.publish_failed, str(error))
     if not owned(pr):
         return stopped(Halt.publish_failed, "The branch pull request does not match this run's repository, issue, branch and base. "
-                       "It is preserved.", "publish")
+                       "It is preserved.")
     if pr.headRefOid != head:
-        return stopped(Halt.publication_unreconciled, f"Pull request #{pr.number} does not show the checked head {head} yet.", "publish")
-    return {"work": work.model_copy(update={"published_head": head}), "path": ["publish"]}
+        return stopped(Halt.publication_unreconciled, f"Pull request #{pr.number} does not show the checked head {head} yet.")
+    return {"work": work.model_copy(update={"published_head": head})}
 
 
 def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, StageInput, DeliveryState]:

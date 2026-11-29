@@ -24,7 +24,6 @@ from foreman.skill_rules import git
 SLICE = {
     "title": "Save", "kind": "feature", "criteria": [{"text": "Reject duplicate IDs", "proof": {"kind": "test"}}], "non_goals": [], "removed_tests": [], "stateful": True,
     "files": ["save.py"],
-    "screen": "docs/screens/save.md", "properties": [{"name": "Unique ID", "constraint": "id_key"}],
     "depends_on": ["Database"], "blocker_numbers": [7],
 }
 # The engine route a synthetic app plan relies on, cited in the engine's pinned checkout, and the contract criterion it proves.
@@ -64,7 +63,7 @@ class CandidateTests(unittest.TestCase):
         candidate = self.candidate()
         state = {"review": ReviewState(), "schema_version": SCHEMA_VERSION,
                  "run": RunState(repo="org/repo"), "start": StartSettings(human_login="fixture-owner", max_tokens=DEFAULT_TOKEN_CAP, max_budget_usd="3"), "checks": ChecksState(check=""),
-                 "path": [], "plan": candidate.update(PlanState(), single=False)}
+                 "steps": [], "plan": candidate.update(PlanState(), single=False)}
         with TemporaryDirectory() as directory:
             root = Path(directory)
             git(root, "init", "--quiet")
@@ -102,7 +101,7 @@ class CandidateTests(unittest.TestCase):
         for key, value in (("spec", "Changed"), ("work_kind", "refactoring"),
                            ("author", {"stage": "triage", "model": "claude-test", "family": "claude"})):
             self.assertNotEqual(SpecCandidate.model_validate({**raw, key: value}).revision, expected)
-        for key, value in (("screen", ""), ("properties", []), ("criteria", [{"text": "Changed", "proof": {"kind": "test"}}]),
+        for key, value in (("criteria", [{"text": "Changed", "proof": {"kind": "test"}}]),
                            ("non_goals", ["Changed"]), ("removed_tests", [{"test": "test_save", "reason": "Changed"}]),
                            ("stateful", False), ("files", []), ("depends_on", []), ("blocker_numbers", [])):
             changed = {**raw, "slices": [{**SLICE, key: value}]}
@@ -117,7 +116,7 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(restored.work_kind, "bug_fix")
         with self.assertRaises(ValidationError):
             StoredSlice.model_validate({**SLICE, "provenance": {"author": candidate.author.record(), "revision": "bad"}})
-        state = checkpoint_state({"review": ReviewState(), "schema_version": SCHEMA_VERSION, "run": RunState(repo="org/repo"), "start": StartSettings(human_login="fixture-owner", max_tokens=DEFAULT_TOKEN_CAP, max_budget_usd="3"), "checks": ChecksState(check=""), "path": [], "plan": PlanState(slice=restored.record())})
+        state = checkpoint_state({"review": ReviewState(), "schema_version": SCHEMA_VERSION, "run": RunState(repo="org/repo"), "start": StartSettings(human_login="fixture-owner", max_tokens=DEFAULT_TOKEN_CAP, max_budget_usd="3"), "checks": ChecksState(check=""), "steps": [], "plan": PlanState(slice=restored.record())})
         self.assertEqual(state["plan"].slice["provenance"], provenance.record())
         self.assertNotIn("provenance", StoredSlice.model_validate({**SLICE, "provenance": None}).record())
 
@@ -140,7 +139,7 @@ class CandidateTests(unittest.TestCase):
                 self.assertEqual([a["outcome"] for a in attempts], ["quota", "ran"])
                 stored = result["plan"].slices[0]
                 self.assertEqual(stored["provenance"], {"revision": candidate.revision, "author": candidate.author.record()})
-                self.assertIn("spec_check", result["path"])
+                self.assertIn("spec.check", result["steps"])
 
     def test_inherited_slice_author_survives_child_triage_and_spec(self):
         candidate = self.candidate()
@@ -284,9 +283,9 @@ class CandidateTests(unittest.TestCase):
                 with skill_fixture() as (config, scratch), patch.object(DryRun, "check_out_related", return_value=pinned):
                     found[name] = run_delivery(ScriptHandler(triage="plan"), repo="org/app", request="Show a deal", contract=contract,
                                                slice=child, config=config, scratch=scratch)
-        self.assertEqual((found["cited"]["plan"].assumptions, found["cited"]["path"][:3]), ([CITED], ["triage", "spec_check", "prepare"]))
+        self.assertEqual((found["cited"]["plan"].assumptions, found["cited"]["steps"][:5]), ([CITED], ["triage.admit", "triage.route", "spec.validate", "spec.check", "implement.prepare"]))
         # The uncited one is rejected as a draft's is, so the plan returns to draft.
-        self.assertEqual((found["uncited"]["plan"].spec_failures, found["uncited"]["path"][:2]), (1, ["triage", "spec"]))
+        self.assertEqual((found["uncited"]["plan"].spec_failures, found["uncited"]["steps"][:3]), (1, ["triage.admit", "triage.route", "spec.validate"]))
 
     def test_a_citation_names_a_tracked_regular_file_in_a_pinned_related_checkout(self):
         """rules.paths: a citation outside the pinned related repositories, or of a path its pin does not track as a regular
@@ -331,7 +330,7 @@ class CandidateTests(unittest.TestCase):
 
     def test_checkpoint_rejects_divergent_candidate_copies(self):
         candidate = self.candidate()
-        state = {"review": ReviewState(), "schema_version": SCHEMA_VERSION, "run": RunState(repo="org/repo"), "start": StartSettings(human_login="fixture-owner", max_tokens=DEFAULT_TOKEN_CAP, max_budget_usd="3"), "checks": ChecksState(check=""), "path": [], "plan": candidate.update(PlanState(), single=True)}
+        state = {"review": ReviewState(), "schema_version": SCHEMA_VERSION, "run": RunState(repo="org/repo"), "start": StartSettings(human_login="fixture-owner", max_tokens=DEFAULT_TOKEN_CAP, max_budget_usd="3"), "checks": ChecksState(check=""), "steps": [], "plan": candidate.update(PlanState(), single=True)}
         self.assertIsNotNone(checkpoint_state(state))
         for field, value in (("criteria", [{"text": "Changed", "proof": {"kind": "test"}}]), ("provenance", {"author": candidate.author.record(), "revision": "0" * 64}),
                              ("provenance", {"author": {"stage": "spec", "model": "other", "family": "gpt"}, "revision": candidate.revision})):
@@ -360,6 +359,6 @@ class CandidateTests(unittest.TestCase):
     def test_without_methods_records_dispatch_author_independently_of_attempts(self):
         result = compile_delivery(ScriptHandler(), load_config(), run=LiveRun(forge=DryRun(), workspace=DryRun(), start=StartSettings(
             human_login="fixture-owner", max_tokens=DEFAULT_TOKEN_CAP, max_budget_usd="3"))).invoke(
-            {"review": ReviewState(), "run": RunState(repo="org/repo", issue=0, base_branch="main", base_sha="<sha>"), "start": StartSettings(human_login="fixture-owner", max_tokens=DEFAULT_TOKEN_CAP, max_budget_usd="3"), "checks": ChecksState(check=""), "path": [], "plan": PlanState(issue_kind="parent")})
+            {"review": ReviewState(), "run": RunState(repo="org/repo", issue=0, base_branch="main", base_sha="<sha>"), "start": StartSettings(human_login="fixture-owner", max_tokens=DEFAULT_TOKEN_CAP, max_budget_usd="3"), "checks": ChecksState(check=""), "steps": [], "plan": PlanState(issue_kind="parent")})
         self.assertNotIn("skill_attempts", result)
         self.assertEqual(result["plan"].spec_candidate["author"]["model"], result["models_used"]["triage"])

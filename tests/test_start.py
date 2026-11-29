@@ -553,7 +553,7 @@ class InterruptedRunTest(WakeTest):
         cut = resumed["attempts"][-1]
         repaired = [(attempt["stage"], attempt["outcome"]) for attempt in resumed["attempts"]][-2:]
         self.assertEqual(repaired, [("review", "ran"), ("implement", "interrupted")])
-        self.assertEqual((work_tokens(resumed["attempts"]), "dollar_charge" in cut, resumed["stop"], resumed["path"].count("prepare")),
+        self.assertEqual((work_tokens(resumed["attempts"]), "dollar_charge" in cut, resumed["stop"], resumed["steps"].count("implement.prepare")),
                          (DEFAULT_TOKEN_CAP, False, "budget_exceeded", 2))
         self.assertIn("Ready makes the call again once FOREMAN_MAX_TOKENS is raised.", resumed["halt_detail"])
         self.assertIn(f"| interrupted | {cut['work_charge']} | unknown |", run_report(resumed, resumed["start"]))
@@ -880,7 +880,9 @@ class InterruptedRunTest(WakeTest):
                          ("cancelled", calls, [("Example/Engine", 12, CANCELLATION)]))
         self.assertFalse(ready_resumes(self.checkpoint, THREAD))
         self.assertEqual(stopped["attempts"], before)
+        self.assertEqual(stopped["steps"][-1], "implement.edit")
         status = self.github.status_writes[-1][2]
+        self.assertIn("Stage: implement\nStep: edit", status)
         self.assertEqual(status.count("| interrupted | unknown | unknown |"), 1)
         self.assertIn(f"| implement | edit | {stopped['cut_off']['model']} |", status)
         self.assertIn(f"Tokens: {work_tokens(before)} of {DEFAULT_TOKEN_CAP}", status)

@@ -22,7 +22,7 @@ from foreman.workspace import LiveWorkspace
 from foreman.delivery import LiveRun, compile_delivery, read_delivery_state
 from foreman.runner import snapshot_result
 from foreman.stage_output import GateReply
-from foreman.review_round import QUESTIONS, history
+from foreman.review_round import PASS_LABELS, history
 from foreman.smoke import smoke_verdict
 from foreman.github import LiveForge, ReviewMoved
 from foreman.config import ModelSpec
@@ -179,12 +179,12 @@ class ReviewRoundsTest(unittest.TestCase):
                         quota_returned = True
                         return Outcome("quota", usage=SCRIPTED_USAGE)
                     # Each scripted reply is pass (a)'s. Passes (b) and (c) find nothing unless later answers for them.
-                    raw = next(replies) if QUESTIONS["a"] in instruction else later or APPROVE
+                    raw = next(replies) if PASS_LABELS["a"] in instruction else later or APPROVE
                     if callable(raw):
                         raw = raw(state, instruction)
                     if reviewed is not None:
                         reviewed(workspace, instruction)
-                    if mutate is not None and QUESTIONS["c"] in instruction:
+                    if mutate is not None and PASS_LABELS["c"] in instruction:
                         # The change lands once the round's last pass has answered.
                         mutate(self.forge)
                     return raw if isinstance(raw, Outcome) else Outcome("ran", raw, usage=SCRIPTED_USAGE,
@@ -242,9 +242,9 @@ class ReviewRoundsTest(unittest.TestCase):
                 APPROVE,
             ], trees=trees)
             self.assertEqual(result["merge"].status, "merged")
-            reviews = [p for p in self.prompts if p[0] == "review" and any(question in p[2] for question in QUESTIONS.values())]
+            reviews = [p for p in self.prompts if p[0] == "review" and any(question in p[2] for question in PASS_LABELS.values())]
             # Three fresh sessions per round, one per fixed question (RV10).
-            self.assertEqual([next(name for name, question in QUESTIONS.items() if question in p[2]) for p in reviews], [*"abcabc"])
+            self.assertEqual([next(name for name, question in PASS_LABELS.items() if question in p[2]) for p in reviews], [*"abcabc"])
             git_free_bin = Path(self.enterContext(TemporaryDirectory()))
             (git_free_bin / "cat").symlink_to(shutil.which("cat"))
             for index, (node, state, instruction) in enumerate(reviews):
@@ -284,7 +284,7 @@ class ReviewRoundsTest(unittest.TestCase):
         from foreman.steps import review
         from foreman.workspace import WorktreeInspectionFailed, WorktreeState
         state = {"run": RunState(repo="a/b", issue=8, base_sha=BASE), "review": ReviewState(review_run_id="run-1"),
-                 "checks": ChecksState(check="true", verified_head=HEAD), "path": []}
+                 "checks": ChecksState(check="true", verified_head=HEAD), "steps": []}
         for failure, halt in ((ContainerUnavailable("Setup command 'npm ci' exited with 1."), "env_unavailable"),
                               (WorktreeInspectionFailed("The pinned base tracks no contract."), "git_failed")):
             with self.subTest(halt=halt):
@@ -293,7 +293,7 @@ class ReviewRoundsTest(unittest.TestCase):
                 run.workspace.prepare_container.side_effect = failure
                 with patch.object(review, "DISPATCH") as dispatch:
                     update = review.inspect(state, run)
-                self.assertEqual((update["halt"], update["path"]), (halt, ["review"]))
+                self.assertEqual(update["halt"], halt)
                 run.workspace.prepare_container.assert_called_once_with(base=BASE, log=run.check_log)
                 dispatch.invoke.assert_not_called()
                 run.consult.assert_not_called()
@@ -389,7 +389,7 @@ class ReviewRoundsTest(unittest.TestCase):
         self.assertEqual(weighed[1]["dispatch_plan"]["resume"]["id"], SCRIPTED_SESSION_ID)
         self.assertIn("wasted spend", weighed[2])
         self.assertEqual(len(remaining), 2)
-        self.assertEqual(result["path"].count("implement"), 1)
+        self.assertEqual(result["steps"].count("implement.edit"), 1)
         self.assertIn(path, self.forge.reviews[0][4][0]["body"])
         self.assertEqual(result["merge"].status, "merged")
 
@@ -398,7 +398,7 @@ class ReviewRoundsTest(unittest.TestCase):
                 "summary": "An optional diagnostics record would help future readers."}
         result = self.run_rounds([{**APPROVE, "findings": [note]}], repo="bookout-labs/foreman-smoke")
         head = result["checks"].verified_head
-        self.assertEqual(result["path"].count("implement"), 1)
+        self.assertEqual(result["steps"].count("implement.edit"), 1)
         self.assertEqual(result["review"].review_receipt["commit_id"], head)
         self.assertEqual(self.forge.merge_calls, [("bookout-labs/foreman-smoke", 8, BRANCH, head)])
         self.assertIn(note["summary"], self.forge.reviews[0][4][0]["body"])
@@ -421,7 +421,7 @@ class ReviewRoundsTest(unittest.TestCase):
                 result = self.run_rounds([review, review], trees=trees, repo="bookout-labs/foreman-smoke-npm")
             fetches = [call.args[-2:] for call in git.call_args_list if call.args[0] == "fetch"]
             self.assertEqual(fetches, [(tip, previous), (tip, head)])
-            self.assertEqual(result["path"].count("implement"), 2)
+            self.assertEqual(result["steps"].count("implement.edit"), 2)
             self.assertEqual([post[1:3] for post in self.forge.reviews], [(12, previous), (12, head)])
             self.assertEqual(self.forge.merge_calls[-1][-1], head)
             self.assertEqual(result["checks"].verified_head, head)
@@ -432,7 +432,7 @@ class ReviewRoundsTest(unittest.TestCase):
             self.assertEqual([[finding["id"] for finding in report["findings"]]
                               for report in result["review"].review_findings],
                              [["optional-record", "f1", "foreman-outside-plan"], ["optional-record", "foreman-outside-plan"]])
-            reviews = (p for p in self.prompts if p[0] == "review" and QUESTIONS["a"] in p[2])
+            reviews = (p for p in self.prompts if p[0] == "review" and PASS_LABELS["a"] in p[2])
             for (_, state, _), current, line in zip(reviews, (previous, head), ("one", "three"), strict=True):
                 commands = state["dispatch_plan"]["scope"]["command"].splitlines()
                 diff, = (command for command in commands if command.startswith("cat "))
@@ -446,12 +446,12 @@ class ReviewRoundsTest(unittest.TestCase):
         passing = {**FINDING, "demonstration": {"command": "exit 0", "file": None}}
         result = self.run_rounds([{**APPROVE, "findings": [passing]}])
         self.assertEqual(result["merge"].status, "merged")
-        self.assertEqual(result["path"].count("implement"), 1)
+        self.assertEqual(result["steps"].count("implement.edit"), 1)
         report = history({"rounds": result["review"].review_findings}).rounds[-1]
         self.assertEqual(report.findings[0].demonstration_exit, 0)
         self.assertIn("[Note, pass (a)]", self.forge.reviews[0][4][0]["body"])
         result = self.run_rounds([{**APPROVE, "findings": [FINDING]}, APPROVE])
-        self.assertEqual(result["path"].count("implement"), 2)
+        self.assertEqual(result["steps"].count("implement.edit"), 2)
         self.assertTrue(history({"rounds": result["review"].review_findings}).rounds[0].blockers)
 
     def test_RV7_a_demonstration_file_runs_from_scratch_and_is_never_committed(self):
@@ -474,11 +474,11 @@ class ReviewRoundsTest(unittest.TestCase):
             unsent = [finding]
 
             def reply(state, instruction):
-                return {**APPROVE, "findings": [unsent.pop()] if QUESTIONS["c"] in instruction and unsent else []}
+                return {**APPROVE, "findings": [unsent.pop()] if PASS_LABELS["c"] in instruction and unsent else []}
             return reply
 
         result = self.run_rounds([APPROVE, APPROVE], later=pass_c(cited))
-        self.assertEqual(result["path"].count("implement"), 2)
+        self.assertEqual(result["steps"].count("implement.edit"), 2)
         report = history({"rounds": result["review"].review_findings}).rounds[0]
         self.assertEqual((bool(report.blockers), report.findings[0].review_pass), (True, "c"))
         for citation in (None, {**cited["cites"], "line": None}):
@@ -498,11 +498,11 @@ class ReviewRoundsTest(unittest.TestCase):
         unsent = [mocked]
 
         def pass_b(state, instruction):
-            return {**APPROVE, "findings": [unsent.pop()] if QUESTIONS["b"] in instruction and unsent else []}
+            return {**APPROVE, "findings": [unsent.pop()] if PASS_LABELS["b"] in instruction and unsent else []}
 
         result = self.run_rounds([APPROVE, APPROVE], later=pass_b,
                                  initial={"plan": PlanState(issue_kind="slice", slice=EMPTY_SLICE, assumptions=[assumption])})
-        self.assertEqual(result["path"].count("implement"), 2)
+        self.assertEqual(result["steps"].count("implement.edit"), 2)
         report = history({"rounds": result["review"].review_findings}).rounds[0]
         self.assertEqual((bool(report.blockers), report.findings[0].review_pass, report.findings[0].demonstration_exit), (True, "b", None))
         self.assertIn("[Blocking, pass (b)] The new test mocks", self.forge.reviews[0][4][0]["body"])
@@ -532,7 +532,7 @@ class ReviewRoundsTest(unittest.TestCase):
 
             result = self.run_rounds([review] * 3, trees=trees)
         self.assertEqual(result["halt"], "review_cap")
-        self.assertEqual(result["path"].count("implement"), 3)
+        self.assertEqual(result["steps"].count("implement.edit"), 3)
         self.assertEqual([body.split(".")[0] for _, _, _, body, _ in self.forge.reviews],
                          ["Review route: blocking", "Review route: blocking", "Review route: blocking"])
         self.assertFalse(self.forge.merge_calls)
@@ -579,9 +579,9 @@ class ReviewRoundsTest(unittest.TestCase):
 
             result = self.run_rounds([APPROVE, APPROVE], trees=trees, mutate=advance)
             self.assertEqual(result["stop"], "merged", result.get("halt_detail"))
-            self.assertEqual(result["path"].count("implement"), 1)
-            self.assertEqual(result["path"].count("check"), 2)
-            self.assertEqual(result["path"].count("verify"), 2)
+            self.assertEqual([attempt["stage"] for attempt in result["attempts"]].count("implement"), 1)
+            self.assertEqual(result["steps"].count("implement.edit"), 2)
+            self.assertEqual(result["steps"].count("verify.drive"), 2)
             self.assertEqual(result["checks"].verified_head, moved)
             self.assertEqual(result["verify"].tested_head, moved)
             self.assertEqual([review[2] for review in self.forge.reviews], [moved])
@@ -590,21 +590,21 @@ class ReviewRoundsTest(unittest.TestCase):
         for review_pass in ("a", "c"):
             with self.subTest(review_pass=review_pass):
                 def dirty(workspace, instruction):
-                    if QUESTIONS[review_pass] in instruction:
+                    if PASS_LABELS[review_pass] in instruction:
                         workspace.current = replace(workspace.current, clean=False)
 
                 result = self.run_rounds([APPROVE], reviewed=dirty)
                 self.assertEqual(result.get("halt"), "git_failed")
                 self.assertFalse(self.forge.reviews)
                 if review_pass == "a":
-                    self.assertFalse(any(QUESTIONS["b"] in text for _, _, text in self.prompts))
+                    self.assertFalse(any(PASS_LABELS["b"] in text for _, _, text in self.prompts))
 
     def test_later_review_passes_receive_earlier_findings(self):
         note = {**FINDING, "weight": {**FINDING["weight"], "cost": "misleading text"}}
 
         def later(state, instruction):
             earlier = state["review"].review_findings[-1]["findings"]
-            if QUESTIONS["b"] in instruction:
+            if PASS_LABELS["b"] in instruction:
                 self.assertEqual([finding["id"] for finding in earlier], [note["id"]])
                 return {**APPROVE, "findings": [{**note, "id": "pass-b"}]}
             self.assertEqual([finding["id"] for finding in earlier], [note["id"], "pass-b"])
@@ -705,7 +705,7 @@ class ReviewRoundsTest(unittest.TestCase):
 
         result = self.run_rounds([APPROVE, APPROVE], rerun=True, mutate=advance)
         self.assertEqual(result["stop"], "merged")
-        self.assertEqual(result["path"].count("implement"), 1)
+        self.assertEqual(result["steps"].count("implement.edit"), 1)
         self.assertEqual([(r["reviewed_head"], r["base"]) for r in result["review"].review_findings],
                          [(HEAD, BASE), (HEAD, new_base)])
         self.assertEqual(len(self.forge.reviews), 2)
@@ -715,7 +715,7 @@ class ReviewRoundsTest(unittest.TestCase):
     def test_malformed_history_halts_only_in_review(self):
         result = self.run_rounds([APPROVE], initial={"review": ReviewState(review_findings=[{"broken": True}])})
         self.assertEqual(result["halt"], "invalid_output")
-        self.assertIn("implement", result["path"])
+        self.assertIn("implement.edit", result["steps"])
         self.assertFalse(self.forge.reviews)
         self.assertFalse(self.forge.merge_calls)
 
@@ -723,7 +723,7 @@ class ReviewRoundsTest(unittest.TestCase):
         result = self.run_rounds([{**APPROVE, "findings": [FINDING]}, APPROVE], crash=True)
         self.assertEqual(len(self.interrupted["review"].review_findings), 1)
         self.assertEqual(self.interrupted["review"].review_receipt["id"], 1)
-        self.assertEqual(result["path"].count("implement"), 2)
+        self.assertEqual(result["steps"].count("implement.edit"), 2)
         self.assertEqual(len(self.forge.reviews), 2)
         self.assertEqual(result["stop"], "merged")
 
@@ -738,7 +738,7 @@ class ReviewRoundsTest(unittest.TestCase):
         result = self.run_rounds([{**APPROVE, "human_question": question, "findings": [FINDING]}, after_answer],
                                  answer=answer)
         self.assertEqual(result["stop"], "merged")
-        self.assertEqual(result["path"].count("implement"), 1)
+        self.assertEqual(result["steps"].count("implement.edit"), 1)
         # The question pauses inspect, so only the answered review is posted.
         self.assertEqual(len(self.forge.reviews), 1)
 

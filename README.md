@@ -320,6 +320,11 @@ Release note, schema 42 (#339). This release saves schema 42 and has no reader f
 a revert slice's kind and the merge commit it undoes. Admission accepts a revert slice only on the issue the App filed
 for a revert a saved run recorded. Drain the host before installing it, as for schema 33.
 
+Release note, schema 47 (#484). Runs save the drawn step trace as their only step sequence. Slice records omit `screen`
+and `properties`. Remove those keys from an existing slice issue's JSON before adding `Ready` for a new run on this
+release. Use the release that saved a run to read or continue it. Drain the host before installing schema 47, as for
+schema 33.
+
 If every qualified model is out of quota or has no CLI, the run halts with `worker_unavailable` and Foreman schedules no wake. Once a provider has capacity, add Ready to the issue again. Foreman makes the interrupted call again, tries its qualified models again in order and retains its earlier attempt records. A builder continues its partial edits only on the saved branch, parent and worktree fingerprint. A worker whose usage cannot be confirmed is charged the remaining allowance and logged as `usage_unknown`.
 
 Before commit, Foreman uses the reconciled candidate's saved size against the work base's merge base, including root files, docs, and logs. Use Git 2.43 or later.

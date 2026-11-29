@@ -660,7 +660,7 @@ class BuilderSessionTests(PublicationFixture):
                 before = LiveWorkspace(self.checkout).inspect()
                 result = self.walk(model_edit=edit)
                 self.assertEqual(result["halt"], "dirty_worktree", result.get("halt_detail"))
-                self.assertEqual(result["path"], halted["path"])
+                self.assertEqual(result["steps"], [*halted["steps"], "implement.prepare", "implement.publish"])
                 self.assertEqual(len(seen), 1)
                 self.assertEqual(LiveWorkspace(self.checkout).inspect(), before)
                 self.assertEqual(self.created, [])

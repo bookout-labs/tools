@@ -73,7 +73,7 @@ class Reviewed:
 
     @staticmethod
     def halt(merge: MergeState, code: Halt, detail: str) -> DeliveryUpdate:
-        return {**stopped(code, detail, "merge"), "merge": merge}
+        return {**stopped(code, detail), "merge": merge}
 
     def repair(self, merge: MergeState, detail: str, moved: str | None = None, *, conflict: bool = False) -> DeliveryUpdate:
         """Implement repairs the owned pull request with GitHub's evidence, after fetching a moved owned head. On a confirmed
@@ -88,7 +88,7 @@ class Reviewed:
 
 
 def arm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
-    if late := human_stop(state, run, "merge", Halt.readiness_unavailable, merging=True):
+    if late := human_stop(state, run, Halt.readiness_unavailable, merging=True):
         # A stop ends the run here. One that came after GitHub merged the PR goes on to observe the merge.
         return {"stop": "closed_or_merged", **late, "merge": state.get("merge", MergeState())}
     pull, receipt, forge, saved_merge = Reviewed(state, run), state["review"].review_receipt, run.forge, state.get("merge", MergeState())
@@ -156,7 +156,7 @@ def observe(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     pull, forge, merge = Reviewed(state, run), run.forge, state.get("merge", MergeState())
     (repo, _, _, head), (_, number) = pull.target, pull.report
     # A cancel answer from the head_unverified question. One that came after GitHub merged the PR is recorded on the merge.
-    late: DeliveryUpdate = cancel(state, run, "merge", Halt.readiness_unavailable, merging=True) if pull.answers[-1:] == ["cancel"] else {}
+    late: DeliveryUpdate = cancel(state, run, Halt.readiness_unavailable, merging=True) if pull.answers[-1:] == ["cancel"] else {}
     if late.get("stop"):
         return {**late, "merge": merge}
     observation, merge = pull.observe(merge)
@@ -185,7 +185,7 @@ def observe(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         question = (f"PR #{pr.number} moved to {pr.head.sha}, which does not descend from the checked head {head}. "
                     "Make the PR head descend from it, or cancel.")
         revision = spec_digest(["merge", repo, pr.number, pr.head.sha, *pull.answers])
-        pull.wait(HumanPrompt(stage="merge", question=question, revision=revision, path=["merge"]))
+        pull.wait(HumanPrompt(stage="merge", question=question, revision=revision))
     if observation.outcome in REPAIRS:
         return pull.repair(merge, observation.detail(), conflict=observation.outcome == "conflict")
     if observation.outcome in UNAVAILABLE:
@@ -243,8 +243,7 @@ def revert(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     criterion = {"text": f"The default branch no longer carries the changes of merge commit {sha}, and the repository's check passes.",
                  "proof": {"kind": "drive", "not_drivable": None}}
     item = StoredSlice.model_validate({"kind": "revert", "merge_commit_sha": sha, "title": f"Revert merge commit {sha} of #{issue}",
-                                       "stateful": False, "criteria": [criterion], "non_goals": [], "removed_tests": [], "files": [],
-                                       "screen": "", "properties": []})
+                                       "stateful": False, "criteria": [criterion], "non_goals": [], "removed_tests": [], "files": []})
     try:
         regressions = find_or_create_issue(
             forge, repo, f"Regression from merge commit {sha} of #{issue}", merge.production_failure, [], marker=regression_marker)
@@ -278,10 +277,8 @@ def release(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
 
 
 def report(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
-    if state.get("halt"):
-        return {}
     # Released dependents follow a confirmed merge, which is the run's typed result.
-    return {"path": ["merge"], "stop": "merged"} if state.get("stop") == "released" else {"path": ["merge"]}
+    return {"stop": "merged"} if state.get("stop") == "released" else {}
 
 
 def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, StageInput, DeliveryState]:

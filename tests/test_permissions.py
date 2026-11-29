@@ -72,7 +72,7 @@ class PermissionsTest(unittest.TestCase):
                     continue
                 for kind in ("feature", "bug_fix", "perf_issue"):
                     state = {"run": RunState(workspace=str(checkout), base_sha=git(checkout, "rev-parse", "HEAD")),
-                             "checks": ChecksState(verify_skill=".claude/skills/verify-board/SKILL.md"), "plan": PlanState(work_kind=kind, issue_kind="slice", slice={**EMPTY_SLICE, "stateful": True, "screen": "docs/screens/ui.md", "properties": [{"name": "rule", "constraint": "unique"}]})}
+                             "checks": ChecksState(verify_skill=".claude/skills/verify-board/SKILL.md"), "plan": PlanState(work_kind=kind, issue_kind="slice", slice={**EMPTY_SLICE, "stateful": True})}
                     text, methods, roots = stage_methods(stage, state, root, LiveWorkspace(checkout))
                     self.assertEqual(len(roots), len(set(roots)))
                     self.assertTrue(set(roots) <= {str(root.resolve()), str(PACKAGE_SKILLS.resolve())})
@@ -171,9 +171,9 @@ class PermissionsTest(unittest.TestCase):
             scratch = kept / "scratch"
             self.assertTrue(scratch.is_dir())
             self.assertEqual(env["TMPDIR"], str(scratch))
-            self.assertIn(f"Write scratch and captures under {scratch} and name each capture's path as its evidence.", args[-1])
+            self.assertIn(f"Attempt scratch: {scratch}", args[-1])
             self.assertIn("Run each command with Foreman's exec tool, which runs it in the run's attempt container.", args[-1])
-            self.assertNotIn("Do not return the scratch path as evidence.", args[-1])
+            self.assertNotIn("Do not return it as evidence.", args[-1])
             # The verifier has no Edit or Write and no host shell: its commands go to the run's container, unrestricted.
             self.assertEqual((args[args.index("--tools") + 1], settings["permissions"]["allow"]), ("Read,Glob,Grep", [EXEC_TOOL]))
             self.assertEqual(exec_server(args), ["container-1", str(checkout), "1800"])

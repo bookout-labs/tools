@@ -242,7 +242,7 @@ class RepositoryBoundSpecTests(unittest.TestCase):
                     return CLEAR.model_dump()
 
                 result = self.invoke(check)
-                self.assertEqual((result["stop"], result["path"][-1]), ("cancelled", "prepare"))
+                self.assertEqual((result["stop"], result["steps"][-1]), ("cancelled", "implement.prepare"))
                 self.assertEqual(self.forge.builds, [])
                 self.assertEqual(self.forge.created, [])
                 self.assertNotIn("implement", self.calls)

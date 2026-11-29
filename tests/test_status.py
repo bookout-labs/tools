@@ -36,7 +36,7 @@ HEAD, MERGE = "4f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d", "9e8d7c6b5a4f3e2d1c0b9
 
 def result(stop, *, base="b" * 40, **fields) -> DeliveryResult:
     return {"run": RunState(repo="Example/Engine", issue=8, base_sha=base), "plan": PlanState(), "checks": ChecksState(verified_head=HEAD),
-            "review": ReviewState(), "path": ["merge"], "stop": stop, **fields}
+            "review": ReviewState(), "steps": ["merge.report"], "stop": stop, **fields}
 
 
 class StatusTest(unittest.TestCase):

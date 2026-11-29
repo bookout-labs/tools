@@ -33,8 +33,6 @@ SLICES = [
         "criteria": [{"text": "The board shows the deals.", "proof": {"kind": "drive", "not_drivable": None}}], "non_goals": [], "removed_tests": [],
         "files": [],
         "depends_on": [],
-        "screen": "docs/screens/deals.md",
-        "properties": [{"name": "Deal external IDs are unique", "constraint": "deals_external_id_key"}],
         "stateful": False,
     },
     {
@@ -42,8 +40,6 @@ SLICES = [
         "criteria": [{"text": "A move is stored.", "proof": {"kind": "drive", "not_drivable": None}}], "non_goals": [], "removed_tests": [],
         "files": [],
         "depends_on": ["Board lists the deals"],
-        "screen": "",
-        "properties": [],
         "stateful": False,
     },
 ]
@@ -52,6 +48,16 @@ EMPTY_SLICE = {**SLICES[1], "depends_on": []}
 
 def with_model_order(config, node, *names):
     config.nodes[node] = replace(config.nodes[node], models=tuple(map(ModelSpec.parse, names)))
+
+
+TRIAGE_STEPS = ["triage.admit", "triage.route"]
+SUPPLIED_SLICE_STEPS = [*TRIAGE_STEPS, "spec.validate", "spec.check"]
+DRAFT_STEPS = [*TRIAGE_STEPS, "spec.draft", "spec.validate", "spec.check"]
+IMPLEMENT_STEPS = ["implement.prepare", "implement.edit", "implement.mutate", "implement.commit", "implement.publish"]
+VERIFY_STEPS = ["verify.drive", "verify.post"]
+REVIEW_STEPS = ["review.inspect", "review.demonstrate", "review.post", "review.route"]
+MERGE_WAIT_STEPS = ["merge.arm", "merge.observe"]
+MERGED_STEPS = [*MERGE_WAIT_STEPS, "merge.confirm", "merge.release", "merge.report"]
 
 
 def walk(handler, check="npm run check", config=None, *, slice=EMPTY_SLICE, commands=None, checkout=None):
@@ -72,7 +78,7 @@ class DeliveryTest(unittest.TestCase):
         # A queued pull request is pending: no completion until GitHub reports the merge.
         result = walk(ScriptHandler())
         self.assertEqual((result["stop"], result["merge"].status, run_exit_code(result)), ("merge_pending", "skipped", 75))
-        self.assertEqual(result["path"][-1], "merge")
+        self.assertEqual(result["steps"][-1], "merge.observe")
 
     def test_graph_receives_the_skill_source_as_an_input(self):
         source = FixtureSkills()
@@ -103,8 +109,8 @@ class DeliveryTest(unittest.TestCase):
 
         result = walk(check_review_context)
         self.assertEqual(
-            result["path"],
-            ["triage", "spec_check", "prepare", "implement", "check", "mutate", "commit", "publish", "verify", "review", "merge"],
+            result["steps"],
+            [*SUPPLIED_SLICE_STEPS, *IMPLEMENT_STEPS, *VERIFY_STEPS, *REVIEW_STEPS, *MERGE_WAIT_STEPS],
         )
         self.assertEqual(result["stop"], "merge_pending")
         self.assertEqual(result["merge"].status, "skipped")
@@ -113,28 +119,22 @@ class DeliveryTest(unittest.TestCase):
     def test_ready_spec_is_implemented(self):
         result = walk(ScriptHandler(triage="plan", spec_gate="ready"))
         self.assertEqual(
-            result["path"],
-            ["triage", "spec_check", "prepare", "implement", "check", "mutate", "commit", "publish", "verify", "review", "merge"],
+            result["steps"],
+            [*SUPPLIED_SLICE_STEPS, *IMPLEMENT_STEPS, *VERIFY_STEPS, *REVIEW_STEPS, *MERGE_WAIT_STEPS],
         )
         self.assertEqual(result["stop"], "merge_pending")
 
-    def test_ready_spec_retains_acceptance_specific_evidence(self):
-        result = walk(ScriptHandler(triage="plan"), slice=SLICES[0])
-        self.assertEqual(result["path"], ["triage", "spec_check", "prepare", "implement", "check", "mutate", "commit", "publish", "verify", "review", "merge"])
-        self.assertEqual(result["stop"], "merge_pending")
-        self.assertEqual(result["plan"].slice["properties"], SLICES[0]["properties"])
-
     def test_parent_questions_route_to_research_and_parent_plans_are_checked(self):
         result = walk(ScriptHandler(triage="question"), slice=None)
-        self.assertEqual(result["path"], ["triage", "research"])
+        self.assertEqual(result["steps"], [*TRIAGE_STEPS, "research.answer", "research.post"])
         result = walk(ScriptHandler(triage="plan", slices=SLICES), slice=None)
-        self.assertEqual(result["path"][:4], ["triage", "spec", "spec_check", "prepare"])
+        self.assertEqual(result["steps"][:5], DRAFT_STEPS)
         self.assertEqual(result["stop"], "merge_pending")
         handler = ScriptHandler(triage="plan", slices=[EMPTY_SLICE])
         result = walk(handler, slice=None)
         self.assertEqual((result["plan"].issue_kind, result["plan"].triage), ("parent", "plan"))
         self.assertEqual(result["plan"].slice["criteria"], EMPTY_SLICE["criteria"])
-        self.assertEqual(result["path"][:4], ["triage", "spec", "spec_check", "prepare"])
+        self.assertEqual(result["steps"][:5], DRAFT_STEPS)
 
     def test_batch_evidence_cannot_skip_the_second_child(self):
         for stage, field, omitted, expected in (
@@ -218,7 +218,8 @@ class DeliveryTest(unittest.TestCase):
             return script(node, model, state, instruction)
         result = walk(handler, slice=None)
         self.assertEqual(result["plan"].spec_failures, 1)
-        self.assertEqual(result["path"], ["triage", "spec", "spec", "spec_check", "prepare", "implement", "check", "mutate", "commit", "publish", "verify", "review", "merge"])
+        self.assertEqual(result["steps"], [*TRIAGE_STEPS, "spec.draft", "spec.validate", *DRAFT_STEPS[2:],
+                                           *IMPLEMENT_STEPS, *VERIFY_STEPS, *REVIEW_STEPS, *MERGE_WAIT_STEPS])
 
     def test_invalid_slice_plan_uses_a_round_and_returns_the_typed_reason_to_spec(self):
         first, second = SLICES
@@ -240,7 +241,8 @@ class DeliveryTest(unittest.TestCase):
                     return handler(node, model, state, instruction)
 
                 result = walk(repair, slice=None)
-                self.assertEqual(result["path"][:5], ["triage", "spec", "spec", "spec_check", "prepare"])
+                self.assertEqual(result["steps"][:9], [*TRIAGE_STEPS, "spec.draft", "spec.validate", *DRAFT_STEPS[2:],
+                                                       "spec.file_children", "implement.prepare"])
                 self.assertEqual(len(result["review"].review_findings), 1)
                 self.assertEqual(result["plan"].spec_failures, 1)
                 self.assertEqual(result["stop"], "merge_pending")
@@ -248,22 +250,17 @@ class DeliveryTest(unittest.TestCase):
 
     def test_a_parent_stops_on_malformed_slices(self):
         first = SLICES[0]
-        missing_key = {key: value for key, value in first.items() if key != "screen"}
+        missing_key = {key: value for key, value in first.items() if key != "criteria"}
         cases = {
             "missing key": [missing_key],
             "extra key": [{**first, "branch": "extra"}],
-            "outside screens": [{**first, "screen": "docs/system.md"}],
-            "traversal": [{**first, "screen": "docs/screens/../system.md"}],
-            "double dot": [{**first, "screen": "docs/screens/deals..draft.md"}],
-            "backslash": [{**first, "screen": r"docs/screens/other\deals.md"}],
-            "nested screen": [{**first, "screen": "docs/screens/sub/deals.md"}],
-            "blank constraint": [{**first, "properties": [{"name": "Deal external IDs are unique", "constraint": " "}]}],
-            "missing name": [{**first, "properties": [{"constraint": "deals_external_id_key"}]}],
+            "old screen": [{**first, "screen": ""}],
+            "old properties": [{**first, "properties": []}],
         }
         for case, slices in cases.items():
             with self.subTest(case=case):
                 result = walk(ScriptHandler(triage="plan", slices=slices), slice=None)
-                self.assertEqual(result["path"], ["triage", "spec"])
+                self.assertEqual(result["steps"], [*TRIAGE_STEPS, "spec.draft"])
                 self.assertEqual(result["stop"], "invalid_output")
                 self.assertTrue(result["halt_detail"])
 
@@ -315,7 +312,7 @@ class DeliveryTest(unittest.TestCase):
         result, _, commands = self.builder_answers(no_change=evidence)
         self.assertEqual((result["stop"], result.get("halt"), result["halt_detail"]), ("no_change", None, evidence))
         self.assertEqual([attempt["stage"] for attempt in result["attempts"]].count("implement"), 1)
-        self.assertNotIn("check", result["path"])
+        self.assertIsNone(result["checks"].check_exit_code)
         self.assertEqual([command for command in commands if command[1] in {"commit", "push"}], [])
 
     def test_a_builder_question_on_a_contradicted_plan_fact_opens_the_gate(self):
@@ -351,11 +348,11 @@ class DeliveryTest(unittest.TestCase):
             return replace(outcome, output={**outcome.output, "human_question": question}) if node == "implement" else outcome
         result = self.related_walk(handler)
         instruction = next(call["instruction"] for call in script.calls if call["node"] == "implement")
-        self.assertIn("Related repository checkouts, read-only at the commits pinned at admission.", instruction)
+        self.assertIn("Related repository checkouts, read-only at the commits pinned at admission:", instruction)
         self.assertIn("DoctorCRE/doctorcre-engine at <sha>: <checkout of DoctorCRE/doctorcre-engine>", instruction)
         self.assertEqual(result["stop"], "needs_human")
         self.assertIn(question, result["halt_detail"])
-        self.assertNotIn("publish", result["path"])
+        self.assertNotIn("implement.publish", result["steps"])
 
     def test_research_answers_from_the_related_checkout(self):
         answer = "The engine's routes/deals.py at the pinned commit returns id and name, so the board cannot show external_id."
@@ -369,20 +366,20 @@ class DeliveryTest(unittest.TestCase):
 
     def test_open_spec_stops_for_a_person(self):
         result = walk(ScriptHandler(triage="plan", spec_gate="needs_human"), slice=None)
-        self.assertEqual(result["path"], ["triage", "spec"])
+        self.assertEqual(result["steps"], [*TRIAGE_STEPS, "spec.draft"])
         self.assertEqual(result["stop"], "needs_human")
-        self.assertNotIn("implement", result["path"])
+        self.assertNotIn("implement.edit", result["steps"])
 
     def test_question_is_answered_without_a_change(self):
         result = walk(ScriptHandler(triage="question"), slice=None)
-        self.assertEqual(result["path"], ["triage", "research"])
+        self.assertEqual(result["steps"], [*TRIAGE_STEPS, "research.answer", "research.post"])
         self.assertEqual(result["stop"], "answered")
 
     def test_one_change_request_loops_once(self):
         result = walk(ScriptHandler(reviews=["changes", "approve"]))
         self.assertEqual(
-            result["path"],
-            ["triage", "spec_check", "prepare", "implement", "check", "mutate", "commit", "publish", "verify", "review", "prepare", "implement", "check", "mutate", "commit", "publish", "verify", "review", "merge"],
+            result["steps"],
+            [*SUPPLIED_SLICE_STEPS, *IMPLEMENT_STEPS, *VERIFY_STEPS, *REVIEW_STEPS, *IMPLEMENT_STEPS, *VERIFY_STEPS, *REVIEW_STEPS, *MERGE_WAIT_STEPS],
         )
         self.assertEqual(result["stop"], "merge_pending")
 
@@ -414,23 +411,22 @@ class DeliveryTest(unittest.TestCase):
 
     def test_review_cap_stops_without_arming(self):
         result = walk(ScriptHandler(reviews=[]))
-        self.assertEqual(result["path"].count("implement"), 3)
-        self.assertEqual(result["path"].count("check"), 3)
-        self.assertNotIn("merge", result["path"])
+        self.assertEqual(result["steps"].count("implement.edit"), 3)
+        self.assertNotIn("merge.arm", result["steps"])
         self.assertEqual(result["stop"], "review_cap")
 
     def test_failed_check_cap_stops_without_review(self):
         # Prepare's check at the base passes, and every check of the candidate fails.
         with patch.object(DryRun, "check", side_effect=chain([CheckEvidence(0, {}, [])], repeat(CheckEvidence(1, {}, [])))):
             result = walk(ScriptHandler())
-        self.assertEqual(result["path"].count("check"), 3)
-        self.assertNotIn("review", result["path"])
-        self.assertNotIn("merge", result["path"])
+        self.assertEqual(result["steps"].count("implement.edit"), 3)
+        self.assertNotIn("review.inspect", result["steps"])
+        self.assertNotIn("merge.arm", result["steps"])
         self.assertEqual(result["stop"], "failed_check_cap")
 
     def test_needs_human_stops_at_triage(self):
         result = walk(ScriptHandler(triage="needs_human"))
-        self.assertEqual(result["path"], ["triage"])
+        self.assertEqual(result["steps"], TRIAGE_STEPS)
         self.assertEqual(result["stop"], "needs_human")
 
     def test_review_without_findings_is_rejected(self):
@@ -447,8 +443,8 @@ class DeliveryTest(unittest.TestCase):
         result = walk(drop_findings, config=config)
         self.assertEqual(result["stop"], "invalid_output")
         self.assertIn("review output from claude-reviewer: findings:", result["halt_detail"])
-        self.assertEqual(result["path"].count("review"), 1)
-        self.assertNotIn("merge", result["path"])
+        self.assertEqual(result["steps"].count("review.inspect"), 1)
+        self.assertNotIn("merge.arm", result["steps"])
 
     def test_review_exhausts_the_whole_configured_list(self):
         handler = ScriptHandler()
@@ -467,7 +463,7 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(offered, ["claude-reviewer", "gpt-reviewer"])
         self.assertEqual(result["stop"], "worker_unavailable")
         self.assertIn("quota", result["halt_detail"])
-        self.assertNotIn("merge", result["path"])
+        self.assertNotIn("merge.arm", result["steps"])
 
     def test_quota_uses_the_next_model(self):
         handler = ScriptHandler()
@@ -725,7 +721,7 @@ class BaseMergeTest(BaseMergeFixture):
         edit, _ = self.builder({CONTRACT_PATH: contract, "items.txt": "main\n"},
                                lambda: self.fail("No worker runs when the base changed the contract file"))
         halted = self.walk(model_edit=edit, reviews=["approve", "approve"])
-        self.assertEqual((halted["stop"], halted["path"][-1]), ("base_protected_changed", "prepare"))
+        self.assertEqual((halted["stop"], halted["steps"][-1]), ("base_protected_changed", "implement.prepare"))
         self.assertIn(CONTRACT_PATH, halted["halt_detail"])
         published = self.remote_head()
         self.assertEqual([attempt["stage"] for attempt in halted["attempts"]].count("implement"), 1)
@@ -761,7 +757,7 @@ class ContainerLimitTest(PublicationFixture):
         self.set_contract(setup=["echo first", "echo never ends"])
         self.containers.hangs = {"echo never ends"}
         halted = self.walk(self.no_worker)
-        self.assertEqual((halted["stop"], halted["path"][-1]), ("env_unavailable", "prepare"))
+        self.assertEqual((halted["stop"], halted["steps"][-1]), ("env_unavailable", "implement.prepare"))
         self.assertIn("Setup command 'echo never ends' was still running when the thirty minutes a container has to be ready "
                       "ran out", halted["halt_detail"])
         # The thirty minutes count from the start of the pull, which docker run makes, to the end of the last setup command.
@@ -847,7 +843,7 @@ class BaseHeadContainerTest(BaseMergeFixture):
         edit, seen = self.builder({"items.txt": "main\n", "notes.txt": "main\n"}, lambda: self.fail("nothing is merged"))
         self.containers.hangs, self.containers.hang_in = {self.check}, lambda cwd: cwd != self.checkout
         halted = self.walk(model_edit=edit, reviews=["approve", "approve"])
-        self.assertEqual((halted["stop"], halted["path"][-1]), ("base_check_failed", "prepare"))
+        self.assertEqual((halted["stop"], halted["steps"][-1]), ("base_check_failed", "implement.prepare"))
         self.assertIn(f"Check {self.check!r} did not end within 1800 seconds at the base head {seen['base']}. Nothing was merged.",
                       halted["halt_detail"])
         self.assertEqual([ran.timeout for ran in self.containers.ran if ran.command == self.check][-1], 1800)

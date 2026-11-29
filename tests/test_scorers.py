@@ -15,14 +15,13 @@ from foreman.steps import StageRun, implement
 from foreman.workspace import WorkState, WorktreeState
 
 MERGE = "c" * 40
-SLICE = {"title": "Add a field", "kind": "feature", "stateful": False, "non_goals": [], "removed_tests": [], "files": [], "screen": "",
-         "properties": [], "criteria": [{"text": "The response includes the field.", "proof": {"kind": "drive", "not_drivable": None}}]}
+SLICE = {"title": "Add a field", "kind": "feature", "stateful": False, "non_goals": [], "removed_tests": [], "files": [], "criteria": [{"text": "The response includes the field.", "proof": {"kind": "drive", "not_drivable": None}}]}
 
 
 def finished(**fields):
     """A run that ended merged after a Claude builder and a GPT reviewer did its work."""
     return {"run": RunState(repo="Example/Engine", issue=8, base_sha="b" * 40, request="Add a field"), "plan": PlanState(),
-            "checks": ChecksState(verified_head="a" * 40), "review": ReviewState(), "path": ["merge"], "stop": "merged",
+            "checks": ChecksState(verified_head="a" * 40), "review": ReviewState(), "steps": ["merge.report"], "stop": "merged",
             "merge": MergeState(status="merged", merge_commit_sha=MERGE),
             "models_used": {"implement": "claude-opus-5-5-high", "review": "gpt-6.1-sol-high"}, **fields}
 

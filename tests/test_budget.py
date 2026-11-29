@@ -73,7 +73,7 @@ class DollarBudgetTests(unittest.TestCase):
                         invocation = {"configurable": {"thread_id": stage}}
                         graph = compile_delivery(handler, config, run=LiveRun(forge, workspace, start=StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3")),
                                                  scratch=scratch, checkpointer=saver)
-                        graph.invoke({"review": ReviewState(), "schema_version": SCHEMA_VERSION, "run": RunState(repo="a/b", issue=8, base_branch="main", base_sha=workspace.current.head, request="x"), "start": StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"), "checks": ChecksState(check="exit 0"), "path": [],
+                        graph.invoke({"review": ReviewState(), "schema_version": SCHEMA_VERSION, "run": RunState(repo="a/b", issue=8, base_branch="main", base_sha=workspace.current.head, request="x"), "start": StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"), "checks": ChecksState(check="exit 0"), "steps": [],
                                         "plan": PlanState(issue_kind="slice", slice=EMPTY_SLICE)},
                                      invocation, durability="sync")
                         snapshot = graph.get_state(invocation)
@@ -94,8 +94,8 @@ class DollarBudgetTests(unittest.TestCase):
                 self.assertEqual(run_exit_code(state), 75)
                 self.assertFalse(getattr(state["plan"], stage)) if stage in {"triage", "spec"} else self.assertNotIn(stage, state)
                 self.assertNotIn(stage, state.get("models_used", {}))
-                self.assertNotIn("commit", state["path"])
-                self.assertNotIn("publish", state["path"])
+                self.assertNotIn("implement.commit", state["steps"])
+                self.assertNotIn("implement.publish", state["steps"])
                 self.assertEqual(forge.merge_calls, [])
                 if stage == "implement":
                     self.assertEqual((root / "partial.txt").read_text(), "unfinished edits\n")

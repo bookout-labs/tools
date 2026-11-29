@@ -29,7 +29,7 @@ from foreman.delivery import LiveRun, compile_delivery, halted
 from foreman.github import ForgeError
 from foreman.dry_run import SCRIPTED_USAGE, ScriptHandler, scripted_weights
 from foreman.runner import run_live_delivery
-from foreman.review_round import QUESTIONS
+from foreman.review_round import PASS_LABELS
 from foreman.state import checkpoint_serializer
 from langgraph.checkpoint.sqlite import SqliteSaver
 from foreman.workspace import WorktreeState
@@ -72,7 +72,7 @@ def worker(node, model, state, instruction):
         passes.append("weigh")
         return script(node, model, state, instruction)
     if node == "review":
-        passes.append(next(name for name, question in QUESTIONS.items() if question in instruction))
+        passes.append(next(name for name, question in PASS_LABELS.items() if question in instruction))
     if node == "review" and passes[-1] != "a":
         # Each queued outcome is pass (a)'s. Passes (b) and (c) find nothing.
         return script(node, model, state, instruction)
@@ -204,7 +204,7 @@ class ReviewerAvailabilityTest(unittest.TestCase):
                 self.assertEqual(len(ready["result"]["review"].review_findings), 1)
                 self.assertEqual(ready["result"]["attempts"][:len(again["result"]["attempts"])], again["result"]["attempts"])
                 self.assertEqual((ready["posts"], ready["merges"]), (1, 1))
-                self.assertEqual(ready["result"]["path"].count("implement"), 1)
+                self.assertEqual(ready["result"]["steps"].count("implement.edit"), 1)
 
     def test_failover_recovers_but_invalid_or_failed_reviews_are_terminal(self):
         for author, outcomes, code, rounds, posts, models in (
@@ -338,9 +338,8 @@ class ReviewerAvailabilityTest(unittest.TestCase):
                 # The final dispatch's fallback attempts reach the run state with its result.
                 self.assertEqual(result["attempts"][:len(before["attempts"])], before["attempts"])
                 self.assertEqual(len(result["attempts"]) - len(before["attempts"]), len(outcomes) - rounds)
-                self.assertEqual(result["path"][-3:], ["publish", "verify", "review"])
-                self.assertEqual(result["path"].count("implement"), rounds + 1)
-                self.assertEqual(result["path"].count("check"), rounds + 1)
+                self.assertEqual(result["steps"][-4:], ["implement.publish", "verify.drive", "verify.post", "review.inspect"])
+                self.assertEqual(result["steps"].count("implement.edit"), rounds + 1)
                 self.assertEqual(len(result["review"].review_findings), rounds)
                 self.assertEqual(first["posted"], first["posts_before_rejection"])
                 self.assertEqual((first["posts"], first["merges"]), (rounds, 0))

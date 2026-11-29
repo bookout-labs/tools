@@ -174,7 +174,7 @@ with SqliteSaver.from_conn_string(path) as saver:
             for name, predecessor, extra in cases:
                 with self.subTest(pause=name):
                     plan = next(owner.value for owner in OWNERS if owner.name == "plan")
-                    state = {"schema_version": SCHEMA_VERSION, **{owner.name: owner.value for owner in OWNERS}, "path": [name], "human_question": "Which?", "halt_detail": "Waiting.", "attempts": [{"stage": "triage", "model": "gpt",
+                    state = {"schema_version": SCHEMA_VERSION, **{owner.name: owner.value for owner in OWNERS}, "steps": [name], "human_question": "Which?", "halt_detail": "Waiting.", "attempts": [{"stage": "triage", "model": "gpt",
                                  "commit": "a" * 40, "methods": [], "outcome": "ran", "usage": {
                                      "input": 1, "output": 2, "cache_read": 0, "cache_creation": 0,
                                      "cost_usd": None}}], **extra}
@@ -258,7 +258,7 @@ with patch("foreman.runner.load_config", return_value=config), patch.object(
 assert count(result) == (1 if phase == "pause" else config.max_review_rounds), result
 assert result["stop"] == ("worker_unavailable" if phase == "pause" else stop), result
 assert not any(key in result for key in ("review_rounds", "verify_failures", "spec_failures"))
-print(json.dumps({"count": count(result), "calls": calls, "path": result["path"]}))
+print(json.dumps({"count": count(result), "calls": calls, "steps": result["steps"]}))
 '''
         env = {**os.environ, "LANGGRAPH_STRICT_MSGPACK": "true",
                "PYTHONPATH": os.pathsep.join([str(Path(__file__).parent), os.environ.get("PYTHONPATH", "")])}
@@ -279,4 +279,4 @@ print(json.dumps({"count": count(result), "calls": calls, "path": result["path"]
                     self.assertEqual(results[0]["count"], 1)
                     self.assertEqual(results[1]["count"], load_config().max_review_rounds)
                     self.assertEqual(results[2]["calls"], [])
-                    self.assertEqual(results[1]["path"], results[2]["path"])
+                    self.assertEqual(results[1]["steps"], results[2]["steps"])

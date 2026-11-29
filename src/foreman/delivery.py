@@ -87,7 +87,6 @@ def stage_update(
     name: str, output: StageOutput, state: DeliveryState, model: str | None = None, *, workspace: Workspace | None = None, accepted_model: ModelSpec | None = None, config: Config | None = None, attempt: AttemptRecord | None = None,
 ) -> DeliveryUpdate:
     update = STAGES[name].accept(output, Acceptance(state, accepted_model or model, workspace, config, attempt))
-    update["path"] = [name]
     if model:
         used = state.get("models_used", {})
         update["models_used"] = {**used, name: model}
@@ -154,9 +153,9 @@ def compile_delivery(
     def apply(name: DispatchStage, state: DeliveryState, result: DispatchResult) -> DeliveryUpdate:
         # The nested graph owns the paid attempts and has already checked the answer. The stage applies a result once.
         attempts = result.get("attempts", [])
-        stopped: DeliveryUpdate = {"path": [name], "attempts": attempts}
+        stopped: DeliveryUpdate = {"attempts": attempts}
         if "halt" in result:
-            update: DeliveryUpdate = {**stopped, **halted(result["halt"], result.get("detail", ""), name)}
+            update: DeliveryUpdate = {**stopped, **halted(result["halt"], result.get("detail", ""))}
             if held := next(iter(result.get("sessions", {}).items()), None):
                 # The builder keeps a conversation its quota-stopped calls left on this tree, for the call Ready makes (D5).
                 update["builder_session"] = BuilderSession(model=held[0], session=held[1], fingerprint=result.get("fingerprint", ""))
@@ -174,7 +173,7 @@ def compile_delivery(
             revision = spec_digest([state["run"].target(), result["output"]])
             return {**stopped, **reject_candidate(state["plan"], revision, str(exc), config.max_review_rounds, exc.reason)}
         except WorkspaceError as exc:
-            return {**stopped, **halted(Halt.git_failed, str(exc), name)}
+            return {**stopped, **halted(Halt.git_failed, str(exc))}
         if "session" in result:
             # The builder keeps the conversation its latest accepted answer returned, bound to that checkout (D5).
             session = result["session"]
@@ -262,7 +261,6 @@ def run_delivery(
         "related": [dry.check_out_related(item.repository, dry.default_branch(item.repository)) for item in terms.related_repositories],
         "plan": PlanState(issue_kind="parent" if slice is None else "slice"),
         "models_used": {},
-        "path": [],
         "review": ReviewState(),
     }
     if slice is not None:
@@ -277,7 +275,7 @@ def run_delivery(
         graph = compile_delivery(dispatcher, config, run=LiveRun(forge=dry, workspace=dry, skills=skills, start=state["start"]),
                                  scratch=scratch, checkpointer=saver)
     except SkillMissing as exc:
-        return read_delivery_state({**state, **halted(Halt.skill_missing, str(exc), "admit"), "stop": exc.halt,
+        return read_delivery_state({**state, **halted(Halt.skill_missing, str(exc)), "stop": exc.halt, "steps": ["triage.admit"],
                                     "skill_reason": exc.reason})
     from foreman.runner import snapshot_result
 

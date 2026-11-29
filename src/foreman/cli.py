@@ -19,6 +19,7 @@ from foreman.accept import AcceptError, Accepted, accept_event
 from foreman.budget import claude_spend, token_summary, work_tokens
 from foreman.credentials import CredentialFailure, credentials
 from foreman.readiness import MergeState
+from foreman.stages import STAGES
 from foreman.receiver import PORT, answered, listener, run_foreman, webhook_secret
 from foreman.state import CheckpointVersionError, ReviewState, ChecksState, DeliveryResult, checkpoint_store, state_home
 from foreman.delivery import GRAPH_NAME, LiveRun, diagram, run_delivery, run_tokens
@@ -46,35 +47,34 @@ def _write_check_log(line: str) -> None:
 
 
 def _print_run(result: DeliveryResult, presentation: RunPresentation | None = None, *, dry_run: bool = False) -> None:
-    if presentation is None or presentation.restored is None:
+    if presentation is None or (restored := presentation.restored) is None:
         _print_run_rows(result, dry_run=dry_run, commands=presentation.commands if presentation else None)
         return
     checks = result["checks"]
-    current: DeliveryResult = {"review": ReviewState(), "plan": result["plan"], "run": result["run"], "checks": ChecksState(check=checks.check), "path": [], "stop": result["stop"]}
+    current: DeliveryResult = {"review": ReviewState(), "plan": result["plan"], "run": result["run"], "checks": ChecksState(check=checks.check), "stop": result["stop"]}
     if "start" in result:
         current["start"] = result["start"]
     for update in presentation.updates:
         current.update(update)
-    # The result repeats the restored path, except the merge stage a pause names while it waits.
-    restored = presentation.restored["path"][:-1] if presentation.restored["stop"] in PAUSES else presentation.restored["path"]
-    models = result.get("models_used", {})
-    rows = [(node, models.get(node)) for node in result["path"][len(restored):]]
-    _print_run_rows(presentation.restored if rows else result, prefix="restored ")
-    if not rows:
-        _write_run_log("this invocation: no nodes executed")
+    steps = result.get("steps", [])[len(restored.get("steps", [])):]
+    attempts = result.get("attempts", [])
+    continued = bool(steps) or attempts != restored.get("attempts", [])
+    _print_run_rows(restored if continued else result, prefix="restored ")
+    if not continued:
+        _write_run_log("this invocation: no steps started")
         return
-    current["path"] = [node for node, _ in rows]
+    current["steps"] = steps
     current["stop"] = result["stop"]
-    current["attempts"] = result.get("attempts", [])
+    current["attempts"] = attempts
     if result["stop"] in {"needs_human", *PAUSES}:
         current["halt_detail"] = result.get("halt_detail", "")
     _write_run_log("this invocation:")
     _write_run_log("usage below is cumulative across all invocations")
-    _print_run_rows(current, rows=rows)
+    _print_run_rows(current)
 
 
 def _print_run_rows(
-    result: DeliveryResult, *, commands: list[list[str]] | None = None, dry_run: bool = False, prefix: str = "", rows: list[tuple[str, str | None]] | None = None,
+    result: DeliveryResult, *, commands: list[list[str]] | None = None, dry_run: bool = False, prefix: str = "",
 ) -> None:
     def write(text: str) -> None:
         _write_run_log("\n".join(prefix + line for line in text.split("\n")))
@@ -108,9 +108,6 @@ def _print_run_rows(
         write_literal(f"claude spend {amount} of ${start.max_budget_usd}")
     for command in commands or []:
         write(f"dry run: {shlex.join(command)}")
-    models = result.get("models_used", {})
-    if rows is None:
-        rows = [(node, models.get(node)) for node in result["path"]]
     def write_done() -> None:
         if checks.check_exit_code is not None:
             write_literal(f"check exit {checks.check_exit_code}")
@@ -127,34 +124,34 @@ def _print_run_rows(
         elif detail := result.get("halt_detail"):
             write(detail)
 
-    for node, model in rows:
-        if node == "check":
-            write(f"check {checks.check or '(no check)'}")
-        elif node == "merge":
-            match outcome := result.get("merge", MergeState()).status:
-                case "armed":
-                    write_literal("merge armed")
-                case "skipped":
-                    command = result.get("merge", MergeState()).command
-                    if command:
-                        write_literal(f"merge skipped (dry run): {shlex.join(command)}")
-                    else:
-                        write_literal("merge skipped (dry run)")
-                case "not_armed":
-                    write_literal("merge not armed")
-                case "merged":
-                    write_literal(f"merged {result.get('merge', MergeState()).merge_commit_sha}")
-                case "closed":
-                    write_literal("pull request closed without merge")
-                case None:
-                    write_literal("merge outcome unavailable")
-                case _:
-                    assert_never(outcome)
-        else:
-            fields = [node]
-            if model:
-                fields.append(model)
-            write(" ".join(fields))
+    steps = result.get("steps", [])
+    used = result.get("models_used", {})
+    models = {stage.step: used.get(name) for name, stage in STAGES.items()}
+    for step in steps:
+        model = models.get(step)
+        write(f"{step} {model}" if model else step)
+    if "implement.edit" in steps and checks.check_exit_code is not None:
+        write(f"check {checks.check or '(no check)'}")
+    if any(step.startswith("merge.") for step in steps):
+        match outcome := result.get("merge", MergeState()).status:
+            case "armed":
+                write_literal("merge armed")
+            case "skipped":
+                command = result.get("merge", MergeState()).command
+                if command:
+                    write_literal(f"merge skipped (dry run): {shlex.join(command)}")
+                else:
+                    write_literal("merge skipped (dry run)")
+            case "not_armed":
+                write_literal("merge not armed")
+            case "merged":
+                write_literal(f"merged {result.get('merge', MergeState()).merge_commit_sha}")
+            case "closed":
+                write_literal("pull request closed without merge")
+            case None:
+                write_literal("merge outcome unavailable")
+            case _:
+                assert_never(outcome)
     stop = result.get("stop")
     if not stop:
         return

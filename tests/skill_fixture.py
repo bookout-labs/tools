@@ -6,7 +6,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from foreman.review_round import QUESTIONS
+from foreman.review_round import PASS_LABELS
 from foreman.stages import STAGES
 from foreman.config import Config, SkillPin, load_config
 from foreman.delivery import stage_text
@@ -107,6 +107,6 @@ def checker_reply(args: Sequence[str]) -> dict[str, object] | None:
         return scored
     if args[-1].startswith(stage_text("spec_check")):
         return CLEAR.model_dump()
-    if args[-1].startswith(stage_text("review")) and (QUESTIONS["b"] in args[-1] or QUESTIONS["c"] in args[-1]):
+    if args[-1].startswith(stage_text("review")) and (PASS_LABELS["b"] in args[-1] or PASS_LABELS["c"] in args[-1]):
         return {"findings": [], "human_question": None}
     return None

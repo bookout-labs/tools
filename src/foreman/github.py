@@ -508,7 +508,6 @@ def merge_command(repo: str, pull_request: str, sha: str) -> list[str]:
 
 
 def redact_slice(child: StoredSlice) -> StoredSlice:
-    screen_name = child.screen.removeprefix("docs/screens/").removesuffix(".md")
     return child.model_copy(update={
         "title": redact(child.title),
         "criteria": [criterion.model_copy(update={
@@ -522,11 +521,6 @@ def redact_slice(child: StoredSlice) -> StoredSlice:
         "depends_on": [redact(title) for title in child.depends_on],
         **({"settled_rulings": [ruling.model_copy(update={"text": redact(ruling.text)}) for ruling in child.settled_rulings]}
            if child.settled_rulings else {}),
-        "screen": f"docs/screens/{redact(screen_name)}.md" if child.screen else "",
-        "properties": [
-            prop.model_copy(update={"name": redact(prop.name), "constraint": redact(prop.constraint)})
-            for prop in child.properties
-        ],
     })
 
 
@@ -594,7 +588,6 @@ def render_slice_body(prose: str, child: StoredSlice) -> str:
     non_goals = "\n".join(f"- {goal}" for goal in child.non_goals) or "None"
     removed = "\n".join(f"- {test.test}: {test.reason}" for test in child.removed_tests) or "None"
     dependencies = "\n".join(f"- {title}" for title in child.depends_on) or "None"
-    constraints = "\n".join(f"- {prop.constraint}" for prop in child.properties) or "None"
     stored = child.model_dump(exclude_unset=True)
     if child.work_kind is not None:
         stored["work_kind"] = child.work_kind
@@ -602,7 +595,6 @@ def render_slice_body(prose: str, child: StoredSlice) -> str:
         (f"{prose}\n\n" if prose else "")
         + f"Acceptance criteria:\n{criteria}\n\nNon-goals:\n{non_goals}\n\nRemoved or renamed tests:\n{removed}"
         + f"\n\nDependencies:\n{dependencies}"
-        + f"\n\nScreen:\n{child.screen or 'None'}\n\nConstraints:\n{constraints}"
         + f"\n\n```json\n{json.dumps(stored, indent=2)}\n```"
     )
 

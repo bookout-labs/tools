@@ -152,7 +152,7 @@ class SpecCheckTests(unittest.TestCase):
         target = {"repo": "a/b", "issue": 8, "base": "a" * 40}
         checked = candidate(target=target)
         plan = checked.update(PlanState(triage="supplied_slice"), single=True)
-        state = {"run": RunState(repo="a/b", issue=8, base_sha="a" * 40), "start": StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"), "path": [],
+        state = {"run": RunState(repo="a/b", issue=8, base_sha="a" * 40), "start": StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"), "steps": [],
                  "plan": plan.model_copy(update={"spec_history": {"rounds": accept(SpecHistory(), output(), checked).history.rounds}})}
         for comments, stop in (([], None), (["foreman stop"], "cancelled")):
             with self.subTest(stop=stop):
@@ -161,7 +161,7 @@ class SpecCheckTests(unittest.TestCase):
                 run = StageRun(workspace=Mock(), forge=forge, check_log=None, max_rounds=3, start=StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"),
                                dispatch=Mock(side_effect=AssertionError("no worker call")), apply=Mock())
                 ended = spec.compile_stage(run).invoke(state)
-                self.assertEqual((ended.get("stop"), ended.get("halt"), ended.get("path")), (stop, None, ["spec"] if stop else []))
+                self.assertEqual((ended.get("stop"), ended.get("halt"), ended.get("steps")), (stop, None, ["spec.validate"] if stop else ["spec.validate", "spec.check"]))
                 self.assertTrue(SpecHistory.cleared(ended["plan"]))
                 self.assertEqual({call[0] for call in forge.method_calls}, {"issue_comment_records", *(["ready_labeled_at"] if stop else [])})
                 self.assertNotIn("human_approval", PlanState.model_fields)
@@ -171,14 +171,14 @@ class SpecCheckTests(unittest.TestCase):
         foreign_repository before any paid check, and the checker reads the related checkout at its pin to catch the
         implied case, including a path that exists in both repositories."""
         related = RelatedCheckout(repository="a/api", commit="c" * 40, checkout="/state/foreman/runs/a/b/8.related/a/api")
-        state = {"run": RunState(repo="a/b", issue=8, base_sha="a" * 40), "related": [related], "path": [],
+        state = {"run": RunState(repo="a/b", issue=8, base_sha="a" * 40), "related": [related], "steps": [],
                  "start": StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"),
                  "plan": PlanState(triage="supplied_slice", slice={**SLICE, "depends_on": [], "blocker_numbers": [], "repository": "a/api"})}
         forge = Mock(**{"ready_labeled_at.return_value": None, "issue_comment_records.return_value": []})
         dispatch = Mock(side_effect=AssertionError("no worker call"))
         run = StageRun(workspace=Mock(), forge=forge, check_log=None, max_rounds=3, start=StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"), dispatch=dispatch, apply=Mock())
         ended = spec.compile_stage(run).invoke(state)
-        self.assertEqual((ended["halt"], ended["halt_detail"].split(":")[0], ended["path"]), ("invalid_output", "foreign_repository", ["spec"]))
+        self.assertEqual((ended["halt"], ended["halt_detail"].split(":")[0], ended["steps"]), ("invalid_output", "foreign_repository", ["spec.validate"]))
         dispatch.assert_not_called()
         workspace = Mock(**{"root.resolve.return_value": "/state/foreman/runs/a/b/8"})
         instruction = " ".join((stage_text("spec_check") + STAGES["spec_check"].prepare(state, workspace, forge)[0]).split())
@@ -193,8 +193,8 @@ class SpecCheckTests(unittest.TestCase):
 
         run_state = RunState(repo="Example/Engine", issue=8, base_sha="a" * 40)
         protected = {**SLICE, "title": "Run the new suite in the check", "kind": "protected", "files": protected_files,
-                     "depends_on": [], "blocker_numbers": [], "screen": "", "properties": []}
-        feature = {**SLICE, "depends_on": [protected["title"]], "blocker_numbers": [], "screen": "", "properties": []}
+                     "depends_on": [], "blocker_numbers": []}
+        feature = {**SLICE, "depends_on": [protected["title"]], "blocker_numbers": []}
         checked = candidate(slices=[protected, feature], target=run_state.target())
         plan = checked.update(PlanState(triage="plan", work_kind="feature", issue_kind="parent",
                                         spec_history={"rounds": accept(SpecHistory(), output(), checked).history.rounds}), single=False)
@@ -202,7 +202,7 @@ class SpecCheckTests(unittest.TestCase):
         start = StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3")
         run = StageRun(workspace=Mock(), forge=github, check_log=None, max_rounds=3, start=start,
                        dispatch=Mock(side_effect=AssertionError("no worker call")), apply=Mock())
-        ended = spec.compile_stage(run).invoke({"run": run_state, "start": start, "path": [], "plan": plan})
+        ended = spec.compile_stage(run).invoke({"run": run_state, "start": start, "steps": [], "plan": plan})
         return ended, github
 
     def test_a_protected_change_is_its_own_child_with_ready_and_the_feature_depends_on_it(self):

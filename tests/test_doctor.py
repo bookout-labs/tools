@@ -109,7 +109,7 @@ def admit(workspace):
     github = FakeGitHub(labels=["Ready"])
     run = MagicMock(forge=github, workspace=workspace)
     state = {"run": RunState(repo="Example/Engine", issue=8), "start": StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"), "plan": PlanState(), "checks": ChecksState(),
-             "review": ReviewState(), "path": []}
+             "review": ReviewState(), "steps": []}
     return triage.admit(state, run)
 
 
@@ -224,7 +224,7 @@ class AdmissionTest(unittest.TestCase):
                 root = Path(directory).resolve()
                 git(root, "init", "-q")
                 update = admit(Pinned(root, commit(root, files)))
-                self.assertEqual((update["halt"], update["stop"], update["path"]), (Halt.not_ready, Halt.not_ready, ["admit"]))
+                self.assertEqual((update["halt"], update["stop"]), (Halt.not_ready, Halt.not_ready))
                 self.assertIn(requirement, update["halt_detail"])
                 self.assertIn("Fix: ", update["halt_detail"])
                 self.assertTrue(update["halt_detail"].endswith("Then remove and add the Ready label."))
@@ -272,7 +272,7 @@ class NotReadyRunTest(unittest.TestCase):
         with unittest.mock.patch.object(SqliteSaver, "delete_thread", recorded_delete):
             result = run_live_delivery(repo="Example/Engine", issue=8, checkpoint=checkpoint, dispatcher=dispatch,
                                        run=LiveRun(github, workspace, skills=fixture_skills))
-        self.assertEqual((result["halt"], result["path"]), (Halt.not_ready, ["admit"]))
+        self.assertEqual((result["halt"], result["steps"]), (Halt.not_ready, ["triage.admit"]))
         (kind, text), deleted = events
         self.assertEqual(kind, "status")
         self.assertIn("Foreman halted with not_ready. The target repository is not ready for Foreman.", text)
@@ -335,7 +335,8 @@ class QuickCheckTest(unittest.TestCase):
                 dispatch = MagicMock(side_effect=AssertionError("not_ready makes no paid call"))
                 result = run_live_delivery(repo="Example/Engine", issue=8, checkpoint=checkpoint, dispatcher=dispatch,
                                            run=LiveRun(github, workspace, skills=fixture_skills))
-                self.assertEqual((result["halt"], result["path"]), (Halt.not_ready, ["admit"]))
+                self.assertEqual(result["halt"], Halt.not_ready)
+                self.assertEqual(result.get("steps", []), ["triage.admit"] if requirement in QUICK[-2:] else [])
                 self.assertIn(f"Not ready: {missing}", result["halt_detail"])
                 self.assertIn(f"Fix: {fix}", result["halt_detail"])
                 self.assertIn(f"Not ready: {missing}", github.status[("Example/Engine", 8)])
@@ -685,7 +686,7 @@ class AdmissionFullCheckTest(unittest.TestCase):
         workspace = FullCheckWorkspace(self.root, fails={"npm run check"})
         dispatch = MagicMock(side_effect=AssertionError("not_ready makes no paid call"))
         result = self.admit(workspace, 8, dispatch)
-        self.assertEqual((result["halt"], result["path"]), (Halt.not_ready, ["admit"]))
+        self.assertEqual((result["halt"], result["steps"]), (Halt.not_ready, ["triage.admit"]))
         self.assertIn("Not ready: the check 'npm run check' exited with 3 on the default branch", result["halt_detail"])
         self.assertIn("Fix: make 'npm run check' pass on the default branch.", result["halt_detail"])
         dispatch.assert_not_called()

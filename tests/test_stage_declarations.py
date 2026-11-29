@@ -198,7 +198,7 @@ class StageDeclarationsTest(unittest.TestCase):
         from foreman.workspace import WorkState
 
         state = {"plan": PlanState(), "review": ReviewState(), "run": RunState(repo="org/repo"),
-                 "checks": ChecksState(check="test", verify_failures=2), "work": WorkState(), "path": []}
+                 "checks": ChecksState(check="test", verify_failures=2), "work": WorkState(), "steps": []}
         for used, prior, model, expected in (
             ({}, None, "first", ["first"]),
             ({"implement": "first"}, None, "second", ["first", "second"]),
