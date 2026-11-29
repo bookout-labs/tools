@@ -84,7 +84,7 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         stage=stage, model=model or "github", family=family(model) if model else "github")
     kind: WorkKind = plan.work_kind or "feature"
     candidate = SpecCandidate(slices=[CandidateSlice.model_validate({
-                                  k: v for k, v in item.items() if k not in ("provenance", "assumptions", "settled_rulings")})
+                                  k: v for k, v in item.items() if k not in ("provenance", "assumptions")})
                                       for item in slices],
                               assumptions=assumptions, spec=plan.spec, work_kind=kind, author=author, target=target)
     if candidate.revision in plan.rejected_revisions:
@@ -92,10 +92,6 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     # One candidate slice is built by this run, whether the issue carried it or spec drafted it. More are filed as children.
     single = len(slices) == 1
     planning = candidate.update(plan if single else plan.model_copy(update={"slice": None}), single=single)
-    if not supplied:
-        for item, draft_slice in zip(planning.slices, slices, strict=True):
-            if rulings := draft_slice.get("settled_rulings"):
-                item["settled_rulings"] = rulings
     # An answer to the draft's question is scoped to the candidate that draft produced.
     answers: list[HumanAnswer] = [{**qa, "candidate": candidate.revision} if qa["stage"] == "spec" and "candidate" not in qa else qa
                                   for qa in plan.human_qa]

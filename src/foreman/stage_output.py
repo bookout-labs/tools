@@ -440,6 +440,16 @@ class SliceProvenance(RecordContract[SliceProvenanceRecord]):
         return TypeAdapter(SliceProvenanceRecord)
 
 
+class SettledRuling(RecordContract[SettledRulingRecord]):
+    @classmethod
+    @override
+    def record_adapter(cls) -> TypeAdapter[SettledRulingRecord]:
+        return TypeAdapter(SettledRulingRecord)
+
+    id: TrimmedText
+    text: Text
+
+
 @with_config(ConfigDict(extra="forbid"))
 class CandidateSliceRecord(TypedDict):
     title: str
@@ -453,6 +463,7 @@ class CandidateSliceRecord(TypedDict):
     blocker_numbers: list[int]
     repository: NotRequired[str | None]
     merge_commit_sha: NotRequired[str]
+    settled_rulings: NotRequired[list[SettledRulingRecord]]
 
 
 class CandidateSlice(SliceContent[CandidateSliceRecord, StoredKind]):
@@ -460,13 +471,14 @@ class CandidateSlice(SliceContent[CandidateSliceRecord, StoredKind]):
     @override
     def record_adapter(cls) -> TypeAdapter[CandidateSliceRecord]:
         return TypeAdapter(CandidateSliceRecord)
-    optional_record_fields: ClassVar[set[str]] = {"repository", "merge_commit_sha"}
+    optional_record_fields: ClassVar[set[str]] = {"repository", "merge_commit_sha", "settled_rulings"}
     # A supplied revert keeps its kind and the merge commit it undoes, which only merge.revert files (StoredSlice).
     kind: StoredKind = "feature"
     merge_commit_sha: str = ""
     # A filed slice may leave depends_on out of its stored record.
     depends_on: list[TrimmedText] = Field(default_factory=list[str])
     blocker_numbers: list[PositiveInt] = Field(default_factory=list[int])
+    settled_rulings: list[SettledRuling] = Field(default_factory=list[SettledRuling])
 
 
 @with_config(ConfigDict(extra="forbid"))
@@ -511,8 +523,11 @@ class SpecCandidate(RecordContract[SpecCandidateRecord]):
     @computed_field
     @property
     def revision(self) -> str:
-        excluded = {"revision", "target"} if self.target is None else {"revision", "author"}
-        return spec_digest(self.model_dump(exclude=excluded))
+        return spec_digest(self.model_dump(exclude={
+            "revision": True,
+            "target" if self.target is None else "author": True,
+            "slices": {index: {"settled_rulings"} for index, item in enumerate(self.slices) if not item.settled_rulings},
+        }))
 
     @override
     def record(self) -> SpecCandidateRecord:
@@ -545,16 +560,6 @@ def spec_digest(content: object) -> str:
 def merge_marker(kind: str, repo: str, sha: str) -> str:
     """The marker of the regression or revert issue merge.revert files for a merge commit, which admission reads back (TR8)."""
     return f"<!-- foreman {kind} {spec_digest([repo.lower(), sha])} -->"
-
-
-class SettledRuling(RecordContract[SettledRulingRecord]):
-    @classmethod
-    @override
-    def record_adapter(cls) -> TypeAdapter[SettledRulingRecord]:
-        return TypeAdapter(SettledRulingRecord)
-
-    id: TrimmedText
-    text: Text
 
 
 class StoredSlice(SliceContent[SliceRecord, StoredKind]):

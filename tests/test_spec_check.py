@@ -248,6 +248,46 @@ class SpecCheckTests(unittest.TestCase):
                 else:
                     self.assertEqual(children, [])
 
+    def test_SC9_repair_that_only_adds_a_settled_ruling_is_checked_and_filed(self):
+        compatibility = "Reloading at page one after deployment is allowed."
+        scope = "The repair requires no index or migration."
+        request = f"Repair cursor pagination.\n\n{compatibility}\n{scope}"
+        route = {**WORKER_SLICE, "title": "Repair the route", "settled_rulings": [scope],
+                 "criteria": [{"text": "On the last page, next_before === null.", "proof": {"kind": "drive", "not_drivable": None}}]}
+        drawing = {**route, "title": "Document scope", "depends_on": [route["title"]]}
+        repaired = {**route, "settled_rulings": [compatibility, scope]}
+        script = ScriptHandler(triage="plan", slices=[route, drawing])
+        commands = []
+
+        def handler(node, model, state, instruction):
+            if node == "spec" and state["plan"].spec_failures:
+                script.slices = [repaired, drawing]
+            if node == "spec_check" and "Read the exact candidate" in instruction and not state["plan"].spec_failures:
+                finding = {**FINDING, "slice": route["title"], "cites": compatibility,
+                           "weight": {**FINDING["weight"], "path": "The route draft omits the deployment ruling."},
+                           "summary": "Carry the settled page-one decision into the route slice."}
+                return Outcome("ran", {"findings": [finding], "human_question": None}, usage=SCRIPTED_USAGE,
+                               session_id=SCRIPTED_SESSION_ID, totals=SCRIPTED_TOTALS)
+            return script(node, model, state, instruction)
+
+        with skill_fixture() as (config, scratch):
+            result = run_delivery(handler, repo="org/repo", request=request, config=config, scratch=scratch, commands=commands)
+        plan = result["plan"]
+        rounds = SpecHistory.model_validate(plan.spec_history).rounds
+        self.assertEqual(len(rounds), 2, result.get("halt_detail"))
+        rejected, cleared = rounds
+        self.assertEqual(rejected.findings[0].cites, compatibility)
+        self.assertEqual(plan.rejected_revisions, [rejected.candidate["revision"]])
+        self.assertNotEqual(cleared.candidate["revision"], rejected.candidate["revision"])
+        self.assertTrue(SpecHistory.cleared(plan))
+        self.assertEqual(result["stop"], "merge_pending", result.get("halt_detail"))
+        self.assertEqual([[ruling["text"] for ruling in item["settled_rulings"]] for item in cleared.candidate["slices"]],
+                         [[compatibility, scope], [scope]])
+        children = [load_stored_slice(json.loads(command[2])["body"]) for command in commands
+                    if command[:2] == ["POST", "/repos/org/repo/issues"]]
+        self.assertEqual([(child.title, child.record()["settled_rulings"]) for child in children],
+                         [(item["title"], item["settled_rulings"]) for item in cleared.candidate["slices"]])
+
     def test_SC9_an_unanswered_choice_still_opens_the_checker_gate(self):
         request = "Repair cursor pagination. Reloading at page one after deployment is allowed."
         question = "Which ordering should apply to tied records?"

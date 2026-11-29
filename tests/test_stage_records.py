@@ -23,6 +23,7 @@ class StageRecordTests(unittest.TestCase):
     def test_validated_records_round_trip(self):
         author = {"stage": "spec", "model": "gpt-test", "family": "gpt"}
         slice = {"title": "Ship", "kind": "feature", "stateful": False, "criteria": [{"text": "Pass", "proof": {"kind": "test"}}], "non_goals": [], "removed_tests": [], "files": ["ship.py"], "depends_on": [], "blocker_numbers": []}
+        slice["settled_rulings"] = [{"id": "issue:17:scope", "text": "Keep closed items hidden."}]
         candidate = SpecCandidate(slices=[CandidateSlice.model_validate(slice)], spec="Ship", work_kind="feature", author=SpecAuthor.model_validate(author))
         usage = {"input": 3, "output": 4, "cache_read": 0, "cache_creation": 0, "cost_usd": None}
         cases = (
