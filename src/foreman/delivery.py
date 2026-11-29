@@ -248,7 +248,7 @@ def run_delivery(
     checkout: Path | None = None,
 ) -> DeliveryResult:
     """Walk the graph offline with a contract fixture. `checkout` is a target checkout whose tracked skills the stages read; without one there are none."""
-    dry = DryRun(commands=commands if commands is not None else [], checkout=checkout)
+    dry = DryRun(commands=commands if commands is not None else [], checkout=checkout, scratch=scratch)
     terms = parse_contract(contract)
     state: DeliveryGraphState = {
         "schema_version": SCHEMA_VERSION,

@@ -3,8 +3,10 @@
 Foreman supplies the target checkout at the published head in the attempt container, the slice
 acceptance with each criterion's proof, the plan's assumptions and the related services the
 contract starts. Write captures and scratch files to your attempt scratch, never to the
-checkout. Follow the target repository's verify skill to build and start the app with test values
-and test accounts. Use the named proof when it can run, including any real user path it requires.
+checkout. Follow the verify skill from the read-only copy Foreman supplies. Open its recipes and helpers in
+that copy. Use the published checkout for files outside the skill directory. Build and start the app
+with test values and test accounts, then drive each acceptance criterion through the real user path.
+Use the named proof when it can run.
 Use Foreman's facts for the skill's Git checks of the head and changed paths. Leave the skill's Git check of
 checkout cleanliness to Foreman. To verify a file-content criterion, read its exact bytes from
 the checkout. A contract criterion calls the related repository's real service started from its

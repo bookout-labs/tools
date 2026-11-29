@@ -35,7 +35,8 @@ import httpx
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.pregel import Pregel
 
-from publication_fixture import BRANCH, EMPTY_SLICE, SLICE, SUBSCRIBED, VERIFY_SKILL_PATH, contract_text, slice_body
+from publication_fixture import (BRANCH, EMPTY_SLICE, PROOF_LAUNCHER, PROOF_SCRIPT, SLICE, SUBSCRIBED, VERIFY_SKILL_PATH,
+                                 contract_text, proof_command, slice_body, write_proof_launcher)
 from test_delivery import (DRAFT_STEPS, IMPLEMENT_STEPS, MERGED_STEPS, REVIEW_STEPS,
                            SUPPLIED_SLICE_STEPS, TRIAGE_STEPS, VERIFY_STEPS)
 from test_dry_run import transcript
@@ -107,11 +108,16 @@ class FakeWorkspace(LiveWorkspace):
         super().__init__(cwd, scratch=Path(cwd).absolute().with_suffix(".scratch"))
         # Doctor and Verify read these base files through the same reader, as they read one commit in a real run.
         self.base_files = {CONTRACT_PATH: contract_text(check, setup=setup), VERIFY_SKILL_PATH: b"# Verify the change\n"}
+        if not (Path(cwd) / CONTRACT_PATH).exists():
+            write_proof_launcher(cwd)
+        else:
+            self.base_files[PROOF_LAUNCHER] = PROOF_SCRIPT.encode()
         if not (Path(cwd) / ".git").exists():
             # Stages read the target repository's own skills from Git at HEAD, as in a real checkout.
             subprocess.run(["git", "init", "-q", str(cwd)], check=True)
+            subprocess.run(["git", "-C", str(cwd), "add", "-f", "--", PROOF_LAUNCHER], check=True)
             subprocess.run(["git", "-c", "user.name=Foreman Test", "-c", "user.email=test@example.invalid", "-C", str(cwd),
-                            "commit", "-q", "--allow-empty", "-m", "Empty checkout"], check=True)
+                            "commit", "-q", "-m", "Fixture launcher"], check=True)
         self.snapshots = iter(snapshots)
         self.current = CLEAN_WORKTREE
         self.committed = False
@@ -184,6 +190,10 @@ class FakeWorkspace(LiveWorkspace):
         if path != CONTRACT_PATH and file.is_file() and not file.is_symlink():
             return file.read_bytes()
         return self.base_files.get(path)
+
+    def verify_skill_tree(self, base, entry):
+        super().verify_skill_tree("HEAD", entry)
+        return {entry: False}
 
     def contains_commit(self, base, commit):
         return base == commit or (base, commit) == (HEAD, BASE)
@@ -2371,7 +2381,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.github.body = slice_body({**EMPTY_SLICE, "kind": "protected", "files": [CONTRACT_PATH]})
         result = self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE], check="exit 0")
         self.assertEqual(result["stop"], "merged")
-        self.assertEqual((result["plan"].slice["kind"], result["checks"].check), ("protected", "exit 0"))
+        self.assertEqual((result["plan"].slice["kind"], result["checks"].check), ("protected", proof_command("exit 0")))
         self.assertTrue(any("granted exactly as written. Run it unchanged, with no wrapper, prefix, suffix or chained command, "
                             "and never run one segment of it alone:\nexit 0" in prompt for prompt in self.prompts))
         self.assertTrue(any(f"{VERIFY_SKILL_PATH} at the pinned base" in prompt for prompt in self.prompts))
@@ -3798,7 +3808,7 @@ from tests.skill_fixture import fixture_skills
 case, pin, answer = sys.argv[1:]
 config = replace(load_config(), pstack=SkillPin.model_validate_json(pin), matt_skills=SkillPin.model_validate_json(pin).model_copy(update={"directory": "skills"}))
 root = Path.cwd()
-workspace = LiveWorkspace(root)
+workspace = LiveWorkspace(root, scratch=root.with_suffix(".scratch"))
 live = LiveRun(FakeGitHub(["Ready"]), workspace, skills=fixture_skills)
 checkpoint = root / "run.sqlite"
 
@@ -3848,9 +3858,10 @@ print(result["stop"], result.get("halt_detail", ""))
                 (root / ".foreman").mkdir()
                 # Doctor's full check at admission needs the check to write its test report.
                 (root / CONTRACT_PATH).write_bytes(contract_text("mkdir -p reports && echo '<testsuite/>' > reports/junit.xml"))
+                write_proof_launcher(root)
                 (root / VERIFY_SKILL_PATH).parent.mkdir(parents=True)
                 (root / VERIFY_SKILL_PATH).write_text("# Verify the web app\n")
-                git("add", "-f", ".gitignore", "items.py", CONTRACT_PATH, VERIFY_SKILL_PATH)
+                git("add", "-f", ".gitignore", "items.py", CONTRACT_PATH, PROOF_LAUNCHER, VERIFY_SKILL_PATH)
                 def commit():
                     git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                         "-c", "commit.gpgsign=false", "commit", "-qm", "Fixture")
@@ -5264,7 +5275,7 @@ class HaltExitCodeTest(unittest.TestCase):
     def test_failed_check_cap(self):
         self.assert_halt(self.live(
             [{"triage": "plan"}] + [{"implementation": "built"}] * 3, check="exit 7",
-        ), "failed_check_cap", "Verification failed after 3 rounds. Check exit 7 failed.")
+        ), "failed_check_cap", f"Verification failed after 3 rounds. Check {proof_command('exit 7')} failed.")
 
     def test_review_cap(self):
         changes = {**APPROVE, "findings": [FINDING]}

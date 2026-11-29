@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 import hashlib
+import shlex
 import sqlite3
 import time
 from typing import TypeVar
@@ -17,12 +18,12 @@ from typing import TypeVar
 from typing_extensions import override
 
 from foreman.check_output import ReportUnreadable
-from foreman.contract import CONTRACT_PATH, Contract, ContractError, parse_contract, run_production_check
+from foreman.contract import CONTRACT_PATH, FOREMAN_DIRECTORY, Contract, ContractError, parse_contract, run_production_check, under_directory
 from foreman.github import READY_LABEL, AppInstallation, Forge, ForgeError, Permission
 from foreman.state import StartSettings
 from foreman.usd import BudgetUsd, usd_text
-from foreman.workspace import (HEALTH_INTERVAL_SECONDS, CheckLog, ContainerUnavailable, RelatedCheckout, RelatedServiceFailed, SetupFailed, Workspace,
-                               WorkspaceError, ended)
+from foreman.workspace import (HEALTH_INTERVAL_SECONDS, CheckLog, ContainerUnavailable, InvalidVerifySkill, RelatedCheckout,
+                               RelatedServiceFailed, SetupFailed, Workspace, WorkspaceError, ended)
 
 
 @dataclass(frozen=True)
@@ -56,7 +57,7 @@ class Requirement:
         return self.text
 
 
-APP, VARIABLES, WRITE_ACCESS, LABEL, MERGE_QUEUE, CONTRACT, VERIFY_SKILL = QUICK = (
+APP, VARIABLES, WRITE_ACCESS, LABEL, MERGE_QUEUE, CONTRACT, VERIFY_SKILL, COMMAND_SCRIPTS = QUICK = (
     Requirement("the GitHub App is installed on the repository and GitHub lets it make doctor's reads",
                 "Foreman reads and writes the repository only as its GitHub App, and GitHub delivers the events that start and "
                 "wake runs to the App's installation.",
@@ -80,9 +81,14 @@ APP, VARIABLES, WRITE_ACCESS, LABEL, MERGE_QUEUE, CONTRACT, VERIFY_SKILL = QUICK
                 "with the code it checks.",
                 f"Commit {CONTRACT_PATH} to the default branch with check, verify_skill, test_report, image, setup, secrets, start, production_check "
                 "and mutation."),
-    Requirement("the verify skill exists at the contract's path",
+    Requirement("the verify skill is a tracked regular file below the checkout root and its directory contains only Git trees and regular files at the pinned base",
                 "Verify follows the repository's own skill to prove a change works.",
-                "Commit the skill as a regular file at the path the contract's verify_skill names."),
+                "Commit the entry point and its helpers as regular files in a dedicated directory and set verify_skill to the entry point."),
+    Requirement("scripts named by check, mutation.command and production_check.command resolve to tracked regular files under .foreman/ at the pinned base",
+                "A feature candidate must run with the base's check, mutation and production check scripts.",
+                "Commit the launchers under `.foreman/` and name their literal paths in the three contract commands. "
+                "Doctor splits each command into shell tokens and requires at least one tracked launcher path per command. "
+                "Doctor can't see imports or subprocesses."),
 )
 RELATED, IMAGE, SETUP, CHECK, MUTATION, START, PRODUCTION = FULL = (
     Requirement("each related repository checks out at its default-branch head, its service starts and its health command answers",
@@ -252,7 +258,7 @@ def repository(forge: Forge, repo: str) -> StartSettings:
 
 
 def contract(workspace: Workspace, base: str) -> Contract:
-    """The contract at the base commit, once the contract file validates and names a tracked verify skill."""
+    """The validated contract, verify skill directory and command paths at the pinned base."""
     text = workspace.tracked_file(base, CONTRACT_PATH)
     if text is None:
         raise NotReady(CONTRACT, f"the contract file {CONTRACT_PATH} is not a tracked file at the base commit {base}",
@@ -262,9 +268,26 @@ def contract(workspace: Workspace, base: str) -> Contract:
     except ContractError as exc:
         raise NotReady(CONTRACT, f"the contract file {CONTRACT_PATH} does not validate: {exc}",
                        f"correct each named key in {CONTRACT_PATH} on the default branch") from exc
-    if workspace.tracked_path(base, parsed.verify_skill) != "file":
-        raise NotReady(VERIFY_SKILL, f"the verify skill {parsed.verify_skill} that the contract names is not a tracked regular file at the base commit {base}",
-                       f"commit the repository's verify skill at {parsed.verify_skill}, or set verify_skill to the tracked skill's path")
+    try:
+        workspace.verify_skill_tree(base, parsed.verify_skill)
+    except InvalidVerifySkill as exc:
+        raise NotReady(VERIFY_SKILL, str(exc), VERIFY_SKILL.how) from exc
+    for field, command in (("check", parsed.check), ("mutation.command", parsed.mutation.command),
+                           ("production_check.command", parsed.production_check.command)):
+        fix = f"commit the script under .foreman/ and name its literal path in {field}"
+        try:
+            words = shlex.split(command)
+        except ValueError as exc:
+            raise NotReady(COMMAND_SCRIPTS, f"{field} has invalid shell quoting in {command!r}: {exc}", fix) from exc
+        found = False
+        for word in words:
+            path = word.removeprefix("./")
+            kind = workspace.tracked_path(base, path)
+            if kind in ("symlink", "submodule") or (kind == "file" and not under_directory(path, FOREMAN_DIRECTORY)):
+                raise NotReady(COMMAND_SCRIPTS, f"{field} names {word!r}, which is not a tracked regular file under .foreman/ at {base}", fix)
+            found |= kind == "file"
+        if not found:
+            raise NotReady(COMMAND_SCRIPTS, f"{field} has no literal tracked script path under .foreman/ in {command!r} at {base}", fix)
     return parsed
 
 

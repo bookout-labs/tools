@@ -140,16 +140,6 @@ def target_skills(workspace: str, path: str) -> list[Path]:
     return list(found.values())
 
 
-def verify_skill(state: "DeliveryState", workspace: Workspace) -> str | None:
-    """The contract's verify skill as the pinned base tracks it, so a PR that edits the skill never changes what Verify follows."""
-    path = state["checks"].verify_skill
-    text = workspace.tracked_file(state["run"].base_sha, path) if path else None
-    try:
-        return text.decode("utf-8") if text is not None else None
-    except UnicodeDecodeError as exc:
-        raise TargetSkillUnreadable(f"The verify skill {path} at the pinned base is not UTF-8 text.") from exc
-
-
 def stage_methods(stage: str, state: "DeliveryState", root: Path, workspace: Workspace) -> tuple[str, list[str], list[str]]:
     from foreman.stages import STAGES, VERIFY_SKILL
 
@@ -161,11 +151,18 @@ def stage_methods(stage: str, state: "DeliveryState", root: Path, workspace: Wor
             continue
         method = rule.skill
         if method == VERIFY_SKILL:
-            if (skill := verify_skill(state, workspace)) is not None:
-                path = state["checks"].verify_skill
+            path, base = state["checks"].verify_skill, state["run"].base_sha
+            if path and (copy := workspace.pin_verify_skill(base, path)) is not None:
+                entry = copy / path
+                try:
+                    skill = entry.read_text(encoding="utf-8")
+                except (OSError, UnicodeError) as exc:
+                    raise TargetSkillUnreadable(f"The verify skill {path} at {base} could not be read as UTF-8: {exc}") from exc
                 methods.append(path)
-                instructions.append(f"Follow the repository's verify skill, {path} at the pinned base {state['run'].base_sha}, "
-                                    f"to verify the change. Its full text follows.\n{skill}")
+                roots.append(str(entry.parent))
+                instructions.append(f"Follow {path} at the pinned base {base}. The read-only entry point is {entry}. "
+                                    f"Open its recipes and helpers relative to {entry.parent}. Use the published checkout "
+                                    f"for references outside that directory. The entry point's full text follows.\n{skill}")
             continue
         if method.kind == "target_skill":
             checkout = state["run"].workspace

@@ -27,7 +27,7 @@ import yaml
 from foreman.check_output import CheckEvidence, CheckOutput, check_reports
 from foreman.container import (CheckLog as CheckLog, ContainerHost, ContainerSpec, ContainerUnavailable as ContainerUnavailable,
                                DockerHost, Mount, SETUP_SECONDS, SetupFailed as SetupFailed, TimedOut as TimedOut, ended as ended)
-from foreman.contract import CONTRACT_PATH, Contract, parse_contract
+from foreman.contract import CONTRACT_PATH, Contract, parse_contract, verify_directory
 from foreman.contracts import InvalidOutput
 from foreman.credentials import CredentialFailure, COMMAND_TIMEOUT, credentials, failure, git_auth, validate_remote
 from foreman.redaction import redact, register_test_values
@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from foreman.github import GitRead
 
 FULL_SHA = re.compile(r"[0-9a-fA-F]{40}")
+VERIFY_SKILL_MOUNT = "verify-skill"
 # How often a health command is asked again while its service comes up.
 HEALTH_INTERVAL_SECONDS = 1
 CommitSHA = NewType("CommitSHA", str)
@@ -65,6 +66,10 @@ def head_mismatch_detail(observed: str, verified: str) -> str:
 
 class WorkspaceError(RuntimeError):
     pass
+
+
+class InvalidVerifySkill(WorkspaceError):
+    """The pinned verify skill directory cannot be supplied to a worker."""
 
 
 class ImplementationRejected(WorkspaceError):
@@ -329,6 +334,8 @@ class Workspace(Protocol):
     def push(self, branch: str, repo: str) -> None: ...
     def tracked_path(self, base: str, path: str) -> PathKind | None: ...
     def tracked_file(self, base: str, path: str) -> bytes | None: ...
+    def verify_skill_tree(self, base: str, entry: str) -> dict[str, bool]: ...
+    def pin_verify_skill(self, base: str, entry: str) -> Path | None: ...
     def fetch_commit(self, revision: str) -> None: ...
     def contains_commit(self, base: str, commit: str) -> bool: ...
     def review_diff(self, base: str, head: str) -> ReviewDiff: ...
@@ -463,11 +470,16 @@ class LiveWorkspace:
         register_test_values(values.values())
         # Each related repository's checkout, pinned at admission, is mounted read-only with its Git directory (item 4).
         related = [(item, self._related_root(item.repository)) for item in contract.related_repositories]
-        mounts = (Mount(checkout), Mount(self._common_dir(checkout), read_only=True), *((Mount(self.scratch),) if self.scratch else ()),
-                  *(mount for _, root in related for mount in (Mount(root, read_only=True), Mount(self._common_dir(root), read_only=True))))
+        mounts = [Mount(checkout), Mount(self._common_dir(checkout), read_only=True)]
         if self.scratch:
             self.scratch.mkdir(parents=True, exist_ok=True)
-        name = self.containers.create(ContainerSpec(self._label, contract.image, checkout, mounts, values), deadline - time.monotonic())
+            mounts.append(Mount(self.scratch))
+            if checkout == self.root:
+                skill_root = self.scratch / VERIFY_SKILL_MOUNT
+                skill_root.mkdir(exist_ok=True)
+                mounts.append(Mount(skill_root, read_only=True))
+        mounts.extend(mount for _, root in related for mount in (Mount(root, read_only=True), Mount(self._common_dir(root), read_only=True)))
+        name = self.containers.create(ContainerSpec(self._label, contract.image, checkout, tuple(mounts), values), deadline - time.monotonic())
         try:
             # The container host shares only some host paths, such as the home directory under colima. Docker refuses a path
             # it cannot see, or mounts it empty.
@@ -636,6 +648,53 @@ class LiveWorkspace:
             return None
         return self._git("--no-replace-objects", "cat-file", "blob", f"{base}:{path}")
 
+    def verify_skill_tree(self, base: str, entry: str) -> dict[str, bool]:
+        """The regular files in the pinned skill directory, keyed by path with their executable bit."""
+        directory = verify_directory(entry)
+        if not directory:
+            raise InvalidVerifySkill(f"the verify skill {entry} must be in a dedicated directory below the checkout root")
+        if self.tracked_path(base, entry) != "file":
+            raise InvalidVerifySkill(f"the verify skill {entry} that the contract names is not a tracked regular file at the base commit {base}")
+        listing = self._git("--no-replace-objects", "--literal-pathspecs", "ls-tree", "-rz", "--full-tree", base, "--", directory)
+        files: dict[str, bool] = {}
+        for record in filter(None, listing.split(b"\0")):
+            metadata, _, name = record.partition(b"\t")
+            mode = metadata.split(b" ", 1)[0]
+            path = os.fsdecode(name)
+            if TREE_MODES[mode] != "file":
+                raise InvalidVerifySkill(f"the verify skill directory contains {path}, a tracked {TREE_MODES[mode]} at {base}")
+            files[path] = mode == b"100755"
+        return files
+
+    def pin_verify_skill(self, base: str, entry: str) -> Path:
+        """Materialize the pinned skill atomically in the run's read-only container mount."""
+        if self.scratch is None:
+            raise InvalidVerifySkill("Verify needs the run's scratch directory for its pinned skill.")
+        mount = self.scratch.resolve() / VERIFY_SKILL_MOUNT
+        root = mount / base
+        try:
+            if not root.exists():
+                files = self.verify_skill_tree(base, entry)
+                mount.mkdir(parents=True, exist_ok=True)
+                with TemporaryDirectory(dir=mount) as temp:
+                    export = Path(temp) / "tree"
+                    for path, executable in files.items():
+                        blob = self.tracked_file(base, path)
+                        if blob is None:
+                            raise InvalidVerifySkill(f"The pinned verify skill file {path} is missing at {base}.")
+                        copy = export / path
+                        copy.parent.mkdir(parents=True, exist_ok=True)
+                        copy.write_bytes(blob)
+                        copy.chmod(0o555 if executable else 0o444)
+                    for directory in export.rglob("*"):
+                        if directory.is_dir():
+                            directory.chmod(0o555)
+                    export.rename(root)
+            root.chmod(0o555)
+        except OSError as exc:
+            raise InvalidVerifySkill(f"Could not copy the verify skill {entry} at {base}: {exc}") from exc
+        return root
+
     def fetch_commit(self, revision: str) -> None:
         if commit_sha(revision) is None:
             raise WorkspaceError(f"Expected a full drawing commit SHA, got {revision!r}.")
@@ -707,6 +766,9 @@ class LiveWorkspace:
         with self._shared():
             self._git("worktree", "remove", str(self.root), cwd=self.clone)
         if self.scratch is not None and self.scratch.exists():
+            for directory in (self.scratch / VERIFY_SKILL_MOUNT).rglob("*"):
+                if directory.is_dir() and not directory.is_symlink():
+                    directory.chmod(0o755)
             shutil.rmtree(self.scratch)
         return True
 

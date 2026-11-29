@@ -191,11 +191,14 @@ class CodexQuotaResumeTests(PublicationFixture):
 
 class DispatchRecoveryTests(unittest.TestCase):
     def invoke(self, config, checkpoint, phase, limit="", wait=True):
-        bootstrap = f"import sys; sys.path.insert(0, {str(Path(__file__).parent.resolve())!r})\n"
+        tests = Path(__file__).parent.resolve()
+        bootstrap = f"import sys; sys.path[:0] = {[str(tests.parent), str(tests)]!r}\n"
+        checkout = checkpoint.parent / "checkout"
+        checkout.mkdir(parents=True, exist_ok=True)
         args = [sys.executable, "-c", bootstrap + SCRIPT, phase, str(checkpoint), config.pstack.model_dump_json(), limit]
         if not wait:
-            return subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        return subprocess.run(args, capture_output=True, text=True)
+            return subprocess.Popen(args, cwd=checkout, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        return subprocess.run(args, cwd=checkout, capture_output=True, text=True)
 
     def test_each_crash_point_reconciles_before_any_repeat(self):
         # Crash in the worker, after a durable result, after a committed quota, and before a quota is recorded.

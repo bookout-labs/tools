@@ -43,11 +43,17 @@ Doctor reads GitHub and the contract file at every admission, before any paid ca
 
 **How:** Commit .foreman/contract.yaml to the default branch with check, verify_skill, test_report, image, setup, secrets, start, production_check and mutation.
 
-### The verify skill exists at the contract's path
+### The verify skill is a tracked regular file below the checkout root and its directory contains only Git trees and regular files at the pinned base
 
 **Why:** Verify follows the repository's own skill to prove a change works.
 
-**How:** Commit the skill as a regular file at the path the contract's verify_skill names.
+**How:** Commit the entry point and its helpers as regular files in a dedicated directory and set verify_skill to the entry point.
+
+### Scripts named by check, mutation.command and production_check.command resolve to tracked regular files under .foreman/ at the pinned base
+
+**Why:** A feature candidate must run with the base's check, mutation and production check scripts.
+
+**How:** Commit the launchers under `.foreman/` and name their literal paths in the three contract commands. Doctor splits each command into shell tokens and requires at least one tracked launcher path per command. Doctor can't see imports or subprocesses.
 
 ## Full check
 

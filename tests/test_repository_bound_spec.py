@@ -18,7 +18,7 @@ from foreman.stage_output import SpecCandidate, StoredSlice, load_stored_slice
 from foreman.steps import spec as spec_step
 from foreman.workspace import LiveWorkspace
 from skill_fixture import fixture_skills
-from publication_fixture import VERIFY_SKILL_PATH
+from publication_fixture import VERIFY_SKILL_PATH, write_proof_launcher
 from test_runner import EMPTY_SLICE, FakeGitHub, FakeWorkspace, slice_body
 
 
@@ -67,6 +67,7 @@ class RepositoryBoundSpecTests(unittest.TestCase):
             if folder == self.tool:
                 (folder / "tool.py").touch()
             else:
+                write_proof_launcher(folder)
                 (folder / VERIFY_SKILL_PATH).parent.mkdir(parents=True)
                 (folder / VERIFY_SKILL_PATH).write_text("# Verify the index\n")
             git(folder, "add", ".")

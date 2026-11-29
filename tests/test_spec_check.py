@@ -70,6 +70,9 @@ class SpecCheckTests(unittest.TestCase):
                     clean({"files": [path]})
                 self.assertEqual(raised.exception.reason["kind"], "file_path")
                 self.assertIn(path, raised.exception.reason["detail"])
+            for path in (".foreman/new-check.sh", "verify/recipes/login.md", ".github/workflows/ci.yml"):
+                with self.subTest(path=path), self.assertRaisesRegex(InvalidSlicePlan, "own protected slice"):
+                    clean_slices([Slice.model_validate({**WORKER_SLICE, "files": [path]})], workspace, base, "verify/SKILL.md")
             first, second = {"title": "First"}, {"title": "Second", "depends_on": ["First"]}
             self.assertEqual([item["title"] for item in clean(second, first)], ["First", "Second"])
             for slices, kind in (((first, second, {"title": "Third", "depends_on": ["Fourth"]}), "unknown_dependency"),
@@ -407,7 +410,7 @@ class SpecCheckTests(unittest.TestCase):
     def test_a_protected_change_is_its_own_child_with_ready_and_the_feature_depends_on_it(self):
         """SC6: a plan that needs a check command change is a parent. Check routes it validated_parent, and file_children
         files the protected slice with Ready and the feature with a dependency on it, so the protected child runs first."""
-        ended, github = self.filed([".foreman/contract.yaml"])
+        ended, github = self.filed([".foreman/check.sh", ".claude/skills/verify-web/recipes/login.md"])
         self.assertEqual(ended["stop"], "children_filed")
         self.assertEqual([title for title, _, _ in github.created], ["Run the new suite in the check", "Save"])
         self.assertEqual(github.dependencies, {102: [101]})
@@ -426,8 +429,8 @@ class SpecCheckTests(unittest.TestCase):
 
     def test_the_draft_prompt_puts_a_protected_change_in_its_own_slice(self):
         drafted = " ".join(stage_text("spec").split())
-        self.assertIn("puts that change in its own slice, filed as its own issue that the feature slice depends on. File a CI "
-                      "workflow slice without Ready.", drafted)
+        self.assertIn("puts that change in its own protected slice. Name the individual files. File the slice as its own "
+                      "issue and make the feature depend on it. File a CI workflow slice without Ready.", drafted)
 
     def test_native_fixture_and_contradictions(self):
         raw = json.loads(Path("tests/fixtures/spec-check.json").read_text())

@@ -1094,9 +1094,9 @@ class PublicationTest(PublicationFixture):
 
         def run(workspace, command, seconds, log):
             code = real(workspace, command, seconds, log)
-            seen.extend([command] if command == CHECK else [])
+            seen.extend([command] if command == self.check else [])
             # Prepare's check at the base runs first, so the candidate's first check is the second.
-            if len(seen) == 2 and command == CHECK and not ran:
+            if len(seen) == 2 and command == self.check and not ran:
                 ran.append(command)
                 if move == "switch":
                     self.git("switch", "-q", "-c", "moved")
@@ -1773,7 +1773,8 @@ class AttemptContainerTest(PublicationFixture):
         workspace.prepare_container(base=self.git("rev-parse", "HEAD"), log=None)
         (_, spec), = self.containers.specs.items()
         common = (self.checkout / ".git").resolve()
-        self.assertEqual(spec.mounts, (Mount(self.checkout), Mount(common, read_only=True), Mount(scratch)))
+        self.assertEqual(spec.mounts, (Mount(self.checkout), Mount(common, read_only=True), Mount(scratch),
+                                       Mount(scratch / "verify-skill", read_only=True)))
         self.assertTrue(scratch.is_dir())
         # A second use in the same process finds the container running and builds none.
         workspace.prepare_container(base=self.git("rev-parse", "HEAD"), log=None)
@@ -1841,15 +1842,17 @@ class WeakenedChecksTest(PublicationFixture):
 
     def setUp(self):
         super().setUp()
-        (self.checkout / "check.sh").write_text(WEAKENED_CHECK)
+        self.script = ".foreman/check.sh"
+        (self.checkout / self.script).write_text(WEAKENED_CHECK)
         (self.checkout / ".gitignore").write_text("reports/\n")
         (self.checkout / "cases").mkdir()
         for name in ("kept", "old"):
             (self.checkout / "cases" / f"{name}.t").write_text("always\n")
-        self.git("add", "--", "check.sh", ".gitignore", "cases")
+        self.git("add", "--", self.script, ".gitignore", "cases")
         self.git("commit", "-qm", "Check")
-        self.set_contract("sh check.sh")
+        self.set_contract(f"sh {self.script}")
         self.builds: list[tuple[str, int]] = []
+        self.writes: list[str] = []
 
     def deliver(self, item, *rounds, fixtures=()):
         """Run the issue with the slice. The builder's nth call makes the nth round's edits, then the real edit."""
@@ -1858,6 +1861,7 @@ class WeakenedChecksTest(PublicationFixture):
 
         def handler(node, model, state, instruction):
             if node == "implement_tests":
+                self.writes.append(ChecksState.model_validate(state["checks"]).failure_output)
                 (self.checkout / "accept").mkdir(exist_ok=True)
                 (self.checkout / "accept/once.t").write_text("needs-items\n")
                 paths = ["accept/once.t"]
@@ -1917,7 +1921,7 @@ class WeakenedChecksTest(PublicationFixture):
                 self.assert_weakened_once(self.deliver(EMPTY_SLICE, weaken, restore), *evidence)
 
     def test_a_passing_check_that_writes_no_report_cannot_reuse_the_bases_report(self):
-        self.set_contract("test -f skip-report || sh check.sh")
+        self.set_contract(f"test -f skip-report || sh {self.script}")
         result = self.deliver(EMPTY_SLICE, self.write("skip-report"), lambda: (self.checkout / "skip-report").unlink())
         self.assert_weakened_once(result, "is missing in the candidate's report")
 
@@ -1950,9 +1954,42 @@ fi
     def test_a_test_writer_cannot_exempt_a_protected_file_as_a_fixture(self):
         tested = {**EMPTY_SLICE, "criteria": [{"text": "List each item.", "proof": {"kind": "test"}}]}
         result = self.deliver(tested, lambda: None, self.restore(VERIFY_SKILL_PATH), fixtures=[VERIFY_SKILL_PATH])
-        self.assertIn(f"{VERIFY_SKILL_PATH} is a protected file", self.builds[1][0])
+        self.assertIn(f"{VERIFY_SKILL_PATH} is a protected file", self.writes[1])
+        self.assertEqual(self.builds, [])
+        self.assertEqual(sum(ran.command == self.check for ran in self.containers.ran), 1)
         self.assertFalse(self.created)
         self.assertEqual(result["stop"], "failed_check_cap")
+
+    def test_a_renamed_check_script_is_rejected_before_the_candidate_check(self):
+        sibling = self.checkout / ".foreman-example/check.sh"
+        sibling.parent.mkdir()
+        check_path = self.checkout / self.script
+        def restore():
+            self.assertEqual(sum(ran.command == self.check for ran in self.containers.ran), 1)
+            sibling.rename(check_path)
+            sibling.write_text("same prefix, outside the protected directory\n")
+        result = self.deliver(EMPTY_SLICE, lambda: check_path.rename(sibling), restore)
+        self.assert_weakened_once(result, f"{self.script} is a protected file")
+        self.assertNotIn(".foreman-example/check.sh is", self.builds[1][0])
+
+    def test_a_protected_slice_runs_its_edited_script(self):
+        item = {**EMPTY_SLICE, "kind": "protected", "files": [self.script]}
+        result = self.deliver(item, self.write(self.script, "exit 42\n"))
+        self.assertEqual(result["stop"], "failed_check_cap")
+        self.assertEqual(result["checks"].check_exit_code, 42)
+        self.assertEqual(self.created, [])
+
+    def test_confirmation_uses_the_protected_candidates_named_script_and_merge_sha(self):
+        path = ".foreman/confirm.sh"
+        self.write(path, "exit 1\n")()
+        self.git("add", path)
+        self.git("commit", "-qm", "Add confirmation script")
+        production = {"command": f'sh {path} "$1"', "not_deployed_exit": 3, "timeout_seconds": 60}
+        self.set_contract(production=json.dumps(production))
+        item = {**EMPTY_SLICE, "kind": "protected", "files": [path]}
+        result = self.deliver(item, self.write(path, f'test "$1" = {"e" * 40}\n'))
+        self.assertEqual(result["stop"], "merged", result.get("halt_detail"))
+        self.assertEqual(result["merge"].production_check.exit_code, 0)
 
     def test_IM7_a_listed_removed_test_may_be_missing(self):
         listed = {**EMPTY_SLICE, "removed_tests": [{"test": '["", ["check"], "cases", "old"]', "reason": "The view no longer has the old mode."}]}
@@ -1988,7 +2025,7 @@ fi
 
     def test_IM11_a_revert_deletes_exactly_its_merge_commits_tests_samples_no_mutation_and_publishes(self):
         # Every sampled line survives, so a sample of the revert's lines would return it to edit.
-        self.set_contract("sh check.sh", mutation='sed \'s/.*/{"line": "&", "id": "&", "result": "survived"}/\'')
+        self.set_contract(f"sh {self.script}", mutation='sed \'s/.*/{"line": "&", "id": "&", "result": "survived"}/\'')
         result = self.deliver(self.reverting(), lambda: (self.checkout / "cases/added.t").unlink())
         self.assertEqual(result["stop"], "merged", result.get("halt_detail"))
         # Prepare routed prepared without the acceptance test writer, edit accepted the removal and mutate sampled nothing.

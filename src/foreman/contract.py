@@ -13,15 +13,25 @@ import yaml
 
 from foreman.process_group import owned_group
 
-CONTRACT_PATH = ".foreman/contract.yaml"
+FOREMAN_DIRECTORY = ".foreman"
+CONTRACT_PATH = f"{FOREMAN_DIRECTORY}/contract.yaml"
 # GitHub runs a PR's own workflow version, so a change under this directory is never built by Foreman (protected_rule).
 WORKFLOWS_PATH = ".github/workflows/"
 
 
+def under_directory(path: str, directory: str) -> bool:
+    return path == directory or path.startswith(f"{directory}/")
+
+
+def verify_directory(verify_skill: str) -> str:
+    return verify_skill.rpartition("/")[0]
+
+
 def protected(path: str, verify_skill: str) -> bool:
-    """Whether a path is a protected file of the contract other than an accepted test (target.yaml protected_files). The
-    check command is the contract file's check line."""
-    return path in (CONTRACT_PATH, verify_skill) or path.startswith(WORKFLOWS_PATH)
+    """Whether a path is protected by the contract (accepted tests are tracked separately)."""
+    directory = verify_directory(verify_skill)
+    return (under_directory(path, FOREMAN_DIRECTORY) or under_directory(path, WORKFLOWS_PATH.rstrip("/"))
+            or path == verify_skill or bool(directory and under_directory(path, directory)))
 
 
 class ContractError(ValueError):
