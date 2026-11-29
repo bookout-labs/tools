@@ -12,7 +12,7 @@ from langgraph.types import interrupt
 
 from foreman.contract import CONTRACT_PATH, parse_contract, run_production_check
 from foreman.github import (MERGE_HOLD_VARIABLE, READY_LABEL, ForgeError, HandoffChanged, VariablesUnreadable, MergeNotArmed,
-                            QueueRejected, find_or_create_issue, merge_command, open_dependents)
+                            QueueRejected, find_or_create_issue, merge_command, open_dependents, reread)
 from foreman.outcomes import Halt, stopped
 from foreman.readiness import Escape, MergeReceipt, MergeState, MergeWait, Observation, ProductionCheckRun
 from foreman.review_round import ReviewRound, history
@@ -58,7 +58,7 @@ class Reviewed:
         assert issue is not None
         deadline = time.monotonic() + MERGEABILITY_SECONDS
         try:
-            while (observation := self.run.forge.readiness(repo, issue, branch, head)).outcome == "uncomputed" and (
+            while (observation := reread(lambda: self.run.forge.readiness(repo, issue, branch, head))).outcome == "uncomputed" and (
                     left := deadline - time.monotonic()) > 0:
                 time.sleep(min(REREAD_SECONDS, left))
         except ForgeError:
@@ -106,7 +106,7 @@ def arm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             return {"stop": "already_armed", "merge": saved_merge}
         # An arm that may have landed before an interruption is adopted once and never written again.
         try:
-            confirmed = forge.reconcile_merge(saved)
+            confirmed = reread(lambda: forge.reconcile_merge(saved))
         except QueueRejected as exc:
             return pull.repair(merge, str(exc))
         except HandoffChanged:
@@ -116,7 +116,7 @@ def arm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         else:
             return {"stop": "already_armed", "merge": merge.model_copy(update={"status": "armed", "receipt": confirmed.model_dump(mode="json")})}
     try:
-        hold = forge.variables(repo).get(MERGE_HOLD_VARIABLE)
+        hold = reread(lambda: forge.variables(repo)).get(MERGE_HOLD_VARIABLE)
     except VariablesUnreadable as exc:
         return pull.halt(merge, Halt.merge_held, f"could not read {MERGE_HOLD_VARIABLE}: {exc}")
     if hold:
@@ -174,7 +174,7 @@ def observe(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return pull.halt(merge, Halt.merge_not_armed, observation.detail())
     if observation.outcome == "head_changed":
         try:
-            if owned := forge.descends(repo, head, pr.head.sha):
+            if owned := reread(lambda: forge.descends(repo, head, pr.head.sha)):
                 merge = hand_fixes(merge, forge, repo, head, pr.head.sha)
         except ForgeError as exc:
             return pull.halt(merge, Halt.readiness_unavailable, f"GitHub could not compare {pr.head.sha} with {head}: {exc}")
@@ -197,7 +197,8 @@ def observe(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     else:
         # The queue tests the head on top of the latest base, so the head and queue entry bind the receipt now.
         try:
-            status = forge.reconcile_merge(MergeReceipt.model_validate(merge.receipt).model_copy(update={"base": pr.base.sha})).status
+            receipt = MergeReceipt.model_validate(merge.receipt).model_copy(update={"base": pr.base.sha})
+            status = reread(lambda: forge.reconcile_merge(receipt)).status
         except QueueRejected as exc:
             return pull.repair(merge, str(exc))
         except HandoffChanged as exc:
@@ -268,7 +269,7 @@ def release(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     children = {f"{repo}#{number}".casefold() for number in batch}
     try:
         released = list(dict.fromkeys(dependent for number in [issue, *batch]
-                                      for dependent in open_dependents(run.forge, repo, number)
+                                      for dependent in reread(lambda: open_dependents(run.forge, repo, number))
                                       if dependent.casefold() not in children))
     except ForgeError as exc:
         return Reviewed.halt(state.get("merge", MergeState()), Halt.readiness_unavailable, f"Dependent release could not read GitHub: {exc}")

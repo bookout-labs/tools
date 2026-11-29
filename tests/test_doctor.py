@@ -96,7 +96,7 @@ class Pinned(LiveWorkspace):
     def validate_origin(self, repo):
         pass
 
-    def pin_base(self, base):
+    def pin_base(self, base, *, observe=None):
         self.calls.append("pin_base")
         return self.base
 

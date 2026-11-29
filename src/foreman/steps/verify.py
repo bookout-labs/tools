@@ -4,7 +4,7 @@ from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from foreman.dispatch import DISPATCH
-from foreman.github import CommandTimedOut, ForgeError, owned_comments
+from foreman.github import CommandTimedOut, ForgeError, owned_comments, reread
 from foreman.outcomes import Halt, stopped
 from foreman.stage_output import VerifyState, spec_digest
 from foreman.state import DeliveryState, DeliveryUpdate
@@ -34,7 +34,7 @@ def drive(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             return {"stop": HEAD_MOVED, "checks": state["checks"].for_attempt()}
         if not before.clean or before.branch != work.branch:
             return stopped(Halt.dirty_worktree, "Verify needs the clean delivery branch at the published head.", "verify")
-        pr = run.forge.pull_request_for(state["run"].repo, work.branch)
+        pr = reread(lambda: run.forge.pull_request_for(state["run"].repo, work.branch))
         if pr is None:
             raise ForgeError("The delivery branch has no pull request.")
         if pr.headRefOid != head:
@@ -68,7 +68,7 @@ def drive(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
 def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     verify, work, repo = state.get("verify", VerifyState()), state.get("work", WorkState()), state["run"].repo
     try:
-        pr = run.forge.pull_request_for(repo, work.branch)
+        pr = reread(lambda: run.forge.pull_request_for(repo, work.branch))
     except ForgeError as exc:
         return stopped(Halt.git_failed, str(exc), "verify")
     if pr is None or pr.state != "OPEN":
@@ -80,8 +80,12 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     # Keyed by the run, PR, tested head and evidence, never by staleness, so a retry adopts the comment it posted.
     marker = (f"<!-- foreman-verify:{state['review'].review_run_id}:{pr.number}:{verify.tested_head}:"
               f"{spec_digest(verify.criteria)} -->")
+
+    def observe():
+        return owned_comments(run.forge, repo, pr.number, marker)
+
     try:
-        found = owned_comments(run.forge, repo, pr.number, marker)
+        found = reread(observe)
     except ForgeError as exc:
         return stopped(Halt.git_failed, f"The PR comments could not be read before posting: {exc}", "verify")
     if len(found) > 1:
@@ -89,16 +93,19 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     try:
         comment = run.forge.comment_issue(repo, pr.number, f"{lead}\n\n{results}", marker=marker,
                                           facts=(f"Tested head: {verify.tested_head}.",), existing=next(iter(found), None))
-    except CommandTimedOut as exc:
-        return stopped(Halt.publication_unreconciled, f"The evidence may have posted ({exc}). Foreman reconciles it by its marker.", "verify")
     except ForgeError as exc:
-        # A rejection counts only when a re-read confirms the comment is absent.
-        try:
-            found = owned_comments(run.forge, repo, pr.number, marker)
-        except ForgeError as unread:
-            return stopped(Halt.publication_unreconciled, f"The evidence post failed ({exc}) and could not be re-read ({unread}).", "verify")
-        if not found:
+        if exc.rejected:
             return stopped(Halt.publish_failed, str(exc), "verify")
+        if isinstance(exc, CommandTimedOut):
+            timeout = stopped(Halt.publication_unreconciled, f"The evidence may have posted ({exc}). Foreman reconciles it by its marker.", "verify")
+        else:
+            timeout = None
+        try:
+            found = reread(observe, lagging=(lambda comments: not comments) if exc.unanswered else None)
+        except ForgeError as unread:
+            return timeout or stopped(Halt.publication_unreconciled, f"The evidence post failed ({exc}) and could not be re-read ({unread}).", "verify")
+        if not found:
+            return timeout or stopped(Halt.publish_failed, str(exc), "verify")
         if len(found) != 1:
             return stopped(Halt.publication_unreconciled, "Multiple comments carry the saved evidence marker.", "verify")
         comment = found[0].id

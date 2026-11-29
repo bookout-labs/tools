@@ -18,7 +18,7 @@ from typing_extensions import override
 
 from foreman.check_output import ReportUnreadable
 from foreman.contract import CONTRACT_PATH, Contract, ContractError, parse_contract, run_production_check
-from foreman.github import READY_LABEL, AppInstallation, Forge, ForgeError, Permission
+from foreman.github import READY_LABEL, AppInstallation, Forge, ForgeError, GitHubRead, Permission, reread
 from foreman.state import StartSettings
 from foreman.usd import BudgetUsd, usd_text
 from foreman.workspace import (HEALTH_INTERVAL_SECONDS, CheckLog, ContainerUnavailable, RelatedCheckout, RelatedServiceFailed, SetupFailed, Workspace,
@@ -275,10 +275,10 @@ def contract_digest(workspace: Workspace, base: str) -> str:
     return hashlib.sha256(text).hexdigest()
 
 
-def pin_related(workspace: Workspace, forge: Forge, parsed: Contract) -> list[RelatedCheckout]:
+def pin_related(workspace: Workspace, forge: Forge, parsed: Contract, *, observe: GitHubRead | None = None) -> list[RelatedCheckout]:
     related: list[RelatedCheckout] = []
     for item in parsed.related_repositories:
-        branch = forge.default_branch(item.repository)
+        branch = observe(lambda: forge.default_branch(item.repository)) if observe else forge.default_branch(item.repository)
         try:
             related.append(workspace.check_out_related(item.repository, branch))
         except WorkspaceError as exc:
@@ -289,12 +289,13 @@ def pin_related(workspace: Workspace, forge: Forge, parsed: Contract) -> list[Re
     return related
 
 
-def full(workspace: Workspace, forge: Forge, repo: str, base: str, parsed: Contract, log: CheckLog | None) -> list[RelatedCheckout]:
+def full(workspace: Workspace, forge: Forge, repo: str, base: str, parsed: Contract, log: CheckLog | None, *,
+         observe: GitHubRead | None = None) -> list[RelatedCheckout]:
     """The full part at the base: each related repository checked out at its default-branch head, the contract's image built
     with its setup run and each related service started, the check, the mutation command with an empty sample, and the app
     started, when the contract names a start, until its health command answers within start.timeout_seconds, then the
     production check against the base. The container is removed when the app's check ends."""
-    related = pin_related(workspace, forge, parsed)
+    related = pin_related(workspace, forge, parsed, observe=observe)
     fixes = {IMAGE: f"make the image {parsed.image!r} available to docker on the Foreman host, or correct image in {CONTRACT_PATH}",
              CHECK: f"make {parsed.check!r} pass on the default branch",
              MUTATION: f"make {parsed.mutation.command!r} exit 0 for an empty list on the default branch"}
@@ -373,7 +374,7 @@ def admitted(workspace: Workspace, forge: Forge, repo: str, base: str, greens: G
     parsed = contract(workspace, base)
     digest = contract_digest(workspace, base)
     if greens.green(repo, digest):
-        return parsed, pin_related(workspace, forge, parsed)
-    related = full(workspace, forge, repo, base, parsed, log)
+        return parsed, pin_related(workspace, forge, parsed, observe=reread)
+    related = full(workspace, forge, repo, base, parsed, log, observe=reread)
     greens.record(repo, digest)
     return parsed, related

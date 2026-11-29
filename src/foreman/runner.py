@@ -33,7 +33,7 @@ from foreman.adapters import Outcome
 from foreman.dispatch import Handler
 from foreman.doctor import REFUSALS, GreenChecks, NotReady, ReadFailed, repository
 from foreman.skill_rules import SkillMissing
-from foreman.github import Forge, ForgeError, human_comment_records, human_comments
+from foreman.github import Forge, ForgeError, human_comment_records, human_comments, reread
 from foreman.report import Running, run_report
 from foreman.scorers import Ask, score_run
 from foreman.stage_output import GateReply, HumanAnswer, HumanPrompt, SpecCandidate, parse_output
@@ -808,7 +808,7 @@ def run_live_delivery(
                     login = start.human_login
                     stop, failure = settle_cancellation(
                         saved_values, client, step, lambda: read_stop(client, login, repo, issue)[0],
-                        merging=stage == "merge")
+                        merging=stage == "merge", observe=reread)
                     if failure is not None:
                         _, exc = failure
                         code = Halt.readiness_unavailable if stage == "merge" else Halt.git_failed

@@ -103,6 +103,7 @@ class PublicationFixture(unittest.TestCase):
 
     def reset_fixture(self, check=CHECK):
         self.fixture.close()
+        self.lag_wait = self.fixture.enter_context(patch("foreman.github.sleep"))
         # GitHub is faked below the App's credentials, so the App's installation is too.
         self.fixture.enter_context(patch.object(LiveForge, "app_installation", return_value="installed"))
         self.fixture.enter_context(patch.object(LiveForge, "app_subscription", return_value=SUBSCRIBED))

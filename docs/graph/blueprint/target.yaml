@@ -174,6 +174,13 @@ rules:
   prompts: Load the target prompt as the complete worker instructions. Supply separately the inputs the procedure names, and nothing else from the run. The login and caps saved at the run's last start are in no procedure's inputs. Each procedure's context list describes what those inputs and the checkouts hold for that worker. It names nothing further that the worker is given. Deploy the prompt by replacing the runtime file.
   skills: Load each skill whole at its pinned commit (item 5). No skill is cut to a line range.
   publication_halt: publication_unreconciled
+  github_read_before_halt: >-
+    Before a saved halt caused solely by a GitHub read that gives no response or a server error, or by an observation
+    that does not yet confirm Foreman's own write, wait thirty seconds and make that read once more. If it confirms the
+    result, continue from that result.
+    Otherwise use the existing halt. A definitive answer, including a refusal or a missing required object, takes its
+    existing route immediately. Rate limits and the existing mergeability check keep their own handling. The runner's
+    start and wake reports have no saved halt. Never repeat a write to make the re-read.
   paths: >-
     A slice's file list is advisory (item 6). Each listed existing path must name a Git-tracked regular file in the pinned
     target_checkout tree. A listed path may be absent when the slice adds the file. Reject absolute paths, traversal, directories

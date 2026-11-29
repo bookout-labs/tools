@@ -18,7 +18,7 @@ from foreman.config import load_config
 from foreman.contract import CONTRACT_PATH
 from foreman.dry_run import ScriptHandler, SCRIPTED_USAGE
 from foreman.redaction import redact
-from foreman.github import BOT_LOGIN, CLOSE_MARKER, LiveForge
+from foreman.github import BOT_LOGIN, CLOSE_MARKER, ForgeError, LiveForge
 from foreman.delivery import LiveRun
 from foreman.stage_output import Slice, merge_marker
 from foreman.state import ChecksState
@@ -175,6 +175,40 @@ class PublicationTest(PublicationFixture):
                 self.assertEqual(result["stop"], "git_failed")
                 self.assertEqual(LiveWorkspace(self.checkout).inspect(), before)
                 self.assertEqual(self.git("for-each-ref", "--format=%(refname)", self.ref), "")
+
+    def test_admission_re_reads_an_unanswered_base_fetch_once(self):
+        for responses, stop, waits in (([502, None], "merged", 1),
+                                       ([502, 502], "git_failed", 1),
+                                       ([403], "git_failed", 0)):
+            with self.subTest(responses=responses):
+                self.reset_fixture()
+                base = self.advance_origin()
+                fetches = []
+                pin_base = LiveWorkspace.pin_base
+
+                def run(command, **kwargs):
+                    if command[0] == "git" and "--refmap=" in command:
+                        status = responses[len(fetches)]
+                        fetches.append(status)
+                        if status is not None:
+                            return subprocess.CompletedProcess(command, 128, b"", f"fatal: HTTP {status}".encode())
+                    return self.subprocess(command, **kwargs)
+
+                def pin(workspace, branch, *, observe=None):
+                    with patch("foreman.workspace.subprocess.run", side_effect=run):
+                        return pin_base(workspace, branch, observe=observe)
+
+                with patch.object(LiveWorkspace, "pin_base", pin):
+                    result = self.walk()
+                self.assertEqual(result["stop"], stop, result.get("halt_detail"))
+                self.assertEqual(fetches, responses)
+                self.assertEqual([call.args for call in self.lag_wait.call_args_list], [(30,)] * waits)
+                if stop == "merged":
+                    self.assertEqual(result["run"].base_sha, base)
+                else:
+                    self.assertEqual(result["path"], ["admit"])
+                    self.assertFalse(result.get("attempts"))
+                    self.assertEqual(self.created, [])
 
     def test_a_file_the_worker_deletes_is_committed_and_published(self):
         (self.checkout / "obsolete.md").write_text("old\n")
@@ -708,6 +742,56 @@ class PublicationTest(PublicationFixture):
         mutation.assert_called_once()
         self.assertEqual(result.get("merge", MergeState()).status, "merged")
         self.assertEqual(self.created, [failed.get("work", WorkState()).head_sha])
+
+    def test_publication_waits_for_a_pr_or_its_checked_head_without_opening_again(self):
+        for readings, stop, waits in (
+            ([None, "confirmed"], "merged", 1),
+            ([None, None], "publication_unreconciled", 1),
+            (["stale", "confirmed"], "merged", 1),
+            (["stale", None], "publication_unreconciled", 1),
+            ([ForgeError("Missing PR", 404)], "publication_unreconciled", 0),
+        ):
+            with self.subTest(readings=readings):
+                self.reset_fixture()
+                real = LiveForge.pull_request_for
+                remaining = iter(readings)
+
+                def view(forge, repo, branch):
+                    if not self.created:
+                        return real(forge, repo, branch)
+                    reading = next(remaining, "confirmed")
+                    if isinstance(reading, ForgeError):
+                        raise reading
+                    if reading is None:
+                        return None
+                    pr = real(forge, repo, branch)
+                    return pr.model_copy(update={"headRefOid": "a" * 40}) if reading == "stale" else pr
+
+                with patch.object(LiveForge, "pull_request_for", view):
+                    result = self.walk()
+                self.assertEqual(result["stop"], stop, result.get("halt_detail"))
+                self.assertEqual(len(self.created), 1)
+                self.assertEqual([call.args for call in self.lag_wait.call_args_list], [(30,)] * waits)
+                self.assertEqual(list(remaining), [])
+
+    def test_publication_distinguishes_a_remote_read_failure_from_a_refusal(self):
+        for failures, stop, waits in (([502], "merged", 1),
+                                      ([502, 502], "publication_unreconciled", 1),
+                                      ([403], "publication_unreconciled", 0)):
+            with self.subTest(failures=failures):
+                self.reset_fixture()
+                remaining = iter(failures)
+
+                def run(command, **kwargs):
+                    if command[:2] == ["git", "ls-remote"] and "--get-url" not in command and (status := next(remaining, None)):
+                        return subprocess.CompletedProcess(command, 128, b"", f"fatal: HTTP {status}".encode())
+                    return self.subprocess(command, **kwargs)
+
+                with patch("foreman.workspace.subprocess.run", side_effect=run):
+                    result = self.walk()
+                self.assertEqual(result["stop"], stop, result.get("halt_detail"))
+                self.assertEqual([call.args for call in self.lag_wait.call_args_list], [(30,)] * waits)
+                self.assertEqual(list(remaining), [])
 
     def test_crash_windows_resume_without_duplicate_completed_work(self):
         cases = (
@@ -1364,10 +1448,10 @@ class BaseMergeRecoveryTest(BaseMergeFixture):
         edit, _ = self.builder({"items.txt": "main\n"}, lambda: self.fail("No worker runs when the merge cannot start"))
         original = LiveWorkspace.base_head
 
-        def rewound(workspace, base):
+        def rewound(workspace, base, *, observe=None):
             if self.published_heads:
                 self.git("--git-dir", str(self.remote), "update-ref", f"refs/heads/{self.base}", pinned)
-            return original(workspace, base)
+            return original(workspace, base, observe=observe)
         with patch.object(LiveWorkspace, "base_head", rewound):
             result = self.walk(model_edit=edit, reviews=["approve", "approve"])
         self.assertEqual((result["stop"], result["path"][-1]), ("git_failed", "prepare"), result.get("halt_detail"))

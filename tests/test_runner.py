@@ -146,7 +146,7 @@ class FakeWorkspace(LiveWorkspace):
     def validate_origin(self, repo):
         pass
 
-    def pin_base(self, base):
+    def pin_base(self, base, *, observe=None):
         return self.current.head
 
     def base_head(self, base):
@@ -383,7 +383,7 @@ class FakeGitHub:
         opened = self.opened.get(branch)
         return opened.model_copy(update={"headRefOid": self.branches.get(branch, HEAD)}) if opened else None
 
-    def close_pull_request(self, repo, number, comment):
+    def close_pull_request(self, repo, number, comment, *, observe=None):
         self._fail("close_pull_request", after_write=False)
         self.pr_closes.append((repo, number, comment))
         for branch, opened in self.opened.items():
@@ -575,7 +575,7 @@ class FakeGitHub:
             for dependent, blockers in self.dependencies.items() if number in blockers
         ]
 
-    def ensure_label(self, repo, name, color):
+    def ensure_label(self, repo, name, color, *, observe=None):
         if name not in self.created_labels:
             self.created_labels.append(name)
 
@@ -2546,12 +2546,14 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
 
     def test_link_failure_leaves_child_blocked_and_parent_retry_repairs_it(self):
         self.github = FakeGitHub(["Ready"])
-        with patch.object(self.github, "add_blocker", side_effect=CommandTimedOut("gh api")):
+        with (patch.object(self.github, "add_blocker", side_effect=CommandTimedOut("gh api")),
+              patch("foreman.github.sleep") as sleep):
             halted = self.walk([{"triage": "plan"}, {
                 "spec": "Plan", "spec_gate": "ready", "slices": [CONSUMER, {**BUILDER, "kind": "protected", "files": [CONTRACT_PATH]}],
             }])
             self.assertEqual(halted["stop"], "publication_unreconciled")
             self.assertEqual(halted["halt_detail"], "GitHub does not show #101 blocking #102.")
+            sleep.assert_called_once_with(30)
             self.assertEqual(self.github.release_labels(), [])
             self.github.issue_labels[102].append("Ready")
             self.assertEqual(self.walk([], issue=102)["halt_detail"], "Planned blocker links are missing.")
@@ -4040,10 +4042,10 @@ class WakeTest(unittest.TestCase):
                 close(repo, int(command[2].rsplit("/", 1)[1]), texts[-1])
             return json.dumps([[]] if "comments?per_page=100" in line else {"state": "closed"})
 
-        def closing(repo, number, text):
+        def closing(repo, number, text, *, observe=None):
             texts.append(text)
             with patch.object(LiveForge, "_run_command", side_effect=reply):
-                LiveForge().close_pull_request(repo, number, text)
+                LiveForge().close_pull_request(repo, number, text, observe=observe)
         self.enterContext(patch.object(github, "pull_request_for", side_effect=lambda *a: log.append("read PR") or pull_request_for(*a)))
         self.enterContext(patch.object(github, "issue_comment_records",
                                        side_effect=lambda *a: log.append("read issue") or issue_comment_records(*a)))

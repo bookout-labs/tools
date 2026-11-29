@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from html import escape
 import re
+from subprocess import TimeoutExpired
 import textwrap
 
 from langgraph.graph import END, StateGraph
@@ -13,7 +14,7 @@ from foreman.config import family
 from foreman.contract import CONTRACT_PATH
 from foreman.dispatch import DISPATCH
 from foreman.finding import describe_weight
-from foreman.github import ForgeError, PublishedPullRequest
+from foreman.github import ForgeError, PublishedPullRequest, reread
 from foreman.outcomes import Halt, stopped
 from foreman.proof import batch_tests, digest, needs_tests, recorded_batch_tests, rejected, survived, weakened
 from foreman.redaction import redact
@@ -296,6 +297,12 @@ def publish(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return (pr is not None and pr.state == "OPEN" and not pr.isCrossRepository and pr.headRefName == branch
                 and pr.baseRefName == base and all(reference in pr.body.splitlines() for reference in references))
 
+    def read_pr() -> PublishedPullRequest | None:
+        return forge.pull_request_for(repo, branch)
+
+    def stale(pr: PublishedPullRequest | None) -> bool:
+        return pr is not None and owned(pr) and pr.headRefOid != head
+
     try:
         local = workspace.inspect()
     except WorkspaceError as exc:
@@ -306,10 +313,10 @@ def publish(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return stopped(Halt.publish_failed, "Restore the clean delivery branch at its checked commit before publishing.", "publish")
     try:
         # A write from an interrupted attempt may have landed, so an unreadable observation stays unresolved.
-        remote = workspace.remote_head(branch)
+        remote = reread(lambda: workspace.remote_head(branch))
         # The attempt parent and its ancestors fast-forward. Any other remote head moved.
         moved = remote is not None and remote not in {work.attempt_head, head} and not workspace.contains_commit(head, remote)
-        pr = forge.pull_request_for(repo, branch) if moved else None
+        pr = reread(read_pr) if moved else None
     except (WorkspaceError, ForgeError) as exc:
         return stopped(Halt.publication_unreconciled, f"The remote branch or pull request could not be read ({exc}).", "publish")
     if moved:
@@ -331,13 +338,14 @@ def publish(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             workspace.push(branch, repo)
         except WorkspaceError as exc:
             try:
-                remote = workspace.remote_head(branch)
+                remote = reread(lambda: workspace.remote_head(branch),
+                                lagging=(lambda sha: sha != head) if isinstance(exc.__cause__, TimeoutExpired) else None)
             except WorkspaceError:
                 return stopped(Halt.publication_unreconciled, f"The push failed ({exc}) and the remote branch could not be read.", "publish")
             if remote != head:
                 return stopped(Halt.publish_failed, str(exc), "publish")
     try:
-        pr = forge.pull_request_for(repo, branch)
+        pr = reread(read_pr, lagging=stale)
     except ForgeError as exc:
         return stopped(Halt.publication_unreconciled, f"The pull request could not be read ({exc}).", "publish")
     if pr is None:
@@ -351,9 +359,11 @@ def publish(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             forge.open_pull_request(repo, branch, base, title, body)
             error = None
         except ForgeError as exc:
+            if exc.rejected:
+                return stopped(Halt.publish_failed, str(exc), "publish")
             error = exc
         try:
-            pr = forge.pull_request_for(repo, branch)
+            pr = reread(read_pr, lagging=lambda seen: stale(seen) or (seen is None and (error is None or error.unanswered)))
         except ForgeError as exc:
             return stopped(Halt.publication_unreconciled, f"The pull request could not be observed after opening it ({error or exc}).", "publish")
         if pr is None:

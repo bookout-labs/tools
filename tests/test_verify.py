@@ -69,7 +69,7 @@ class Forge:
     def ready_labeled_at(self, repo, number):
         return None
 
-    def close_pull_request(self, repo, number, comment):
+    def close_pull_request(self, repo, number, comment, *, observe=None):
         self.closes.append((repo, number, comment))
         self.heads = [pr(state="CLOSED")]
 
@@ -323,7 +323,9 @@ class VerifyTest(unittest.TestCase):
     def test_vf4_timeout_is_unreconciled_and_a_retry_adopts_the_marker(self):
         run = stage(Forge(error=CommandTimedOut("slow")))
         driven = state(verify=VerifyState(outcome="driven", tested_head=HEAD, criteria=[CRITERION]))
-        self.assertEqual(verify.post(driven, run)["halt"], "publication_unreconciled")
+        with patch("foreman.github.sleep") as sleep:
+            self.assertEqual(verify.post(driven, run)["halt"], "publication_unreconciled")
+            sleep.assert_called_once_with(30)
         run.forge.error = None
         verify.post(driven, run)
         verify.post(driven, run)
@@ -341,6 +343,16 @@ class VerifyTest(unittest.TestCase):
         self.assertTrue(adopted["verify"].evidence_url.endswith("#issuecomment-91"))
         landed.posted.append(landed.posted[0])
         self.assertEqual(verify.post(driven, stage(landed))["halt"], "publication_unreconciled")
+
+    def test_vf4_lagging_read_adopts_a_timed_out_evidence_post(self):
+        driven = state(verify=VerifyState(outcome="driven", tested_head=HEAD, criteria=[CRITERION]))
+        forge = Forge(error=CommandTimedOut("slow"), lands=True, reads=[None, ForgeError("Bad gateway", 502), None])
+        with patch("foreman.github.sleep") as sleep:
+            update = verify.post(driven, stage(forge))
+        sleep.assert_called_once_with(30)
+        self.assertEqual(update["stop"], "failed")
+        self.assertTrue(update["verify"].evidence_url.endswith("#issuecomment-91"))
+        self.assertEqual(len(forge.posted), 1)
 
     def test_vf4_reads_the_comment_list_once_on_success(self):
         forge = LiveForge()
