@@ -253,9 +253,11 @@ def resumes_on_ready(saved: CheckpointTuple) -> bool:
     under the run's lock, a run that has not ended, is not halted and is neither paused at a gate nor waiting in merge has a
     step under way that no process runs, as after a host crash or a killed process."""
     values = saved.checkpoint["channel_values"]
+    if _pauses(saved):
+        return False
     if (halt := values.get("halt")) is not None:
         return halt in RESUMABLE_HALTS
-    return not _pauses(saved) and values.get("stop") not in RELEASED_STOPS
+    return values.get("stop") not in RELEASED_STOPS
 
 
 def open_run(checkpoint: Path, thread: str) -> OpenRun | None:
