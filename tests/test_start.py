@@ -375,8 +375,10 @@ class StartTest(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             for issue in ("8", "9"):
                 self.assertEqual(main(["start", "--repo", "Example/Engine", "--issue", issue], checkpoint=self.store), 0)
-        self.assertEqual([(kwargs["issue"], kwargs["run"].workspace.root) for kwargs in seen], [
-            (8, self.root.resolve()), (9, (state_home / "foreman").resolve() / "runs" / "example" / "engine" / "9")])
+        resumed, new = (kwargs["run"].workspace.root for kwargs in seen)
+        self.assertEqual(resumed, self.root.resolve())
+        self.assertEqual(new.parent, (state_home / "foreman/runs/example/engine").resolve())
+        self.assertTrue(new.name.startswith("9-"))
 
     def test_a_start_saves_in_the_store_the_smoke_watches(self):
         state_home, seen = self.root / "state", []
