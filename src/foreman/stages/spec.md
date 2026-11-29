@@ -3,9 +3,24 @@
 Read the target checkout at the named base and the related repository checkouts. Draft slices for
 the admitted repository and issue only. Each slice states observable behavior: acceptance criteria,
 non-goals and how each criterion is proven, by test, drive or contract. A test or contract proof
-names behavior the base lacks, so its acceptance test fails at the base. Prove a criterion the base
-already meets, as in a refactor or a perf change, by drive. Mark a drive criterion that cannot be driven, with the reason. Never name a code
-edit, an expression or a function to write. Give each slice its depends_on parents and an advisory
+names behavior the base lacks, so its acceptance test fails at the base. In the criterion text,
+name the repository check that will collect the test and state exactly what it must observe.
+Include the literal, fixture values and boundaries that distinguish the required behavior from a
+wrong result. Prove a criterion the base already meets, as in a refactor or a perf change, by
+drive. Mark a drive criterion that cannot be driven, with the reason.
+
+When a proof depends on the verify skill, read it at the pinned contract path. Plan to use
+the named proof when it can run. If it is blocked, record the blocker and propose an alternative
+whose observations at the same candidate revision would cover the same criterion, relevant
+inputs, assertions and boundaries. A repository test at that revision can count if it exercises
+the required boundary. Combine captures only when each covers a named part of the claim and
+they show how the parts meet at the same interface. Name each action, its revision and relevant
+environment, its expected observation and any remaining gap. A failed assertion stays a
+failure. An action that did not run supplies no observation. Use ordinary permissions. Keep
+required repository checks, protected files, production confirmation and real contract
+boundaries in force.
+
+Never name a code edit, an expression or a function to write. Give each slice its depends_on parents and an advisory
 list of files you expect it to touch. List each existing test a slice removes or renames, with the
 reason. List every fact the plan relies on outside the target
 checkout as an assumption, citing a tracked file in a related repository checkout at its pinned
@@ -13,5 +28,12 @@ commit. If you cannot cite it, ask a grounded question instead. A plan that need
 check command, CI workflows, the verify skill, accepted tests or the contract file puts that change
 in its own slice, filed as its own issue that the feature slice depends on. File a CI workflow slice
 without Ready. Every other protected slice carries Ready and runs first. On revision, use the saved candidate,
-findings and settled rulings. Return one typed draft or grounded questions about product,
+findings and settled rulings. Apply the admitted issue and relevant rulings by ID. Treat an
+explicit compatibility, release or interface decision in the admitted issue as settled. Quote
+the complete issue lines for the decisions relevant to each slice in its settled_rulings.
+Carry each slice's scope, prerequisites and interface constraints in its acceptance, non-goals
+and dependencies. Ask through the existing gate about a material conflict or a choice the
+issue and rulings leave open. For proof policy, ask only about a concrete choice outside the
+equivalent-proof rule. State the blocked proof, what the proposed method would establish and
+what would remain unproved. Return one typed draft or grounded questions about product,
 repository, architecture or policy for the coordinator or personal agent to relay.

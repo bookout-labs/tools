@@ -88,7 +88,7 @@ class ChecksState(BaseModel, frozen=True, extra="forbid"):
                            failure_output=self.failure_output if self.verify in FAILED else "")
 
 
-SCHEMA_VERSION = 47
+SCHEMA_VERSION = 48
 
 
 def checkpoint_serializer() -> JsonPlusSerializer:

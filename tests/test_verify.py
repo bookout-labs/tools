@@ -301,6 +301,45 @@ class VerifyTest(unittest.TestCase):
         self.assertNotIn("review", [call["node"] for call in script.calls])
         self.assertEqual(result["verify"].outcome, "posted")
 
+    def test_vf7_and_vf8_route_equivalent_proof_on_observed_boundary_coverage(self):
+        blocker = "The combined engine-image turn was declined before it ran."
+        adapter = "The Python image adapter turn ran the routed command."
+        git_checks = "The pinned engine image ran the Git checks separately."
+        denials = "The native edit-profile capture confirmed the same command boundary and denials."
+        cases = (
+            ("passed", f"{adapter} {git_checks} {denials}"),
+            ("unverified", f"{adapter} {git_checks} The native capture used a different profile."),
+            ("unverified", f"{adapter} {git_checks} No capture ties the edit-profile boundary to those checks."),
+            ("unverified", f"{adapter} {denials} The declined turn produced no Git observation."),
+        )
+        for verdict, observation in cases:
+            with self.subTest(observation=observation):
+                script = ScriptHandler()
+                commands = []
+
+                def handler(node, model, state, instruction):
+                    outcome = script(node, model, state, instruction)
+                    if node == "verify":
+                        policy = " ".join(instruction.split())
+                        self.assertIn("parts meet at the same interface", policy)
+                        self.assertIn("A skipped, declined or unexecuted action supplies no observation.", policy)
+                        tested_head = outcome.output["tested_head"]
+                        for criterion in outcome.output["criteria"]:
+                            criterion.update(result=verdict, observation=f"At {tested_head}: {observation}", evidence=blocker)
+                    return outcome
+
+                result = walk(handler, commands=commands)
+                covered = verdict == "passed"
+                self.assertEqual(result["stop"], "merge_pending" if covered else "criterion_unverified")
+                self.assertEqual(any(call["node"] == "review" for call in script.calls), covered)
+                self.assertFalse(result["plan"].human_qa)
+                posted, = (json.loads(command[2])["body"] for command in commands if command[0] == "POST"
+                           and command[1].endswith("/comments") and "foreman-verify:" in command[2])
+                self.assertIn(f"Tested head: {result['work'].published_head}.", posted)
+                self.assertIn(f"- {verdict}:", posted)
+                self.assertIn(observation, posted)
+                self.assertIn(blocker, posted)
+
     def test_vf3_moved_head_posts_stale_evidence_then_returns_to_implement(self):
         run = stage(Forge(heads=[pr(MOVED)]))
         update = verify.post(state(verify=VerifyState(outcome="driven", tested_head=HEAD, criteria=[CRITERION])), run)
