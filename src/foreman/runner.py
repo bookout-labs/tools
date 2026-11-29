@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 import fcntl
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 import sqlite3
 from tempfile import TemporaryDirectory
 
@@ -37,9 +37,9 @@ from foreman.skill_rules import SkillMissing
 from foreman.github import Forge, ForgeError, human_comment_records, human_comments
 from foreman.report import Running, run_report
 from foreman.scorers import Ask, score_run
-from foreman.stage_output import GateReply, HumanAnswer, HumanPrompt, SpecCandidate, parse_output
+from foreman.stage_output import DispatchContinuation, GateReply, HumanAnswer, HumanPrompt, SpecCandidate, parse_output
 from foreman.status import Status, not_continued, refused, running, status_of, write_status
-from foreman.steps import SPEC_ENTRIES, STAGE_ENTRIES, TOO_LATE, is_escape, read_stop, resumed, settle_cancellation
+from foreman.steps import SPEC_ENTRIES, STAGE_ENTRIES, TOO_LATE, StepResume, is_escape, read_stop, resumed, settle_cancellation
 from foreman.workspace import WorkState, WorkspaceError, commit_sha, lock_file
 from foreman.worker import AttemptJournal, worker_lock
 
@@ -140,8 +140,8 @@ class AnswerError(RuntimeError):
     """An answer cannot be applied to this checkpoint's question."""
 
 
-def halted_step(graph: Graph, saved: StateSnapshot, stage: str, thread: str) -> str:
-    """Locate the saved input of the step that halted, along this run's checkpoint history."""
+def halted_step(graph: Graph, saver: SqliteSaver, saved: StateSnapshot, stage: str, thread: str) -> tuple[str, DispatchContinuation]:
+    """Locate the step that halted and recover its blocked dispatch, if any."""
     before = saved
     while before.parent_config is not None:
         before = graph.get_state(before.parent_config)
@@ -152,11 +152,22 @@ def halted_step(graph: Graph, saved: StateSnapshot, stage: str, thread: str) -> 
                 raise ValueError("Cannot resume a run with non-prefix attempt history.")
             for snapshot in graph.get_state_history(nested):
                 task = next((task for task in snapshot.tasks if is_dict(task.result) and task.result.get("halt")), None)
-                if task is not None:
+                if task is not None and is_dict(result := task.result):
                     if saved.values.get("halt") == Halt.criterion_unverified:
-                        return "verify.drive"
-                    return f"{stage}.{task.name}"
-    return ""
+                        return "verify.drive", {}
+                    continuation: DispatchContinuation = {}
+                    if result["halt"] == Halt.budget_exceeded and task.state is not None:
+                        # A step can invoke Dispatch several times. Its parent's checkpoint identifies all of those calls.
+                        parents = snapshot.config.get("configurable", {})["checkpoint_map"]
+                        calls = list(saver.list({"configurable": {"thread_id": thread}}, filter={"parents": parents}, limit=1))
+                        values = calls[0].checkpoint["channel_values"] if calls else {}
+                        attempts = values.get("attempts", [])
+                        if values.get("halt") == Halt.budget_exceeded and (
+                                not attempts or attempts[-1]["outcome"] not in {"interrupted", "budget_exhausted"}):
+                            continuation = cast(DispatchContinuation, {key: values[key] for key in (
+                                "plan", "fingerprint", "index", "followup") if key in values})
+                    return f"{stage}.{task.name}", continuation
+    return "", {}
 
 
 class IssueLocked(ValueError):
@@ -689,7 +700,7 @@ def run_live_delivery(
         early_status: Status | None = None
         # Reads, wakes and saved halts need no methods. Only a call into the graph can make a worker call.
         graph = compile_delivery(reporting, pinned, run=run, checkpointer=saver)
-        def invoke(graph_input: DeliveryGraphState | Command[str] | None, *, resumed_step: tuple[str, tuple[str, ...]] | None = None,
+        def invoke(graph_input: DeliveryGraphState | Command[str] | None, *, resumed_step: StepResume | None = None,
                    restart: tuple[RunnableConfig, DeliveryGraphUpdate | Command[str], str | None] | None = None) -> None:
             """Every continuation into the graph can make a worker call, so it runs with the run's pinned skills (rules.skills).
             A restarted stage's update is saved only once they are exported."""
@@ -823,12 +834,13 @@ def run_live_delivery(
             previous = graph.get_state(saved.parent_config) if interrupted and saved.parent_config else saved
             restart = None
             resume_at = ""
+            continuation: DispatchContinuation = {}
             resume_steps = tuple(saved_values.get("steps", []))
             stop: DeliveryUpdate = {}
             if previous.values.get("halt") in RESUMABLE_HALTS:
                 stage = saved_stage(graph, config, previous)
                 assert stage is not None
-                resume_at = halted_step(graph, previous, stage, thread)
+                resume_at, continuation = halted_step(graph, saver, previous, stage, thread)
                 entry = SPEC_ENTRIES[saved_values["plan"].triage] if stage == "spec" else STAGE_ENTRIES[stage]
                 if resume_at == "merge.observe" and saved_values.get("halt") in RESUMABLE_HALTS:
                     # Reconcile an arm whose observation failed before carrying on with merge.
@@ -864,7 +876,8 @@ def run_live_delivery(
                     run.workspace.remove_leftover_containers()
                 taken = [value for _, channel, value in (prior.pending_writes or []) if channel == RESUME] if prior else []
                 invoke(Command(update=update, resume=taken[-1] if taken else None),
-                       resumed_step=(resume_at, resume_steps) if resume_at else None, restart=restart)
+                       resumed_step=StepResume(resume_at, resume_steps, len(saved_values.get("attempts", [])), continuation)
+                       if resume_at else None, restart=restart)
 
         saved = _asked(graph, saver, config)
         result = early_result if early_result is not None else snapshot_result(saved)

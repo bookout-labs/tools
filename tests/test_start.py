@@ -288,7 +288,7 @@ class StartTest(unittest.TestCase):
         self.assertTrue(evidence.startswith("Verify evidence."))
 
     def test_ready_again_resumes_a_budget_halt_with_the_raised_repository_cap(self):
-        replies = [{"triage": "plan"}, {"triage": "plan"}, {"implementation": "built"}, APPROVE]
+        replies = [{"triage": "plan"}, {"implementation": "built"}, APPROVE]
         code, out, err = self.start({**SETTINGS, "FOREMAN_MAX_TOKENS": "1"}, replies[:1])
         self.assertEqual(code, 75, out + err)
         self.assertEqual((self.stored()[0].max_tokens, self.worker_calls), (1, 1))
@@ -299,12 +299,12 @@ class StartTest(unittest.TestCase):
         self.assertEqual(self.start({**SETTINGS, "FOREMAN_MAX_TOKENS": "1", "FOREMAN_MAX_BUDGET_USD": "2"})[0], 75)
         self.assertEqual((self.stored()[0].max_budget_usd, self.worker_calls), ("2", 1))
         self.forge.ready_again(8)
-        # The halted triage answer was never applied, so the resumed route asks again, and the plan checker answers too.
+        # Triage applied its answer. The plan checker makes the first call after Ready.
         code, out, err = self.start({**SETTINGS, "FOREMAN_MAX_TOKENS": "900000"}, replies[1:])
         self.assertEqual(code, 0, out + err)
         self.assertIn("done merged", out)
-        # Both triage calls, spec check, Implement, Verify, Review's three passes and the two scorers of the finished run.
-        self.assertEqual((self.stored()[0].max_tokens, self.worker_calls), (900000, 10))
+        # Triage, spec check, Implement, Verify, Review's three passes and the two scorers of the finished run.
+        self.assertEqual((self.stored()[0].max_tokens, self.worker_calls), (900000, 9))
         # A finished run is never started again.
         self.assertEqual(self.start({**SETTINGS, "FOREMAN_MAX_TOKENS": "900000"})[:2], (0, f"already started {THREAD}\n"))
 
@@ -339,7 +339,7 @@ class StartTest(unittest.TestCase):
         self.workspace.base_files[CONTRACT_PATH] = contract
         self.forge.ready_again(8)
         code, out, err = self.start({**SETTINGS, "FOREMAN_MAX_TOKENS": "900000", "FOREMAN_MAX_BUDGET_USD": "4.50"},
-                                    [{"triage": "plan"}, {"implementation": "built"}, APPROVE])
+                                    [{"implementation": "built"}, APPROVE])
         self.assertEqual(code, 0, out + err)
         self.assertIn("done merged", out)
         self.assertEqual(self.stored()[0].max_budget_usd, "4.5")
