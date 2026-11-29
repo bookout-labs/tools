@@ -36,7 +36,7 @@ from publication_fixture import BRANCH, EMPTY_SLICE, SLICE, SUBSCRIBED, VERIFY_S
 from test_delivery import (DRAFT_STEPS, IMPLEMENT_STEPS, MERGED_STEPS, REVIEW_STEPS,
                            SUPPLIED_SLICE_STEPS, TRIAGE_STEPS, VERIFY_STEPS)
 from test_dry_run import transcript
-from foreman.readiness import Escape, MergeState
+from foreman.readiness import Escape, MergeState, ProductionCheckRun
 from foreman.adapters import Outcome, Usage
 from foreman.adapters.claude import ClaudeAdapter
 from foreman.adapters.codex import CodexAdapter
@@ -4659,12 +4659,33 @@ if args[0] == "accept":
 
     def test_a_saving_release_wake_starts_the_stored_released_dependents_on_the_receiver(self):
         self.fake_release()
-        self.save_release(self.SAVING, released=["Example/Engine#99", "Example/Other#14"])
+        self.github.merged.add(self.old)
+        self.github.dependencies[99] = [self.old]
+        self.github.edited[99] = ["Ready"]
+        self.github.bodies["Example/Engine", 99] = "Does the prerequisite work?"
+        receipt = ProductionCheckRun(command="exit 0", exit_code=0, at=self.github.now().isoformat())
+        self.save_release(self.SAVING, stop="merged", halt=None, released=["Example/Engine#99", "Example/Other#14"],
+                          merge=MergeState(status="merged", merge_commit_sha=MERGE_COMMIT, production_check=receipt))
         post, started = self.receiver()
         self.assertEqual(post("check_suite", check_delivery()), (202, "wake Example/Engine#8, forwarding 1"))
-        self.assertCountEqual(started, [["wake", "--repo", "Example/Engine", "--issue", "8"],
-                                        ["start", "--repo", "Example/Engine", "--issue", "99"],
+        dependent = ["start", "--repo", "Example/Engine", "--issue", "99"]
+        self.assertCountEqual(started, [["wake", "--repo", "Example/Engine", "--issue", "8"], dependent,
                                         ["start", "--repo", "Example/Other", "--issue", "14"]])
+        code, _, result = self.command(dependent, [{"triage": "question"}, {"research": "The prerequisite merged."}])
+        self.assertEqual((code, result["stop"]), (0, "answered"))
+
+    def test_a_dependent_waits_for_an_old_schema_prerequisite_without_a_passing_receipt(self):
+        self.github.merged.add(self.old)
+        self.github.dependencies[99] = [self.old]
+        failed = ProductionCheckRun(command="exit 1", exit_code=1, at=self.github.now().isoformat())
+        for receipt in (failed, None):
+            with self.subTest(receipt=receipt):
+                self.save_release(self.SAVING, merge=MergeState(status="merged", merge_commit_sha=MERGE_COMMIT,
+                                                              production_check=receipt))
+                _, _, result = self.command(["start", "--repo", "Example/Engine", "--issue", "99"])
+                self.assertEqual(result["stop"], "blocked")
+                self.assertEqual(result["halt_detail"],
+                                 f"Waiting for https://github.com/Example/Engine/issues/{self.old} to confirm its merge in production.")
 
     def test_foreman_accept_answers_the_same(self):
         for event, payload in (("issues", self.ready), ("issue_comment", self.stop)):

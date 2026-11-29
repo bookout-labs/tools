@@ -27,7 +27,7 @@ from foreman.outcomes import PAUSES, RELEASED_STOPS, Halt, RESUMABLE_HALTS
 from foreman.delivery import LiveRun, compile_delivery, halted, read_delivery_state, shape
 from foreman.readiness import Escape, MergeState, MergeWait
 from foreman.release import release
-from foreman.state import (ReviewState, PlanState, ChecksState, CheckpointVersionError, CutOffCall, RunState, StartSettings, SCHEMA_VERSION,
+from foreman.state import (ReviewState, PlanState, ChecksState, CutOffCall, RunState, StartSettings, SCHEMA_VERSION,
                            DeliveryGraphState, DeliveryGraphUpdate, DeliveryResult, DeliveryState, DeliveryUpdate, checkpoint_serializer, pull_request_number,
                            readable, require_schema_version)
 from foreman.adapters import Outcome
@@ -216,7 +216,7 @@ def _saved_values(checkpoint: Path, thread: str) -> dict[str, Any] | None:
     return saved.checkpoint["channel_values"] if saved is not None else None
 
 
-def _primitive_values(checkpoint: Path, thread: str) -> dict[str, Any]:
+def _primitive_values(checkpoint: Path, thread: str) -> dict[str, Any] | None:
     """Read the checkpoint without restoring graph models. Keep the serialized fields of a Pydantic channel."""
     def fields(code: int, data: bytes) -> object:
         if code == EXT_PYDANTIC_V2:
@@ -226,12 +226,12 @@ def _primitive_values(checkpoint: Path, thread: str) -> dict[str, Any]:
         return None
 
     if not checkpoint.exists():
-        return {}
+        return None
     serde = JsonPlusSerializer(__unpack_ext_hook__=fields)
     with SqliteSaver.from_conn_string(str(checkpoint)) as saver:
         saver.serde = serde
         saved = _run_record(saver.get_tuple({"configurable": {"thread_id": thread}}))
-    return saved.checkpoint["channel_values"] if saved is not None else {}
+    return saved.checkpoint["channel_values"] if saved is not None else None
 
 
 def _answered(saved: CheckpointTuple | None) -> set[str]:
@@ -381,7 +381,7 @@ class CheckpointRuns:
 
     def saving_commit(self, repo: str, issue: int) -> str | None:
         """Read an unreadable run's saved commit without constructing its RunState."""
-        stored_run: object = _primitive_values(self.checkpoint, issue_thread(repo, issue)).get("run")
+        stored_run: object = (_primitive_values(self.checkpoint, issue_thread(repo, issue)) or {}).get("run")
         saved = stored_run.get("release") if is_dict(stored_run) else None
         return commit_sha(saved) if isinstance(saved, str) else None
 
@@ -424,18 +424,20 @@ def recorded_revert(checkpoint: Path, repo: str, issue: int) -> str | None:
 
 
 def production_confirmation(checkpoint: Path, repo: str, parent: int, child: int | None) -> bool | None:
-    """Read an issue or batch child's production receipt. None means no saved run owns it."""
-    try:
-        values = _saved_values(checkpoint, issue_thread(repo, parent))
-    except CheckpointVersionError:
-        return False
-    if values is None:
+    """Read an issue or batch child's production receipt across schemas. None means there is no saved run."""
+    if (values := _primitive_values(checkpoint, issue_thread(repo, parent))) is None:
         return None
-    if child is not None and child not in PlanState.model_validate(values.get("plan") or {}).batch_issues:
+    if child is not None:
+        plan: object = values.get("plan")
+        batch = plan.get("batch_issues") if is_dict(plan) else None
+        if not is_list(batch) or child not in batch:
+            return False
+    merge: object = values.get("merge")
+    if not is_dict(merge) or merge.get("status") != "merged":
         return False
-    merge = MergeState.model_validate(values.get("merge") or {})
-    return bool(merge.status == "merged" and merge.merge_commit_sha and merge.production_check
-                and merge.production_check.exit_code == 0)
+    commit, receipt = merge.get("merge_commit_sha"), merge.get("production_check")
+    exit_code = receipt.get("exit_code") if is_dict(receipt) else None
+    return isinstance(commit, str) and bool(commit) and type(exit_code) is int and exit_code == 0
 
 
 def merged_login(checkpoint: Path, thread: str) -> str | None:
@@ -484,7 +486,7 @@ def record_escapes(checkpoint: Path, repo: str, issue: int, forge: Forge, score:
 
 def released_issues(checkpoint: Path, thread: str) -> list[str]:
     """The issues the issue's saved run returned to admission as OWNER/NAME#N, so a replayed delivery names them again."""
-    released: object = _primitive_values(checkpoint, thread).get("released")
+    released: object = (_primitive_values(checkpoint, thread) or {}).get("released")
     return [issue for issue in released if isinstance(issue, str)] if is_list(released) else []
 
 
