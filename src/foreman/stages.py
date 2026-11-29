@@ -123,6 +123,14 @@ def pinned_instructions(state: "DeliveryState", workspace: Workspace, forge: For
     return pinned + related_checkouts(state), None, None
 
 
+def spec_instructions(state: "DeliveryState", workspace: Workspace, forge: Forge) -> tuple[str, PullRequest | None, ReviewScope | None]:
+    pinned, _, _ = pinned_instructions(state, workspace, forge)
+    checks = state.get("checks")
+    if checks is not None and checks.verify_skill:
+        pinned += f"\nVerify skill path from the pinned contract: {checks.verify_skill}"
+    return pinned, None, None
+
+
 def accept_output(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
     state, model = context.state, context.model
     return {**output.update(UpdateContext(state["plan"], state["review"], [], model if isinstance(model, ModelSpec) else None))}
@@ -486,8 +494,8 @@ STAGES = {
         SkillRule(skill=SkillMethod(path="statechart/SKILL.md", kind="skill"), when="stateful"),
         SkillRule(skill=SkillMethod(path="engineering/to-tickets/SKILL.md", kind="skill",
                                     repository="matt_skills"), when="parent"),
-    ), prepare=pinned_instructions, accept=accept_spec, input_fields=("run", "plan", "human_answers")),
-    "spec_check": SpecCheckStage("spec_check.md", SpecCheckOutput, prepare=pinned_instructions, accept=accept_spec_check,
+    ), prepare=spec_instructions, accept=accept_spec, input_fields=("run", "plan", "human_answers")),
+    "spec_check": SpecCheckStage("spec_check.md", SpecCheckOutput, prepare=spec_instructions, accept=accept_spec_check,
                                  project=spec_check_projection, input_fields=("run", "plan", "human_answers"), models=spec_check_models),
     "implement": ImplementStage("implement.md", ImplementOutput, (
         SkillRule(skill=SkillMethod(path="tdd/SKILL.md", kind="skill"), when="bug_fix"),

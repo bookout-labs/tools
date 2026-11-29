@@ -1000,8 +1000,8 @@ class VerifyCriterion(RecordContract[VerifyCriterionRecord]):
 
     criterion: TrimmedText = Field(description="One acceptance criterion, as the slice states it.")
     result: VerifyResult = Field(description="passed only on observed proof. Missing proof is unverified, never passed.")
-    observation: TrimmedText = Field(description="What you did through the real user path and what you observed.")
-    evidence: TrimmedText = Field(description="Where the capture or log is saved in your attempt scratch, or the blocker.")
+    observation: TrimmedText = Field(description="Each command or action, its revision and environment, and what it observed.")
+    evidence: TrimmedText = Field(description="Capture or log paths in attempt scratch, the original blocker if any, and any gap in proof.")
 
 
 class VerifyOutput(StageOutput):
@@ -1016,7 +1016,7 @@ class VerifyOutput(StageOutput):
 
 class SpecCheckOutput(HumanQuestionOutput):
     human_question: TrimmedText | None = Field(description=(
-        "Ask only when the issue's own text cannot be met by any candidate, citing the issue line. "
+        "Ask only about unresolved intent or a concrete proof choice outside the equivalent-proof policy. Cite the issue. "
         "Return the question on its own."))
     findings: list[SpecFinding] = Field(description="Candidate defects and observations, with a citation where available.")
 

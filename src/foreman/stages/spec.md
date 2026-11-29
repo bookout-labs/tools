@@ -6,7 +6,16 @@ non-goals and how each criterion is proven, by test, drive or contract. A test o
 names behavior the base lacks, so its acceptance test fails at the base. In the criterion text,
 name the repository check that will collect the test and state exactly what it must observe.
 Include the literal, fixture values and boundaries that distinguish the required behavior from a
-wrong result. Prove a criterion the base
+wrong result. When a proof depends on the verify skill, read it at the pinned contract path.
+Use the named proof when it can run. If it is blocked, record the blocker and use an alternative
+whose observations at the same candidate revision cover the same criterion, inputs, assertions
+and boundaries. An exact-revision repository test can count if it exercises the required boundary.
+Combine captures only when they show how all the required parts meet at the same interface.
+A failed assertion stays a failure. An action that did not run supplies no observation. Use
+ordinary permissions. Keep required checks, protected files, production confirmation and real
+contract boundaries in force.
+For proof policy, use the Spec gate only for a concrete choice outside these rules. Name the
+blocker, what the proposed method would establish and what would remain unproved. Prove a criterion the base
 already meets, as in a refactor or a perf change, by drive. Mark a drive criterion that cannot be driven, with the reason. Never name a code
 edit, an expression or a function to write. Give each slice its depends_on parents and an advisory
 list of files you expect it to touch. List each existing test a slice removes or renames, with the

@@ -11,7 +11,7 @@ from foreman.spec_check import AcceptedSpecCheck, SpecHistory, SpecRound, accept
 from foreman.stage_output import PlanState, SpecAuthor, SpecCandidate, SpecCheckOutput, load_stored_slice, parse_output
 from foreman.delivery import run_delivery, stage_text
 from foreman.adapters import Outcome
-from foreman.dry_run import ScriptHandler, SCRIPTED_SESSION_ID, SCRIPTED_TOTALS, SCRIPTED_USAGE
+from foreman.dry_run import DRY_CONTRACT, ScriptHandler, SCRIPTED_SESSION_ID, SCRIPTED_TOTALS, SCRIPTED_USAGE
 from foreman.skill_rules import git
 from foreman.stage_output import InvalidSlicePlan, Slice
 from foreman.stages import STAGES, clean_slices
@@ -252,6 +252,40 @@ class SpecCheckTests(unittest.TestCase):
         self.assertEqual(result["steps"][-1], "spec.check")
         self.assertIn(question, result["halt_detail"])
         self.assertNotIn("implement.prepare", result["steps"])
+
+    def test_historical_week_proof_uses_the_pinned_skill_and_repository_check(self):
+        skill_path = "verification/guide.md"
+        observation = "The existing database check asserts a historical week includes an eligible row between the UTC and Central cutoffs."
+        request = "Use the Central cutoff for historical weeks. The browser fixture is unavailable."
+        item = {**WORKER_SLICE, "criteria": [{"text": observation, "proof": {"kind": "test"}}]}
+        script = ScriptHandler(triage="plan", slices=[item])
+        with TemporaryDirectory() as directory, skill_fixture() as (config, scratch):
+            root = Path(directory)
+            pinned_tree(root)
+            (root / skill_path).parent.mkdir()
+            (root / skill_path).write_text("The database check calls the historical-week endpoint.\n")
+            git(root, "add", skill_path)
+            git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Verify skill")
+            base = git(root, "rev-parse", "HEAD")
+            (root / skill_path).write_text("Working copy changed the proof.\n")
+            contract = DRY_CONTRACT.replace(b".claude/skills/verify-web/SKILL.md", skill_path.encode())
+
+            def handler(node, model, state, instruction):
+                if node in ("spec", "spec_check"):
+                    self.assertIn(f"Verify skill path from the pinned contract: {skill_path}", instruction)
+                    self.assertIn("same candidate revision", " ".join(instruction.split()))
+                    self.assertEqual(git(root, "show", f"{base}:{skill_path}"),
+                                     "The database check calls the historical-week endpoint.")
+                if node in ("spec_check", "implement_tests"):
+                    criterion = state["plan"].spec_candidate["slices"][0]["criteria"][0]
+                    self.assertEqual(criterion, item["criteria"][0])
+                return script(node, model, state, instruction)
+
+            result = run_delivery(handler, repo="org/repo", request=request, contract=contract,
+                                  config=config, scratch=scratch, checkout=root)
+        self.assertTrue(SpecHistory.cleared(result["plan"]))
+        self.assertFalse(result["plan"].human_qa)
+        self.assertIn("implement.tests", result["steps"])
 
     def test_a_cleared_plan_proceeds_without_the_human_and_a_stop_ends_the_run_first(self):
         """SC5: the model's clearance alone moves a validated plan on. The human's stop, read at the spec entry, ends the run

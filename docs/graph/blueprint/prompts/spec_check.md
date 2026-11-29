@@ -13,6 +13,14 @@ repository checkouts. Keep repository and GitHub state read-only.
    the pinned test setup and the base's behavior. Check the exact literals and boundaries.
    Verify that the named check collects the case or will collect the proposed case. An assertion
    assigned to the repository check must run there. A Drive observation alone cannot replace it.
+   Read the verify skill at the pinned contract path if the proof depends on it. Use the named
+   proof when it can run. If it is blocked, check that an alternative retains the blocker and
+   covers the same criterion, relevant inputs, assertions and boundaries at the same candidate
+   revision. Separate captures must show that their parts meet at the same interface. A failed
+   assertion is a failure, and an unexecuted action proves nothing. Use ordinary permissions. Keep required checks,
+   protected files, production confirmation and real contract boundaries in force. Ask through
+   the existing Spec gate only for a concrete proof choice outside this policy, naming the
+   blocker, what the proposed method covers and what remains unproved.
 
 Report concrete defects in findings. Set cites to a verbatim excerpt of the issue text or to an object
 with the repository and the root-relative path of a tracked file at its pin. Explain how the cited
