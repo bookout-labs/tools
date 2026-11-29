@@ -331,17 +331,20 @@ class PermissionsTest(unittest.TestCase):
         # The tool's one route to the container is docker exec in the checkout.
         with patch("foreman.container.stream", return_value=0) as streamed:
             exec_tool.run(exec_tool.DockerHost(), "container-1", Path("/checkout"), 1800, (), "npm test")
-        self.assertEqual(streamed.call_args.args[0], ["docker", "exec", "--workdir", "/checkout", "container-1", "sh", "-c", "npm test"])
+        args = streamed.call_args.args[0]
+        self.assertEqual(args[:6], ["docker", "exec", "--workdir", "/checkout", "--interactive", "container-1"])
+        self.assertEqual(args[-1], "npm test")
 
-    def test_exec_server_answers_a_later_call_while_an_abandoned_call_is_running(self):
+    def test_exec_server_cancels_queued_calls_and_waits_for_active_cleanup(self):
         started = Event()
-        finish = Event()
+        stopped = Event()
         replies = Queue()
 
-        def run(name, command, *, cwd, log, timeout):
+        def run(name, command, *, cwd, log, timeout, cancel):
             if command == "slow":
+                cancel.add_done_callback(lambda _: stopped.set())
                 started.set()
-                finish.wait(5)
+                return 137 if stopped.wait(5) else 0
             else:
                 log("quick output")
             return 0
@@ -354,26 +357,28 @@ class PermissionsTest(unittest.TestCase):
             return json.dumps({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": request_id}})
 
         def requests():
-            try:
-                yield request(1, "slow")
-                self.assertTrue(started.wait(5))
-                yield request(2, "cancelled")
-                yield cancel(2)
-                yield request(3, "quick")
-                yield cancel(1)
+            yield request(1, "slow")
+            self.assertTrue(started.wait(5))
+            yield request(2, "cancelled")
+            yield cancel(2)
+            yield request(3, "quick")
+            yield cancel(1)
+            for request_id in (3, 4):
                 quick = replies.get(timeout=5)
-                self.assertEqual(quick["id"], 3)
+                self.assertEqual(quick["id"], request_id)
                 self.assertFalse(quick["result"]["isError"])
                 self.assertIn("quick output", quick["result"]["content"][0]["text"])
-            finally:
-                finish.set()
+                if request_id == 3:
+                    yield request(4, "quick")
+                    yield cancel(3)
 
         host = Mock(run=Mock(side_effect=run))
         output = Mock(write=lambda line: replies.put(json.loads(line)))
         with patch.object(sys, "stdin", requests()), patch.object(sys, "stdout", output):
             exec_tool.main(["container-1", "/checkout", "600"], host)
+        self.assertTrue(stopped.is_set())
         self.assertEqual([(call.args[1], call.kwargs["timeout"]) for call in host.run.call_args_list],
-                         [("slow", 600), ("quick", 600)])
+                         [("slow", 600), ("quick", 600), ("quick", 600)])
 
     def test_grok_fails_before_launch_for_editing_and_readonly(self):
         from unittest.mock import Mock, patch

@@ -4,6 +4,7 @@ Workspace owns the run's container. This module is the container host it drives,
 """
 
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import Future
 import csv
 from dataclasses import dataclass, field
 import io
@@ -65,7 +66,8 @@ class ContainerSpec:
 
 class ContainerHost(Protocol):
     def create(self, spec: ContainerSpec, timeout: float) -> str: ...
-    def run(self, name: str, command: str, *, cwd: Path, log: CheckLog | None, timeout: float) -> int | TimedOut: ...
+    def run(self, name: str, command: str, *, cwd: Path, log: CheckLog | None, timeout: float,
+            cancel: Future[None] | None = None) -> int | TimedOut: ...
     def running(self, name: str) -> bool: ...
     def isolate(self, name: str) -> None: ...
     def leftovers(self, label: str) -> list[str]: ...
@@ -87,11 +89,14 @@ def create_arguments(name: str, spec: ContainerSpec) -> list[str]:
             *(argument for secret in spec.secrets for argument in ("--env", secret)), spec.image, "tail", "-f", "/dev/null"]
 
 
-def stream(args: Sequence[str], log: CheckLog | None, timeout: float) -> int | TimedOut:
-    """Run a command, giving each output line to the log, and end it at the timeout. Ending it never ends what it started in
-    a container, so the caller removes that container."""
-    with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                          errors="replace") as process:
+def stream(args: Sequence[str], log: CheckLog | None, timeout: float, *,
+           cancel: Future[None] | None = None) -> int | TimedOut:
+    """Stream output and wait for exit. A supervised exec takes EOF as its stop signal."""
+    with subprocess.Popen(args, stdin=subprocess.PIPE if cancel is not None else subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace") as process:
+        control = process.stdin
+        if cancel is not None and control is not None:
+            cancel.add_done_callback(lambda _: control.close())
         output = process.stdout
         assert output is not None
 
@@ -104,7 +109,10 @@ def stream(args: Sequence[str], log: CheckLog | None, timeout: float) -> int | T
         try:
             code = process.wait(timeout)
         except BaseException as exc:
-            process.kill()
+            if control is None:
+                process.kill()
+            else:
+                control.close()
             process.wait()
             reader.join()
             if isinstance(exc, subprocess.TimeoutExpired):
@@ -112,6 +120,28 @@ def stream(args: Sequence[str], log: CheckLog | None, timeout: float) -> int | T
             raise
         reader.join()
         return code
+
+
+# Docker exec keeps its stdin open with --interactive. The command gets its own group and still reads /dev/null.
+SUPERVISED_EXEC = """
+stop() {
+    # Signal the PID first in case it has yet to enter its own group.
+    kill -s KILL "$child" "-$child" 2>/dev/null || :
+    wait "$child" 2>/dev/null
+    exit 137
+}
+trap stop USR1
+exec 3<&0
+setsid sh -c "$1" </dev/null 3<&- &
+child=$!
+(read -r interrupt; kill -s USR1 "$$") <&3 &
+watcher=$!
+wait "$child"
+status=$?
+kill "$watcher" 2>/dev/null || :
+wait "$watcher" 2>/dev/null
+exit "$status"
+"""
 
 
 class DockerHost:
@@ -141,8 +171,12 @@ class DockerHost:
             raise
         return name
 
-    def run(self, name: str, command: str, *, cwd: Path, log: CheckLog | None, timeout: float) -> int | TimedOut:
-        return stream(["docker", "exec", "--workdir", str(cwd), name, "sh", "-c", command], log, timeout)
+    def run(self, name: str, command: str, *, cwd: Path, log: CheckLog | None, timeout: float,
+            cancel: Future[None] | None = None) -> int | TimedOut:
+        args = ["docker", "exec", "--workdir", str(cwd)]
+        if cancel is None:
+            return stream([*args, name, "sh", "-c", command], log, timeout)
+        return stream([*args, "--interactive", name, "sh", "-c", SUPERVISED_EXEC, "sh", command], log, timeout, cancel=cancel)
 
     def running(self, name: str) -> bool:
         state = self._docker("container", "inspect", "--format", "{{.State.Running}}", name, ok=(0, 1))

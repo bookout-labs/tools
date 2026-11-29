@@ -4,10 +4,13 @@ the host has, such as python:3.12, which carries sh and git."""
 
 import tests
 
+import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
+import time
 import unittest
 
 from foreman.container import ContainerUnavailable, DockerHost, TimedOut
@@ -64,3 +67,56 @@ class LiveContainerTest(unittest.TestCase):
         name = workspace.containers.leftovers(str(workspace.root))
         self.assertEqual(workspace.run("sleep 60", base=base, log=None), TimedOut(2))
         self.assertFalse(workspace.containers.running(name[0]))
+
+    def test_interrupted_exec_reaps_the_command_before_the_next_call(self):
+        def call(request_id, command):
+            return json.dumps({"jsonrpc": "2.0", "id": request_id, "method": "tools/call",
+                               "params": {"name": "exec", "arguments": {"command": command}}}) + "\n"
+
+        for cancelled in (False, True):
+            with self.subTest(cancelled=cancelled):
+                workspace, base = self.checkout("setup: []\n")
+                name, _ = workspace.container_route(base)
+                old_command = """
+                    echo before interruption
+                    (while [ ! -f successor ]; do sleep 0.02; done; echo leaked > late-write) &
+                    echo $$ > command-pid
+                    wait
+                """
+                next_command = """
+                    : > successor
+                    if kill -0 "$(cat command-pid)" 2>/dev/null; then echo old-command-alive; exit 1; fi
+                    sleep 0.1
+                    test ! -f late-write && echo next output
+                """
+                with subprocess.Popen([sys.executable, "-m", "foreman.exec_tool", name, str(workspace.root),
+                                       "10" if cancelled else "1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      text=True) as server:
+                    assert server.stdin is not None
+                    try:
+                        server.stdin.write(call(1, old_command))
+                        server.stdin.flush()
+                        until = time.monotonic() + 5
+                        while not (workspace.root / "command-pid").exists() and time.monotonic() < until:
+                            time.sleep(0.02)
+                        self.assertTrue((workspace.root / "command-pid").exists())
+                        requests = call(2, next_command)
+                        if cancelled:
+                            requests += json.dumps({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                                                    "params": {"requestId": 1}}) + "\n"
+                        output, _ = server.communicate(requests, timeout=5)
+                    finally:
+                        if server.poll() is None:
+                            server.kill()
+                self.assertEqual(server.returncode, 0)
+                replies = [json.loads(line) for line in output.splitlines()]
+                self.assertEqual([reply["id"] for reply in replies], [2] if cancelled else [1, 2])
+                if not cancelled:
+                    self.assertTrue(replies[0]["result"]["isError"])
+                    timed_out = replies[0]["result"]["content"][0]["text"]
+                    self.assertIn("before interruption", timed_out)
+                    self.assertIn("did not end within 1 seconds", timed_out)
+                self.assertEqual(replies[-1]["result"], {
+                    "isError": False, "content": [{"type": "text", "text": "next output\n\nThe command exited with 0."}],
+                })
+                self.assertFalse((workspace.root / "late-write").exists())
