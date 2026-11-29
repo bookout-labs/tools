@@ -178,6 +178,14 @@ class ControllerTest(unittest.TestCase):
         self.assertFalse(self.intake.held)
         self.assertEqual([entry.event for entry in self.journal.waiting()], ["status"])
 
+    def test_failed_release_comment_still_reopens_intake_on_the_new_release(self):
+        self.publisher.report.side_effect = OSError("comment write failed")
+        with self.assertRaises(OSError):
+            self.controller.update()
+        self.assertEqual(self.controller.production(NEW), ("deployed", NEW))
+        self.assertFalse(self.intake.held)
+        self.assertEqual([entry.event for entry in self.journal.waiting()], ["status"])
+
     def test_failed_smoke_keeps_receiving_and_duplicate_wake_reports_once(self):
         def smoke(sha):
             self.assertFalse(self.intake.held)

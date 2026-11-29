@@ -105,9 +105,10 @@ class Controller:
                 self.fail(switching, f"Publish: {exc}")
                 return
             raise
+        # The verified tag and live receiver reopen intake; the #26 mirror follows.
         active = switching.model_copy(update={"phase": "active"})
-        self.publisher.report(active)
         self.settle(active)
+        self.publisher.report(active)
 
     def smoke(self, deployment: Deployment) -> Deployment | None:
         self.journal.save(deployment)
