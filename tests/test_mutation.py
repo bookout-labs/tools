@@ -16,7 +16,7 @@ from foreman.delivery import LiveRun
 from foreman.dry_run import SCRIPTED_SESSION_ID, SCRIPTED_TOTALS, SCRIPTED_USAGE, ScriptHandler
 from foreman.github import LiveForge
 from foreman.proof import standing, survived
-from foreman.review_round import QUESTIONS, history
+from foreman.review_round import PASS_LABELS, history
 from foreman.runner import run_live_delivery
 from foreman.state import ChecksState, RunState
 from foreman.stage_output import PlanState, ReviewState
@@ -132,7 +132,7 @@ class MutationTest(PublicationFixture):
                 return Outcome("ran", {"implementation": "Built.", "no_change": None, "human_question": None,
                                        "equivalent_mutations": [{"id": key, "reason": "Same output."} for key in claims]},
                                usage=SCRIPTED_USAGE)
-            if node == "review" and rejections and QUESTIONS["b"] in instruction:
+            if node == "review" and rejections and PASS_LABELS["b"] in instruction:
                 return Outcome("ran", {"findings": [rejections.pop()], "human_question": None}, usage=SCRIPTED_USAGE,
                                session_id=SCRIPTED_SESSION_ID, totals=SCRIPTED_TOTALS)
             return script(node, model, state, instruction)

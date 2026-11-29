@@ -27,7 +27,7 @@ Observed = TypeVar("Observed")
 
 
 def draft(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
-    if (stop := human_stop(state, run, "spec")).get("stop"):
+    if (stop := human_stop(state, run)).get("stop"):
         return stop
     plan = state["plan"]
     if plan.spec_candidate is not None and plan.spec_candidate["revision"] not in plan.rejected_revisions:
@@ -44,7 +44,7 @@ def draft(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
 
 
 def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
-    if (stop := human_stop(state, run, "spec")).get("stop"):
+    if (stop := human_stop(state, run)).get("stop"):
         return stop
     plan = state["plan"]
     if plan.spec_candidate is not None or plan.spec_rejection:
@@ -57,7 +57,7 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     # A supplied slice carries its parent plan's assumptions, which are checked as a draft's are.
     assumptions = [Assumption.model_validate(item) for item in (pending[0].get("assumptions", []) if supplied else plan.assumptions)]
     if any((scope := item.get("repository")) and scope.lower() != repo for item in pending):
-        return stopped(Halt.invalid_output, "foreign_repository: slice scope differs from the admitted repository.", "spec")
+        return stopped(Halt.invalid_output, "foreign_repository: slice scope differs from the admitted repository.")
 
     try:
         items = [parse_output(StoredSlice, item) for item in pending]
@@ -73,9 +73,9 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return reject_candidate(plan, spec_digest([target, plan.spec, plan.work_kind, pending, plan.assumptions]), str(exc),
                                 run.max_rounds, exc.reason)
     except InvalidOutput as exc:
-        return stopped(Halt.invalid_output, str(exc), "spec")
+        return stopped(Halt.invalid_output, str(exc))
     except WorkspaceError as exc:
-        return stopped(Halt.git_failed, str(exc), "spec")
+        return stopped(Halt.git_failed, str(exc))
     stage = "triage" if supplied else "spec"
     model = state.get("models_used", {}).get(stage)
     provenance = pending[0].get("provenance") if supplied else None
@@ -117,7 +117,7 @@ def check(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             return update
     assert plan.spec_candidate is not None
     if plan.spec_candidate.get("target") != state["run"].target():
-        return {**update, **stopped(Halt.invalid_output, "The checker verdict does not clear the current repository-bound plan.", "spec")}
+        return {**update, **stopped(Halt.invalid_output, "The checker verdict does not clear the current repository-bound plan.")}
     return {**update, "plan": plan}
 
 
@@ -140,7 +140,7 @@ def file_children(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     released: list[int] = []
 
     def unreconciled(detail: str) -> DeliveryUpdate:
-        return stopped(Halt.publication_unreconciled, detail, "file_children")
+        return stopped(Halt.publication_unreconciled, detail)
 
     def ensure(observe: Callable[[], Observed], write: Callable[[], object]) -> Observed:
         """Write only when GitHub does not show the result. A failed write may have landed, so GitHub decides."""

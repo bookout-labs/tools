@@ -32,7 +32,7 @@ SKILL = ".claude/skills/verify-web/SKILL.md"
 LOGIN = "fixture-owner"
 CRITERION = {"criterion": "The page lists items.", "result": "failed", "observation": "The list was empty.",
              "evidence": "captures/items.png"}
-DRIVEN = {"title": "List items", "stateful": False, "non_goals": [], "removed_tests": [], "files": [], "screen": "", "properties": [],
+DRIVEN = {"title": "List items", "stateful": False, "non_goals": [], "removed_tests": [], "files": [],
           "criteria": [{"text": "The page lists items.", "proof": {"kind": "drive", "not_drivable": None}}]}
 
 
@@ -137,13 +137,13 @@ def state(workspace="", **values):
     return {"run": RunState(repo="a/b", issue=8, workspace=workspace, base_sha="a" * 40),
             "start": StartSettings(human_login=LOGIN, max_tokens=100, max_budget_usd="3"), "plan": PlanState(slice=DRIVEN),
             "checks": ChecksState(check="true", verify_skill=SKILL, verified_head=HEAD), "review": ReviewState(review_run_id="run-1"),
-            "work": WorkState(branch="8-items", base="main", published_head=HEAD), "path": [], **values}
+            "work": WorkState(branch="8-items", base="main", published_head=HEAD), "steps": [], **values}
 
 
 def stage(forge=None, workspace=None, applied=None):
     run = MagicMock(forge=forge or Forge(), workspace=workspace or Workspace())
     run.apply.return_value = applied if applied is not None else {
-        "path": ["verify"], "verify": VerifyState(outcome="driven", tested_head=HEAD, criteria=[CRITERION])}
+        "verify": VerifyState(outcome="driven", tested_head=HEAD, criteria=[CRITERION])}
     run.call = partial(StageRun.call, run)  # The stage's own dispatch, so a test sees the DISPATCH it patches.
     return run
 
@@ -372,7 +372,7 @@ class VerifyTest(unittest.TestCase):
         with checkout(".claude/skills/verify-web/SKILL.md") as root, patch.object(verify, "DISPATCH"):
             dirty.root = root
             update = verify.drive(state(root), run)
-        self.assertEqual((update["halt"], update["path"]), ("dirty_worktree", ["verify"]))
+        self.assertEqual(update["halt"], "dirty_worktree")
         self.assertNotIn("verify", update)
         self.assertEqual(run.forge.posted, [])
 
@@ -390,7 +390,7 @@ class VerifyTest(unittest.TestCase):
                 with checkout(SKILL) as root, patch.object(verify, "DISPATCH") as dispatch:
                     run.workspace.root = root
                     update = verify.drive(state(root), run)
-                self.assertEqual((update["halt"], update["path"]), (halt, ["verify"]))
+                self.assertEqual(update["halt"], halt)
                 dispatch.invoke.assert_not_called()
                 self.assertEqual(run.forge.posted, [])
 
@@ -419,7 +419,7 @@ class VerifyTest(unittest.TestCase):
         criteria = [{"text": "The page lists items.", "proof": {"kind": "test"}},
                     {"text": "The list survives a reload.", "proof": {"kind": "drive", "not_drivable": "No browser in CI."}}]
         slice_ = {"title": "List items", "stateful": False, "criteria": criteria, "non_goals": [], "removed_tests": [],
-                  "files": [], "screen": "", "properties": []}
+                  "files": []}
         for node in ("verify", "implement"):
             with self.subTest(node=node):
                 prompt = assignment(node, state(plan=PlanState(slice=slice_)), "Drive.", None)
@@ -434,7 +434,7 @@ class VerifyTest(unittest.TestCase):
         criterion = {"text": "The deal page shows the engine's deal.",
                      "proof": {"kind": "contract", "repository": "org/engine", "assumption": assumption["fact"]}}
         slice_ = {"title": "Show a deal", "stateful": False, "criteria": [criterion], "non_goals": [], "removed_tests": [],
-                  "files": [], "screen": "", "properties": []}
+                  "files": []}
         related = RelatedCheckout(repository="org/engine", commit="e" * 40, checkout="/state/foreman/runs/a/b/8.related/org/engine")
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -464,7 +464,7 @@ class VerifyTest(unittest.TestCase):
         self.assertEqual((delivered["plan"]["assumptions"], delivered["plan"]["slice"]["criteria"]), ([assumption], [criterion]))
         called = {"criterion": criterion["text"], "result": "failed", "evidence": "captures/engine-deal-call.har",
                   "observation": "GET /api/deals/7 on the engine started from its pinned checkout returned 404."}
-        run = stage(applied={"path": ["verify"], "verify": VerifyState(outcome="driven", tested_head=HEAD, criteria=[called])})
+        run = stage(applied={"verify": VerifyState(outcome="driven", tested_head=HEAD, criteria=[called])})
         with checkout(SKILL) as root, patch.object(verify, "DISPATCH"):
             run.workspace.root = root
             driven = verify.drive(state(root), run)
@@ -493,7 +493,7 @@ class VerifyTest(unittest.TestCase):
         run = StageRun(workspace=Workspace(), forge=forge, check_log=None, max_rounds=3, start=StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"), dispatch=MagicMock(), apply=apply)
         with checkout(".claude/skills/verify-web/SKILL.md") as root, patch.object(verify, "DISPATCH") as dispatch:
             ended = verify.compile_stage(run).invoke(state(root, verify=VerifyState(outcome="driven", tested_head=HEAD, criteria=[CRITERION])))
-        self.assertEqual((ended["stop"], ended.get("halt"), ended["path"]), ("cancelled", None, ["verify"]))
+        self.assertEqual((ended["stop"], ended.get("halt"), ended["steps"]), ("cancelled", None, ["verify.drive"]))
         self.assertEqual(forge.closes, [("a/b", 7, CANCELLATION)])
         self.assertEqual(forge.posted, [])
         dispatch.invoke.assert_not_called()

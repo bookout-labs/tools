@@ -20,7 +20,7 @@ from foreman.github import (
 )
 from foreman.readiness import MergeReceipt, Observation, PullSnapshot, QueuePolicy, Ref
 from foreman.review_context import ReviewContext, SCRIPTED_REVIEW_CONTEXT
-from foreman.review_round import QUESTIONS
+from foreman.review_round import PASS_LABELS
 from foreman.workspace import (
     WorkState, WorktreeState, ReviewDiff, ImplementationCandidate, LiveWorkspace, branch_command, commit_commands, push_command, CheckLog,
     PathKind, DetachedContainer, RelatedCheckout, ReviewScope, repository_parts,
@@ -80,8 +80,6 @@ class ScriptHandler:
             "removed_tests": [],
             "files": [],
             "depends_on": [],
-            "screen": "",
-            "properties": [],
             "stateful": False,
         }
         self.implementation = implementation
@@ -128,7 +126,7 @@ class ScriptHandler:
                 "observation": "The scripted drive used the change.", "evidence": "captures/scripted.txt"}
                 for label in self.criteria(state)]}, usage=SCRIPTED_USAGE)
         if node == "review":
-            if QUESTIONS["a"] not in instruction:
+            if PASS_LABELS["a"] not in instruction:
                 # The scripted verdict is the round's: pass (a) returns it, and passes (b) and (c) find nothing.
                 return Outcome("ran", {"findings": [], "human_question": None}, usage=SCRIPTED_USAGE,
                                session_id=SCRIPTED_SESSION_ID, totals=SCRIPTED_TOTALS)

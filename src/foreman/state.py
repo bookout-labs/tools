@@ -1,7 +1,6 @@
 """Delivery graph state channels and their reducers."""
 
 from collections.abc import Mapping
-import operator
 import os
 from pathlib import Path
 from typing import Annotated, Literal, NotRequired
@@ -89,7 +88,7 @@ class ChecksState(BaseModel, frozen=True, extra="forbid"):
                            failure_output=self.failure_output if self.verify in FAILED else "")
 
 
-SCHEMA_VERSION = 46
+SCHEMA_VERSION = 47
 
 
 def checkpoint_serializer() -> JsonPlusSerializer:
@@ -191,7 +190,6 @@ class DeliveryUpdate(DeliveryFields, total=False):
     checks: ChecksState
     run: RunState
     stop: str
-    path: Annotated[list[str], operator.add]
 
 
 class DeliveryState(DeliveryFields):
@@ -201,7 +199,6 @@ class DeliveryState(DeliveryFields):
     checks: ChecksState
     run: RunState
     stop: NotRequired[str]
-    path: Annotated[list[str], operator.add]
 
 
 class CutOffCall(TypedDict):
@@ -235,7 +232,6 @@ class DeliveryResult(DeliveryFields):
     # A refused new run keeps nothing, so its result has no start.
     start: NotRequired[StartSettings]
     cut_off: NotRequired[CutOffCall]
-    path: Annotated[list[str], operator.add]
     stop: str
 
 

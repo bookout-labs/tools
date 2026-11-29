@@ -9,13 +9,7 @@ from foreman.stage_output import (Contract, Finding, ReviewOutput, ReviewPass, R
                                   parse_output)
 
 PASSES: tuple[ReviewPass, ...] = get_args(ReviewPass)
-# Each pass answers one fixed question in a fresh session (item 17). Pass (a) reads the issue text, not the plan.
-QUESTIONS: dict[ReviewPass, str] = {
-    "a": "Answer pass (a) only: against the issue text and not the plan, does the change deliver the issue, and only the issue?",
-    "b": "Answer pass (b) only: what does the change break beyond the diff, in callers, data and security?",
-    "c": "Answer pass (c) only: is it a fix or a patch? Does it remove the cause, or add a guard, retry, wrapper or flag the "
-         "plan did not name, duplicate existing code or ignore the repository's pattern?",
-}
+PASS_LABELS = {review_pass: f"Answer pass ({review_pass}) only." for review_pass in PASSES}
 
 
 class ReviewRound(Contract):

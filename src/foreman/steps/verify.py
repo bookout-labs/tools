@@ -18,7 +18,7 @@ HEAD_MOVED = "head_moved"
 
 
 def drive(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
-    if (stop := human_stop(state, run, "verify")).get("stop"):
+    if (stop := human_stop(state, run)).get("stop"):
         return stop
     work, verify = state.get("work", WorkState()), state.get("verify", VerifyState())
     head = work.published_head
@@ -33,7 +33,7 @@ def drive(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             # As in Review, Implement checks the checkout's current head again.
             return {"stop": HEAD_MOVED, "checks": state["checks"].for_attempt()}
         if not before.clean or before.branch != work.branch:
-            return stopped(Halt.dirty_worktree, "Verify needs the clean delivery branch at the published head.", "verify")
+            return stopped(Halt.dirty_worktree, "Verify needs the clean delivery branch at the published head.")
         pr = reread(lambda: run.forge.pull_request_for(state["run"].repo, work.branch))
         if pr is None:
             raise ForgeError("The delivery branch has no pull request.")
@@ -41,14 +41,14 @@ def drive(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             return {"stop": HEAD_MOVED, "work": work.moved_to(pr.headRefOid), "checks": state["checks"].for_attempt(),
                     "merge": hand_fixes(state.get("merge"), run.forge, state["run"].repo, head, pr.headRefOid)}
     except (WorkspaceError, ForgeError) as exc:
-        return stopped(Halt.git_failed, str(exc), "verify")
+        return stopped(Halt.git_failed, str(exc))
     try:
         # The verifier drives in the run's container, built again from the contract at the pinned base when the run has none.
         run.workspace.prepare_container(base=state["run"].base_sha, log=run.check_log)
     except ContainerUnavailable as exc:
-        return stopped(Halt.env_unavailable, str(exc), "verify")
+        return stopped(Halt.env_unavailable, str(exc))
     except WorkspaceError as exc:
-        return stopped(Halt.git_failed, str(exc), "verify")
+        return stopped(Halt.git_failed, str(exc))
     result = run.call(DISPATCH, "verify", state)
     update = run.apply("verify", state, result)
     if update.get("halt"):
@@ -59,9 +59,9 @@ def drive(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     try:
         after = run.workspace.inspect()
     except WorkspaceError as exc:
-        return {**unchecked, **stopped(Halt.git_failed, str(exc), "verify")}
+        return {**unchecked, **stopped(Halt.git_failed, str(exc))}
     if after != before:
-        return {**unchecked, **stopped(Halt.dirty_worktree, "The verifier changed the checkout. It is kept as evidence.", "verify")}
+        return {**unchecked, **stopped(Halt.dirty_worktree, "The verifier changed the checkout. It is kept as evidence.")}
     return {**update, "stop": ""}
 
 
@@ -70,9 +70,9 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     try:
         pr = reread(lambda: run.forge.pull_request_for(repo, work.branch))
     except ForgeError as exc:
-        return stopped(Halt.git_failed, str(exc), "verify")
+        return stopped(Halt.git_failed, str(exc))
     if pr is None or pr.state != "OPEN":
-        return stopped(Halt.publish_failed, "The pull request is closed or missing, so the evidence was not posted.", "verify")
+        return stopped(Halt.publish_failed, "The pull request is closed or missing, so the evidence was not posted.")
     stale = pr.headRefOid != verify.tested_head
     results = "\n".join(f"- {item['result']}: {item['criterion']}\n  Observed: {item['observation']}\n  Evidence: {item['evidence']}"
                         for item in verify.criteria)
@@ -87,27 +87,27 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     try:
         found = reread(observe)
     except ForgeError as exc:
-        return stopped(Halt.git_failed, f"The PR comments could not be read before posting: {exc}", "verify")
+        return stopped(Halt.git_failed, f"The PR comments could not be read before posting: {exc}")
     if len(found) > 1:
-        return stopped(Halt.publication_unreconciled, "Multiple comments carry the saved evidence marker.", "verify")
+        return stopped(Halt.publication_unreconciled, "Multiple comments carry the saved evidence marker.")
     try:
         comment = run.forge.comment_issue(repo, pr.number, f"{lead}\n\n{results}", marker=marker,
                                           facts=(f"Tested head: {verify.tested_head}.",), existing=next(iter(found), None))
     except ForgeError as exc:
         if exc.rejected:
-            return stopped(Halt.publish_failed, str(exc), "verify")
+            return stopped(Halt.publish_failed, str(exc))
         if isinstance(exc, CommandTimedOut):
-            timeout = stopped(Halt.publication_unreconciled, f"The evidence may have posted ({exc}). Foreman reconciles it by its marker.", "verify")
+            timeout = stopped(Halt.publication_unreconciled, f"The evidence may have posted ({exc}). Foreman reconciles it by its marker.")
         else:
             timeout = None
         try:
             found = reread(observe, lagging=(lambda comments: not comments) if exc.unanswered else None)
         except ForgeError as unread:
-            return timeout or stopped(Halt.publication_unreconciled, f"The evidence post failed ({exc}) and could not be re-read ({unread}).", "verify")
+            return timeout or stopped(Halt.publication_unreconciled, f"The evidence post failed ({exc}) and could not be re-read ({unread}).")
         if not found:
-            return timeout or stopped(Halt.publish_failed, str(exc), "verify")
+            return timeout or stopped(Halt.publish_failed, str(exc))
         if len(found) != 1:
-            return stopped(Halt.publication_unreconciled, "Multiple comments carry the saved evidence marker.", "verify")
+            return stopped(Halt.publication_unreconciled, "Multiple comments carry the saved evidence marker.")
         comment = found[0].id
     posted = verify.model_copy(update={"outcome": "posted", "stale": stale, "evidence_url": (
         f"https://github.com/{repo}/pull/{pr.number}#issuecomment-{comment}" if comment else "")})
@@ -115,7 +115,7 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         try:
             merge = hand_fixes(state.get("merge"), run.forge, repo, verify.tested_head, pr.headRefOid)
         except ForgeError as exc:
-            return {**stopped(Halt.git_failed, str(exc), "verify"), "verify": posted}
+            return {**stopped(Halt.git_failed, str(exc)), "verify": posted}
         return {"stop": HEAD_MOVED, "work": work.moved_to(pr.headRefOid), "checks": state["checks"].for_attempt(), "verify": posted,
                 "merge": merge}
     # The verdict routes (verify A): a failed criterion goes back to Implement and counts once toward the failed-check cap, and
@@ -133,7 +133,7 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                                                    else "the verifier reported no result for it."))
     if blocked:
         return {**stopped(Halt.criterion_unverified, "Verify could not prove each drivable criterion at "
-                          f"{verify.tested_head}.\n" + "\n".join(f"- {line}" for line in blocked), "verify"), "verify": posted}
+                          f"{verify.tested_head}.\n" + "\n".join(f"- {line}" for line in blocked)), "verify": posted}
     return {"stop": "posted", "verify": posted}
 
 

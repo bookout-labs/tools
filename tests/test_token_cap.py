@@ -38,7 +38,7 @@ class TokenCapTests(unittest.TestCase):
                 with SqliteSaver.from_conn_string(checkpoint) as saver:
                     saver.serde = checkpoint_serializer()
                     graph = compile_delivery(dispatch, config, run=LiveRun(forge=DryRun(), workspace=DryRun()), checkpointer=saver)
-                    graph.update_state(invocation, {"review": ReviewState(), "run": RunState(repo="a/b", issue=8, request="x", base_sha=DryRun.head), "start": StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"), "checks": ChecksState(check=""), "path": [],
+                    graph.update_state(invocation, {"review": ReviewState(), "run": RunState(repo="a/b", issue=8, request="x", base_sha=DryRun.head), "start": StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"), "checks": ChecksState(check=""), "steps": [],
                         "plan": PlanState(issue_kind="parent"), "attempts": [{"stage": "spec",
                         "model": "prior", "commit": "a", "methods": [], "outcome": "ran",
                         "usage": {"input": prior, "output": 0, "cache_read": 0, "cache_creation": 0, "cost_usd": None}}]}, as_node="__start__")
@@ -73,7 +73,7 @@ class TokenCapTests(unittest.TestCase):
             self.assertEqual(run_exit_code(result), 75)
             start = StartSettings(human_login="fixture-owner", max_tokens=1, max_budget_usd="3")
             graph = compile_delivery(unknown, config, run=LiveRun(forge=DryRun(), workspace=DryRun(), start=start))
-            saved = {"review": ReviewState(), **result, "halt": None, "stop": "", "path": [], "run": RunState(issue=8, base_sha=DryRun.head), "start": start, "attempts": [{**result["attempts"][0], "usage": {"input": 1, "output": 0, "cache_read": 0, "cache_creation": 0, "cost_usd": None}}]}
+            saved = {"review": ReviewState(), **result, "halt": None, "stop": "", "steps": [], "run": RunState(issue=8, base_sha=DryRun.head), "start": start, "attempts": [{**result["attempts"][0], "usage": {"input": 1, "output": 0, "cache_read": 0, "cache_creation": 0, "cost_usd": None}}]}
             stopped = graph.invoke(saved)
             self.assertEqual(stopped["stop"], "budget_exceeded")
             self.assertEqual(calls, ["triage"])
@@ -115,7 +115,7 @@ class TokenCapTests(unittest.TestCase):
                 saver.serde = checkpoint_serializer()
                 graph = compile_delivery(ScriptHandler(), config, run=LiveRun(forge=DryRun(), workspace=DryRun()), checkpointer=saver)
                 graph.update_state({"configurable": {"thread_id": "a/b#8"}},
-                                   {"review": ReviewState(), "run": RunState(repo="a/b"), "checks": ChecksState(check=""), "path": ["research"], "stop": "answered", "plan": PlanState()}, as_node="research")
+                                   {"review": ReviewState(), "run": RunState(repo="a/b"), "checks": ChecksState(check=""), "steps": ["research.post"], "stop": "answered", "plan": PlanState()}, as_node="research")
             with self.assertRaisesRegex(CheckpointVersionError, "started nothing"):
                 run_live_delivery(repo="a/b", issue=8, checkpoint=checkpoint, dispatcher=ScriptHandler(),
                                   run=LiveRun(FakeGitHub(), FakeWorkspace(Path(folder))))

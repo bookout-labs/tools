@@ -29,7 +29,7 @@ def passing() -> DeliveryResult:
     return DeliveryResult(
         run=RunState(repo="bookout-labs/foreman-smoke", issue=1, release="c0ffee" + "0" * 34), plan=PlanState(),
         checks=ChecksState(verify="pass", check_exit_code=0, verified_head="abc"),
-        path=["prepare", "implement", "check", "mutate", "commit", "publish", "review", "merge"], stop="merged",
+        steps=["implement.edit", "review.inspect", "merge.report"], stop="merged",
         work=WorkState(head_sha="abc", published_head="abc"),
         review=ReviewState(reviewed_head="abc", review_receipt={"id": 1, "state": "COMMENTED", "commit_id": "abc"}),
         merge=MergeState(status="merged", receipt={
@@ -60,7 +60,7 @@ class SmokeTest(unittest.TestCase):
             ({"stop": "answered"}, "stop=answered"),
             ({"stop": "children_filed"}, "stop=children_filed"),
             ({"stop": "needs_human"}, "stop=needs_human"),
-            ({"path": ["review"]}, "terminal.merge"),
+            ({"steps": ["review.route"]}, "terminal.merge"),
             ({"stop": "merge_pending"}, "stop=merge_pending"),
             ({"checks": ChecksState(verified_head="abc")}, "checks.verify"),
             ({"checks": ChecksState(verify="pass", check_exit_code=0)}, "verified_head"),
@@ -114,12 +114,12 @@ class SmokeTest(unittest.TestCase):
         for halt in (Halt.env_unavailable, Halt.worker_unavailable):
             with self.subTest(halt=halt):
                 state = DeliveryResult(run=RunState(), plan=PlanState(), checks=ChecksState(), review=ReviewState(),
-                                      path=["check"], stop=halt, halt=halt)
+                                      steps=["implement.edit"], stop=halt, halt=halt)
                 self.assert_verdict(state, 78, f"halt={halt}", "checkpoint")
-                before = state["path"]
-                state["path"] = []
+                before = state["steps"]
+                state["steps"] = []
                 self.assert_verdict(state, 1, "terminal.merge", "checkpoint")
-                state["path"] = before
+                state["steps"] = before
                 state["merge"] = MergeState(status="armed")
                 self.assert_verdict(state, 1, "merge.armed_with_halt", "checkpoint")
                 state["stop"] = "verified"
@@ -209,7 +209,7 @@ class SmokeTest(unittest.TestCase):
                 state = run_delivery(dispatch, repo="bookout-labs/foreman-smoke", request="Add a field",
                                      config=config, scratch=scratch)
                 self.assertEqual((state.get("halt"), state["stop"]), ("worker_unavailable", "worker_unavailable"))
-                self.assertNotIn("done", state["path"])
+                self.assertNotIn("done", state["steps"])
                 first = next((i, a) for i, a in enumerate(state["attempts"], 1) if a["outcome"] == kind)
                 i, a = first
                 self.assert_verdict(state, 78, f"attempt.outcome={kind}", f"{i} {a['stage']} {a['model']}")

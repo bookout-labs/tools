@@ -19,7 +19,7 @@ from foreman.stage_output import (
 
 from foreman.check_output import canonical_test_id
 from foreman.contracts import InvalidOutput
-from foreman.review_round import QUESTIONS, history, accept
+from foreman.review_round import PASS_LABELS, history, accept
 from foreman.workspace import RelatedCheckout, Workspace, ReviewScope, WorktreeInspectionFailed, related_path
 from foreman.github import Forge, PullRequest, reread
 from foreman.review_context import ReviewContext
@@ -111,7 +111,7 @@ def related_checkouts(state: "DeliveryState") -> str:
     related = state.get("related", [])
     if not related:
         return ""
-    return ("\n\nRelated repository checkouts, read-only at the commits pinned at admission. Read their files in place:"
+    return ("\n\nRelated repository checkouts, read-only at the commits pinned at admission:"
             + "".join(f"\n{item.repository} at {item.commit}: {item.checkout}" for item in related))
 
 
@@ -152,9 +152,9 @@ def reject_candidate(plan: PlanState, revision: str, detail: str, max_rounds: in
     planning = plan.model_copy(update={"rejected_revisions": rejected, "spec_rejection": reason})
     update: "DeliveryUpdate" = {"plan": planning, "human_question": ""}
     if planning.spec_failures >= max_rounds:
-        update.update(stopped(Halt.spec_cap, detail, "spec"))
+        update.update(stopped(Halt.spec_cap, detail))
     elif repeated:
-        update.update(stopped(Halt.invalid_output, f"Revision repeats a rejected plan. {detail}", "spec"))
+        update.update(stopped(Halt.invalid_output, f"Revision repeats a rejected plan. {detail}"))
     return update
 
 
@@ -334,14 +334,14 @@ def review_preparation(state: "DeliveryState", workspace: Workspace, forge: Forg
               else reread(lambda: forge.review_target(repo, issue, branch, head)))
     diff = reread(lambda: workspace.review_scope(target.baseRefOid, head))
     review_pass = past.next_pass(target.headRefOid, target.baseRefOid)
-    instruction = f"\n\n{QUESTIONS[review_pass]}"
+    instruction = f"\n\n{PASS_LABELS[review_pass]}"
     if review_pass == "a" and (parent := reread(lambda: forge.parent_issue(repo, issue))) is not None and parent.in_repo(repo):
         # Foreman wrote a child issue's text from the plan, so pass (a) also reads the parent issue's text (review's invariants).
         asked = reread(lambda: forge.load_issue(repo, parent.number))
         instruction += f"\n\nParent issue #{parent.number} text:\n{asked['title']}\n\n{asked['body']}"
-    instruction += f"\n\nForeman captured the full PR diff on the host. Read it with this one granted command:\n{diff.command}"
+    instruction += f"\n\nGranted diff command:\n{diff.command}"
     if workspace.demonstrations is not None:
-        instruction += f"\n\nForeman writes a demonstration's test file at its path under {workspace.demonstrations}."
+        instruction += f"\n\nDemonstration directory: {workspace.demonstrations}"
     instruction += "\n\nSettled rulings:\n" + json.dumps(review_state.settled_rulings) + related_checkouts(state)
     return instruction, target, diff
 

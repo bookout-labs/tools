@@ -32,8 +32,6 @@ FIELD_SLICE: dict[str, object] = {
     "non_goals": [], "removed_tests": [],
     "files": [],
     "depends_on": [],
-    "screen": "",
-    "properties": [],
     "stateful": False,
 }
 
@@ -96,7 +94,7 @@ def _review_converges() -> str:
         return reply
 
     result = _walk(review, slice=FIELD_SLICE)
-    edits = result["path"].count("implement")
+    edits = result["steps"].count("implement.edit")
     reports = len(result["review"].review_findings)
     return f"{result['stop']} {result.get('merge', MergeState()).status} edits={edits} reports={reports}"
 
@@ -124,8 +122,6 @@ def call_api(prompt: str, options: object, context: Mapping[str, Mapping[str, ob
                         "criteria": [{"text": "The board shows the deals.", "proof": {"kind": "drive", "not_drivable": None}}], "non_goals": [], "removed_tests": [],
                         "files": [],
                         "depends_on": [],
-                        "screen": "docs/screens/deals.md",
-                        "properties": [{"name": "Deal external IDs are unique", "constraint": "deals_external_id_key"}],
                         "stateful": False,
                     },
                     {
@@ -133,8 +129,6 @@ def call_api(prompt: str, options: object, context: Mapping[str, Mapping[str, ob
                         "criteria": [{"text": "A move is stored.", "proof": {"kind": "drive", "not_drivable": None}}], "non_goals": [], "removed_tests": [],
                         "files": [],
                         "depends_on": ["Board lists the deals"],
-                        "screen": "",
-                        "properties": [],
                         "stateful": False,
                     },
                 ],

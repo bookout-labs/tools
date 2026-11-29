@@ -35,7 +35,7 @@ class DryRunTests(unittest.TestCase):
         graph = compile_delivery(*compile_graph.call_args.args, **{**compile_graph.call_args.kwargs, "scratch": None})
         self.assertNotIn("verify_call", graph.get_graph().nodes)
         with self.assertRaisesRegex(ValueError, "thread_id"):
-            graph.invoke({"review": ReviewState(), "run": RunState(repo="org/repo"), "checks": ChecksState(check=""), "path": [], "plan": PlanState()})
+            graph.invoke({"review": ReviewState(), "run": RunState(repo="org/repo"), "checks": ChecksState(check=""), "steps": [], "plan": PlanState()})
         root = Path(__file__).resolve().parents[1] / "src/foreman"
         for path in root.rglob("*.py"):
             for node in ast.walk(ast.parse(path.read_text())):
@@ -58,7 +58,7 @@ class DryRunTests(unittest.TestCase):
         output = StringIO()
         with redirect_stdout(output):
             _print_run_rows(walk(ScriptHandler(triage="needs_human")), dry_run=True)
-        self.assertRegex(transcript(output.getvalue()), "^claude spend \\$0\\.0 of \\$3\ntriage claude-opus-5-5-high\ndone needs_human\nWhich scope should this change cover\\?\n\n"
+        self.assertRegex(transcript(output.getvalue()), "^claude spend \\$0\\.0 of \\$3\ntriage.admit\ntriage.route claude-opus-5-5-high\ndone needs_human\nWhich scope should this change cover\\?\n\n"
                          "Reply on the issue under the configured GitHub identity. Start with foreman answer [0-9a-f-]{71} and")
 
     def test_transcript_records_commands_without_running_them(self):
@@ -83,16 +83,24 @@ dry run: gh pr comment 1 --repo DoctorCRE/doctorcre-engine --body 'Verify eviden
 Tested head: <sha>.
 
 <!-- foreman-verify:0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d:1:<sha>:[redacted:Hex High Entropy String] -->'
-triage claude-opus-5-5-high
-spec_check grok-4.7-high
-prepare
-implement gpt-6.2-sol-high
+triage.admit
+triage.route claude-opus-5-5-high
+spec.validate
+spec.check grok-4.7-high
+implement.prepare
+implement.edit gpt-6.2-sol-high
+implement.mutate
+implement.commit
+implement.publish
+verify.drive claude-opus-5-5-high
+verify.post
+review.inspect claude-opus-5-5-high
+review.demonstrate
+review.post
+review.route
+merge.arm
+merge.observe
 check npm run check
-mutate
-commit
-publish
-verify claude-opus-5-5-high
-review claude-opus-5-5-high
 merge skipped (dry run): gh pr merge '<number>' --repo DoctorCRE/doctorcre-engine --auto --squash --match-head-commit '<sha>'
 done merge_pending
 PR #1 at <sha>: dry run, so Foreman did not arm it. Waiting for GitHub to report the merge.

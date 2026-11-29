@@ -25,13 +25,13 @@ OUTSIDE_PLAN = "foreman-outside-plan"
 
 
 def inspect(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
-    if (stop := human_stop(state, run, "review")).get("stop"):
+    if (stop := human_stop(state, run)).get("stop"):
         return stop
     review = state["review"]
     try:
         rounds = history({"rounds": review.review_findings}).rounds
     except InvalidOutput as exc:
-        return stopped(Halt.invalid_output, str(exc), "review")
+        return stopped(Halt.invalid_output, str(exc))
     head = state["checks"].verified_head
     target = (state.get("dispatch_plan") or {}).get("target")
     last = rounds[-1] if rounds else None
@@ -50,9 +50,9 @@ def inspect(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         # The reviewer runs its commands in the run's container, built again when the run has none, as Verify does.
         run.workspace.prepare_container(base=state["run"].base_sha, log=run.check_log)
     except ContainerUnavailable as exc:
-        return stopped(Halt.env_unavailable, str(exc), "review")
+        return stopped(Halt.env_unavailable, str(exc))
     except WorkspaceError as exc:
-        return stopped(Halt.git_failed, str(exc), "review")
+        return stopped(Halt.git_failed, str(exc))
 
     def settle(current: DeliveryState, answer: str) -> DeliveryUpdate:
         # The human's ruling on a disputed scope or rule settles it for the fresh review of this head.
@@ -74,10 +74,8 @@ def inspect(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             answered, _ = run.consult(DISPATCH, "review", current, bound, answered=settle)
         except ReviewMoved as exc:
             return {**update, **review_head_moved(current, exc.head or current["checks"].verified_head)}
-        # The round enters the path once, as the stage it is, however many sessions it took.
-        attempts, path = [*update.get("attempts", []), *answered.pop("attempts", [])], update.get("path") or answered.pop("path", [])
-        answered.pop("path", None)
-        update = {**update, **answered, "attempts": attempts, "path": path}
+        attempts = [*update.get("attempts", []), *answered.pop("attempts", [])]
+        update = {**update, **answered, "attempts": attempts}
         if update.get("halt") or update.get("stop") == "cancelled":
             return update
         current = {**current, **update, "attempts": [*state.get("attempts", []), *attempts]}
@@ -117,9 +115,9 @@ def demonstrate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         findings = [demonstrated(finding) for finding in report.findings if finding.id != OUTSIDE_PLAN]
         context = run.workspace.review_context(report.base, report.reviewed_head)
     except ContainerUnavailable as exc:
-        return stopped(Halt.env_unavailable, str(exc), "review")
+        return stopped(Halt.env_unavailable, str(exc))
     except WorkspaceError as exc:
-        return stopped(Halt.git_failed, str(exc), "review")
+        return stopped(Halt.git_failed, str(exc))
     listed = {path for item in state["plan"].build_slices for path in item["files"]}
     if outside := sorted(path for path in context.head.changed | context.base.changed if path not in listed and not is_test_file(path)):
         side: Literal["head", "base"] = "head" if outside[0] in context.head.files else "base"
@@ -177,11 +175,11 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     except ReviewMoved as exc:
         return review_head_moved(state, exc.head or report.reviewed_head)
     except CommandTimedOut as exc:
-        return stopped(Halt.publication_unreconciled, f"The review may have posted ({exc}). Foreman reconciles it by its marker.", "review")
+        return stopped(Halt.publication_unreconciled, f"The review may have posted ({exc}). Foreman reconciles it by its marker.")
     except ForgeError as exc:
-        return stopped(Halt.review_not_posted, str(exc), "review")
+        return stopped(Halt.review_not_posted, str(exc))
     if receipt["state"] != "COMMENTED" or receipt["commit_id"] != report.reviewed_head:
-        return stopped(Halt.review_not_posted, "The review receipt does not match the submitted COMMENT.", "review")
+        return stopped(Halt.review_not_posted, "The review receipt does not match the submitted COMMENT.")
     return {"review": review.model_copy(update={"review_receipt": receipt})}
 
 
@@ -190,7 +188,7 @@ def route(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     past = history({"rounds": review.review_findings})
     blocked = bool(past.rounds and past.rounds[-1].blockers)
     if blocked and (blocking := past.blocking) >= run.max_rounds:
-        return stopped(Halt.review_cap, f"Review requested changes after {blocking} rounds. Last review: {review.detail}", "review")
+        return stopped(Halt.review_cap, f"Review requested changes after {blocking} rounds. Last review: {review.detail}")
     return {"stop": "blocking" if blocked else "none"}
 
 

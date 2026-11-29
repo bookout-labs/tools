@@ -39,12 +39,6 @@ ReviewPass = Literal["a", "b", "c"]
 
 
 @with_config(ConfigDict(extra="forbid"))
-class SlicePropertyRecord(TypedDict):
-    name: str
-    constraint: str
-
-
-@with_config(ConfigDict(extra="forbid"))
 class SpecAuthorRecord(TypedDict):
     stage: Literal["triage", "spec"]
     model: str
@@ -114,8 +108,6 @@ class SliceRecord(TypedDict):
     non_goals: list[str]
     removed_tests: list[RemovedTestRecord]
     files: list[str]
-    screen: str
-    properties: list[SlicePropertyRecord]
     depends_on: NotRequired[list[str]]
     blocker_numbers: NotRequired[list[int]]
     provenance: NotRequired[SliceProvenanceRecord]
@@ -319,15 +311,6 @@ class DispatchPlan(RecordContract[DispatchPlanRecord]):
     scope: ReviewScopeRecord | None
 
 
-class SliceProperty(RecordContract[SlicePropertyRecord]):
-    @classmethod
-    @override
-    def record_adapter(cls) -> TypeAdapter[SlicePropertyRecord]:
-        return TypeAdapter(SlicePropertyRecord)
-    name: TrimmedText = Field(description="State the database rule in plain words.")
-    constraint: TrimmedText = Field(description="Give the exact PostgreSQL constraint name, such as deals_external_id_key.")
-
-
 class TestProof(Contract):
     kind: Literal["test"] = Field(description="An acceptance test proves it. It names behavior the base lacks, so the test fails at the base.")
 
@@ -417,17 +400,6 @@ class SliceContent(RecordContract[Record], Generic[Record, Kind]):
     depends_on: list[TrimmedText] = Field(description=(
         "List the sibling slices this one depends on, using their exact titles. In a feature batch this sets the shared "
         "build order. When slices run separately, these prerequisites merge first. Use an empty list when there are none."))
-    screen: str = Field(
-        description=(
-            "When the change alters a screen described under docs/screens/, name that Markdown file directly under "
-            "docs/screens/ without '..'. Use an empty string when no documented screen changes."
-        ),
-        pattern=r"^(docs/screens/(?:[^./\\\x00-\x1f]|\.[^./\\\x00-\x1f])+\.md)?$",
-    )
-    properties: list[SliceProperty] = Field(
-        description="List only named PostgreSQL CHECK, UNIQUE, FOREIGN KEY, EXCLUSION, or NOT NULL constraints. Use an empty list when the slice adds no database rule.",
-    )
-
     @property
     def ci_workflow(self) -> bool:
         """A protected slice that changes a CI workflow, which Foreman never builds (protected_rule)."""
@@ -471,8 +443,6 @@ class CandidateSliceRecord(TypedDict):
     non_goals: list[str]
     removed_tests: list[RemovedTestRecord]
     files: list[str]
-    screen: str
-    properties: list[SlicePropertyRecord]
     depends_on: list[str]
     blocker_numbers: list[int]
     repository: NotRequired[str | None]
@@ -662,9 +632,8 @@ class HumanPrompt(Contract):
     stage: GateStage | Literal["merge"]
     question: str
     revision: str | None = None
-    # The paused step's own attempts, path and models, which the state records only once the step finishes.
+    # The paused step's own attempts and models, which the state records only once the step finishes.
     attempts: list[AttemptRecord] = []
-    path: list[str] = []
     models_used: dict[str, str] = {}
 
     @property

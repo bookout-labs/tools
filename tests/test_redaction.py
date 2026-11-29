@@ -98,7 +98,7 @@ class RedactionTest(unittest.TestCase):
             with self.subTest(kind=kind):
                 text = f'Before \\ "{surrounding.format(secret)}"\nAfter'
                 child = StoredSlice.model_validate({
-                    "title": "Child issue", "depends_on": [], "screen": "", "properties": [],
+                    "title": "Child issue", "depends_on": [],
                     "criteria": [{"text": text, "proof": {"kind": "drive", "not_drivable": text}}],
                     "non_goals": [text], "removed_tests": [{"test": text, "reason": text}],
                     "settled_rulings": [{"id": "spec:1", "text": text}],
@@ -152,12 +152,8 @@ class RedactionTest(unittest.TestCase):
             "title": f"Explain BEGIN PRIVATE KEY in the docs {SYNTHETIC_GITHUB}",
             "criteria": [{"text": f"//example.invalid/:_authToken={token}", "proof": {"kind": "test"}}], "non_goals": [], "removed_tests": [],
             "files": [f"src/{SYNTHETIC_GITHUB}.py"],
-            "screen": f"docs/screens/{SYNTHETIC_GITHUB}.md",
+
             "depends_on": [f"Setup {SYNTHETIC_GITHUB}"],
-            "properties": [{
-                "name": "-----BEGIN " + 'PRIVATE KEY-----\nsynthetic "key" material',
-                "constraint": f"row_check {SYNTHETIC_GITHUB}",
-            }],
         })
         LiveForge().create_issue("Example/Target", child.title, f"Excerpt {SYNTHETIC_GITHUB}", ["slice"], child=child, marker="")
         written = next(arg for arg in gh.call_args.args[0] if arg.startswith("body="))
@@ -166,9 +162,9 @@ class RedactionTest(unittest.TestCase):
             "title": "Explain [redacted:Private Key] in the docs [redacted:GitHub Token]",
             "criteria": [{"text": "[redacted:NPM tokens]", "proof": {"kind": "test"}}], "non_goals": [], "removed_tests": [],
             "files": ["src/[redacted:GitHub Token].py"],
-            "screen": "docs/screens/[redacted:GitHub Token].md",
+
             "depends_on": ["Setup [redacted:GitHub Token]"],
-            "properties": [{"name": "[redacted:Private Key]", "constraint": "row_check [redacted:GitHub Token]"}],
+
         })
 
     def test_upstream_jwt_plugin_omits_the_synthetic_signature(self):
@@ -266,7 +262,7 @@ class RedactionTest(unittest.TestCase):
             ("github.py", "LiveForge._run_command"): 2,
             ("workspace.py", "LiveWorkspace._git"): 2,
             ("github.py", "LiveForge._arm_auto_merge"): 1,
-            ("github.py", "redact_slice"): 12,
+            ("github.py", "redact_slice"): 9,
             ("github.py", "status_body"): 2,
             ("github.py", "LiveForge.ensure_label"): 1,
             ("github.py", "LiveForge.edit_labels"): 1,

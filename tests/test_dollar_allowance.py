@@ -175,7 +175,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
         self.assertIn("claude spend $0.0 of $3", printed(default))
 
     def test_printed_spend_counts_only_claude_costs(self):
-        base = {"review": ReviewState(), "run": RunState(repo="a/b"), "start": StartSettings(human_login="fixture-owner", max_tokens=20_000_000, max_budget_usd="1"), "checks": ChecksState(check=""), "path": ["research"], "stop": "answered", "plan": PlanState()}
+        base = {"review": ReviewState(), "run": RunState(repo="a/b"), "start": StartSettings(human_login="fixture-owner", max_tokens=20_000_000, max_budget_usd="1"), "checks": ChecksState(check=""), "steps": ["research.post"], "stop": "answered", "plan": PlanState()}
         counted = [attempt("claude-opus-5-5-high", 0.1), attempt("claude-opus-5-5-high", 0.2),
                    attempt("claude-opus-5-5-high", usage=False, outcome="cli_missing"),
                    attempt("gpt-6.1-sol-high", 5.0), attempt("grok-4.7-high", 5.0)]
@@ -250,10 +250,10 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
             with SqliteSaver.from_conn_string(str(historical)) as saver:
                 saver.serde = checkpoint_serializer()
                 graph = compile_delivery(quota, config, run=kwargs["run"], checkpointer=saver)
-                graph.update_state(THREAD, {"review": ReviewState(review="changes"), "stop": "blocking", "schema_version": 5, "run": RunState(repo="a/b", request="x"), "start": StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"), "checks": ChecksState(check="exit 1"), "path": ["triage"],
+                graph.update_state(THREAD, {"review": ReviewState(review="changes"), "stop": "blocking", "schema_version": 5, "run": RunState(repo="a/b", request="x"), "start": StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"), "checks": ChecksState(check="exit 1"), "steps": ["triage.route"],
                     "pstack_pin": config.pstack.model_dump(), "matt_skills_pin": config.matt_skills.model_dump()}, as_node="review")
                 graph.update_state(THREAD, {"review": ReviewState(), "schema_version": SCHEMA_VERSION, "run": RunState(repo="a/b", request="x"), "start": StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"), "halt": "env_unavailable", "stop": "env_unavailable",
-                                            "path": ["implement"], "plan": PlanState()}, as_node="research")
+                                            "steps": ["implement.edit"], "plan": PlanState()}, as_node="research")
             with patch("foreman.runner.compile_delivery", wraps=compile_delivery) as compile_graph:
                 with self.assertRaisesRegex(ValueError, "schema_version.*started nothing"):
                     run_live_delivery(**kwargs, checkpoint=historical)
@@ -264,7 +264,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
             with SqliteSaver.from_conn_string(str(finished)) as saver:
                 saver.serde = checkpoint_serializer()
                 graph = compile_delivery(ScriptHandler(), config, run=LiveRun(forge=DryRun(), workspace=DryRun()), checkpointer=saver)
-                graph.update_state(THREAD, {"review": ReviewState(), "schema_version": SCHEMA_VERSION, "run": RunState(repo="a/b"), "start": StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"), "checks": ChecksState(check=""), "path": ["research"], "stop": "answered", "plan": PlanState()}, as_node="research")
+                graph.update_state(THREAD, {"review": ReviewState(), "schema_version": SCHEMA_VERSION, "run": RunState(repo="a/b"), "start": StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"), "checks": ChecksState(check=""), "steps": ["research.post"], "stop": "answered", "plan": PlanState()}, as_node="research")
             output = printed(run_live_delivery(**kwargs, checkpoint=finished))
             self.assertIn("done answered", output)
             self.assertIn("claude spend $0 of $3", output)

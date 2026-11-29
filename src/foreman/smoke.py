@@ -53,8 +53,8 @@ def smoke_verdict(state: DeliveryResult) -> SmokeVerdict:
     unavailable_halt = halt in {Halt.env_unavailable, Halt.worker_unavailable}
     if halt and not unavailable_halt:
         return SmokeVerdict(1, f"halt={halt}", last)
-    path = state["path"]
-    if not path or (not unavailable_halt and path[-1:] != ["merge"]):
+    steps = state.get("steps", [])
+    if not steps or (not unavailable_halt and steps[-1] != "merge.report"):
         return SmokeVerdict(1, "terminal.merge", last)
     # The synthetic pull request ends merged, which only GitHub's delivery of the merge can show the waiting run.
     if stop not in ({halt} if unavailable_halt else {"merged"}):

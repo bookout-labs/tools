@@ -15,15 +15,14 @@ from pydantic import TypeAdapter, ValidationError
 from foreman.stage_output import (
     CandidateSlice, CandidateSliceRecord, SpecAuthor, SpecAuthorRecord, SpecCandidate, SpecCandidateRecord, SliceProvenance, SliceProvenanceRecord,
     DispatchPlan, DispatchPlanRecord, Attempt, AttemptRecord, AttemptUsage, AttemptUsageRecord,
-    Finding, FindingRecord, Slice, SliceRecord, SliceProperty,
-    SlicePropertyRecord, StoredSlice,
+    Finding, FindingRecord, Slice, SliceRecord, StoredSlice,
 )
 
 
 class StageRecordTests(unittest.TestCase):
     def test_validated_records_round_trip(self):
         author = {"stage": "spec", "model": "gpt-test", "family": "gpt"}
-        slice = {"title": "Ship", "kind": "feature", "stateful": False, "criteria": [{"text": "Pass", "proof": {"kind": "test"}}], "non_goals": [], "removed_tests": [], "files": ["ship.py"], "screen": "", "properties": [], "depends_on": [], "blocker_numbers": []}
+        slice = {"title": "Ship", "kind": "feature", "stateful": False, "criteria": [{"text": "Pass", "proof": {"kind": "test"}}], "non_goals": [], "removed_tests": [], "files": ["ship.py"], "depends_on": [], "blocker_numbers": []}
         candidate = SpecCandidate(slices=[CandidateSlice.model_validate(slice)], spec="Ship", work_kind="feature", author=SpecAuthor.model_validate(author))
         usage = {"input": 3, "output": 4, "cache_read": 0, "cache_creation": 0, "cost_usd": None}
         cases = (
@@ -35,8 +34,7 @@ class StageRecordTests(unittest.TestCase):
             (AttemptUsage, AttemptUsageRecord, usage),
             (Attempt, AttemptRecord, {"stage": "triage", "model": None, "commit": "pin", "methods": [], "outcome": "ran", "usage": usage}),
             (Finding, FindingRecord, FINDING),
-            (SliceProperty, SlicePropertyRecord, {"name": "Positive", "constraint": "positive"}),
-            (Slice, SliceRecord, {"title": "Ship", "kind": "feature", "stateful": False, "criteria": [{"text": "Pass", "proof": {"kind": "test"}}], "non_goals": [], "removed_tests": [], "files": ["ship.py"], "depends_on": [], "screen": "", "properties": []}),
+            (Slice, SliceRecord, {"title": "Ship", "kind": "feature", "stateful": False, "criteria": [{"text": "Pass", "proof": {"kind": "test"}}], "non_goals": [], "removed_tests": [], "files": ["ship.py"], "depends_on": []}),
         )
         for model, record, raw in cases:
             with self.subTest(model=model.__name__):
@@ -94,7 +92,7 @@ class StageRecordTests(unittest.TestCase):
                     TypeAdapter(record).validate_python(raw, strict=True)
 
     def test_stored_slice_keeps_checkpoint_metadata(self):
-        raw = {"title": "Ship", "kind": "feature", "criteria": [{"text": "Pass", "proof": {"kind": "test"}}], "non_goals": [], "removed_tests": [], "screen": "", "properties": [],
+        raw = {"title": "Ship", "kind": "feature", "criteria": [{"text": "Pass", "proof": {"kind": "test"}}], "non_goals": [], "removed_tests": [],
                "depends_on": ["Database"], "blocker_numbers": [17], "work_kind": "feature"}
         ruling = {"id": "spec:1", "text": "Keep closed items hidden."}
         record = StoredSlice.model_validate({**raw, "settled_rulings": [ruling]}).record()
@@ -105,7 +103,7 @@ class StageRecordTests(unittest.TestCase):
 
     def test_current_checkpoint_restores_slice_defaults(self):
         from foreman.runner import checkpoint_state
-        state = checkpoint_state({"review": ReviewState(), "schema_version": SCHEMA_VERSION, "run": RunState(repo="example/repo"), "start": StartSettings(human_login="fixture-owner", max_tokens=20_000_000, max_budget_usd="3"), "checks": ChecksState(check="true"), "path": [], "plan": PlanState(slice={"title": "Ship", "kind": "feature", "criteria": [{"text": "Pass", "proof": {"kind": "test"}}], "non_goals": [], "removed_tests": [], "screen": "", "properties": []})})
+        state = checkpoint_state({"review": ReviewState(), "schema_version": SCHEMA_VERSION, "run": RunState(repo="example/repo"), "start": StartSettings(human_login="fixture-owner", max_tokens=20_000_000, max_budget_usd="3"), "checks": ChecksState(check="true"), "steps": [], "plan": PlanState(slice={"title": "Ship", "kind": "feature", "criteria": [{"text": "Pass", "proof": {"kind": "test"}}], "non_goals": [], "removed_tests": []})})
         self.assertFalse(state["plan"].slice["stateful"])
         self.assertEqual(state["plan"].slice["files"], [])
 
@@ -135,12 +133,12 @@ class StageOwnershipTests(unittest.TestCase):
         from foreman.review_context import SCRIPTED_REVIEW_CONTEXT
         from foreman.stage_output import parse_output
 
-        state = {"review": ReviewState(), "run": RunState(repo="org/repo"), "checks": ChecksState(check=""), "path": [], "plan": PlanState(issue_kind="slice")}
+        state = {"review": ReviewState(), "run": RunState(repo="org/repo"), "checks": ChecksState(check=""), "steps": [], "plan": PlanState(issue_kind="slice")}
         workspace = DryRun()
         target = workspace.review_target("org/repo", 1, "1-branch", "a" * 40)
         state["dispatch_plan"] = DispatchPlan(models=[], instruction="Review", methods=[], read_roots=[],
                                               target=target, scope=None).record()
-        handler = ScriptHandler(reviews=["changes"], slices=[{"title": "Ship", "kind": "feature", "criteria": [{"text": "Pass", "proof": {"kind": "test"}}], "non_goals": [], "removed_tests": [], "stateful": False, "files": [], "depends_on": [], "screen": "", "properties": []}])
+        handler = ScriptHandler(reviews=["changes"], slices=[{"title": "Ship", "kind": "feature", "criteria": [{"text": "Pass", "proof": {"kind": "test"}}], "non_goals": [], "removed_tests": [], "stateful": False, "files": [], "depends_on": []}])
         for stage, row in STAGES.items():
             if (contract := row.output) is None:
                 continue
@@ -162,11 +160,10 @@ class StageOwnershipTests(unittest.TestCase):
                 key = {"implement": "implementation", "implement_tests": "checks", "review": "review", "triage": "plan", "spec": "plan",
                        "spec_check": "plan"}.get(stage, stage)
                 self.assertIn(key, update)
-                self.assertEqual(update["path"], [stage])
                 self.assertEqual(update["models_used"][stage], "model")
 
     def test_checkpoint_rejects_incomplete_nested_record(self):
         from foreman.delivery import read_delivery_state
 
         with self.assertRaises(ValidationError):
-            read_delivery_state({"review": ReviewState(), "run": RunState(repo="org/repo"), "checks": ChecksState(check=""), "path": [], "stop": "children_filed", "plan": {"slice": {"title": "Incomplete"}}})
+            read_delivery_state({"review": ReviewState(), "run": RunState(repo="org/repo"), "checks": ChecksState(check=""), "steps": [], "stop": "children_filed", "plan": {"slice": {"title": "Incomplete"}}})

@@ -1,6 +1,5 @@
 import tests
 import json
-import operator
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
@@ -33,7 +32,7 @@ class StateTests(unittest.TestCase):
         self.assertEqual(sorted(set(hints) - {"schema_version"}), json.loads((FIXTURES / "channels.json").read_text()))
         reducers = {key: args[1] for key, hint in hints.items()
                     if get_origin(hint) is Annotated and (args := get_args(hint))}
-        self.assertEqual(reducers, {"attempts": extend_attempts, "path": operator.add, "start": latest})
+        self.assertEqual(reducers, {"attempts": extend_attempts, "start": latest})
         first, second = [{"attempt_id": "1"}], [{"attempt_id": "2"}]
         # A nested stage returns the attempts it was given and its own; a plain update appends.
         self.assertEqual(extend_attempts(first, [*first, *second]), [*first, *second])
@@ -49,6 +48,7 @@ class StateTests(unittest.TestCase):
                 original = {key: value for key, value in fixture.get(config)["channel_values"].items()
                             if key in get_type_hints(DeliveryGraphState)}
             original["schema_version"] = SCHEMA_VERSION
+            original["steps"] = ["triage.admit", "triage.route"]
             original["review"] = ReviewState()
             original["plan"] = PlanState(triage="needs_human",
                 human_qa=[{"stage": "spec", "question": "Keep?", "answer": "Yes"}])
@@ -67,10 +67,10 @@ class StateTests(unittest.TestCase):
                 # The saved halt ends the run at triage's exit.
                 self.assertEqual(before.next, ())
                 attempt = {**original["attempts"][0], "stage": "research"}
-                graph.update_state(config, {"path": ["research"], "attempts": [attempt],
+                graph.update_state(config, {"steps": [*before.values["steps"], "research.post"], "attempts": [attempt],
                                             "halt_detail": "after move"}, as_node="triage")
                 after = graph.get_state(config).values
-                self.assertEqual(after["path"], ["triage", "research"])
+                self.assertEqual(after["steps"], ["triage.admit", "triage.route", "research.post"])
                 self.assertEqual(after["attempts"], [*original["attempts"], attempt])
                 self.assertEqual(after["halt_detail"], "after move")
 

@@ -33,6 +33,8 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.pregel import Pregel
 
 from publication_fixture import BRANCH, EMPTY_SLICE, SLICE, SUBSCRIBED, VERIFY_SKILL_PATH, contract_text, slice_body
+from test_delivery import (DRAFT_STEPS, IMPLEMENT_STEPS, MERGED_STEPS, REVIEW_STEPS,
+                           SUPPLIED_SLICE_STEPS, TRIAGE_STEPS, VERIFY_STEPS)
 from test_dry_run import transcript
 from foreman.readiness import Escape, MergeState
 from foreman.adapters import Outcome, Usage
@@ -890,11 +892,6 @@ class StageOutputTest(unittest.TestCase):
             self.assertNotIn("oneOf", schema)
             json.loads(json.dumps(schema), object_hook=check)
 
-    def test_screen_rejects_control_characters_and_subdirectories(self):
-        for screen in ("docs/screens/na\x01me.md", "docs/screens/a/b.md"):
-            with self.subTest(screen=screen), self.assertRaisesRegex(InvalidOutput, r"^screen:"):
-                parse_output(Slice, {**SLICE, "screen": screen})
-
     def test_implementation_rejects_worker_head(self):
         with self.assertRaisesRegex(InvalidOutput, r"^head_sha:"):
             parse_output(ImplementOutput, {"implementation": "Done", "no_change": None, "human_question": None, "equivalent_mutations": [], "head_sha": HEAD})
@@ -1015,7 +1012,7 @@ class LiveRunnerTest(unittest.TestCase):
                     run=LiveRun(self.github, active, check_log=logs.append))
         with patch.dict(os.environ, {"GH_TOKEN": canary}):
             planned = invoke("spec")
-            self.assertEqual(planned["path"][-1:], ["spec_check"])
+            self.assertEqual(planned["steps"][-1:], ["spec.check"])
             backup = self.checkpoint.read_bytes()
             crash = True
             # The first check fails, and the repair dispatch crashes after saving its reservation.
@@ -1033,8 +1030,8 @@ class LiveRunnerTest(unittest.TestCase):
             result = invoke()
         self.assertEqual(result["stop"], "failed_check_cap", result.get("halt_detail"))
         self.assertEqual(result["checks"].verify_failures, 3)
-        self.assertEqual(result["path"].count("implement"), 3)
-        self.assertNotIn("review", result["path"])
+        self.assertEqual(result["steps"].count("implement.edit"), 3)
+        self.assertNotIn("review.inspect", result["steps"])
         self.assertEqual(result["checks"].failure_output, evidence)
         self.assertIn(canary, "".join(logs))
         with SqliteSaver.from_conn_string(str(self.checkpoint)) as saver:
@@ -1065,8 +1062,8 @@ class LiveRunnerTest(unittest.TestCase):
         self.assertNotIn("failure attempt 1", states[4]["checks"]["failure_output"])
         self.assertEqual(result["checks"].verify, "pass")
         self.assertEqual(result["checks"].failure_output, "")
-        self.assertEqual(result["path"].count("publish"), 1)
-        self.assertEqual(result["path"][-5:], ["commit", "publish", "verify", "review", "merge"])
+        self.assertEqual(result["steps"].count("implement.publish"), 1)
+        self.assertEqual(result["steps"][-len(MERGED_STEPS):], MERGED_STEPS)
         self.assertEqual(self.github.reviews[-1][2], result["checks"].verified_head)
 
     def test_arm_waits_for_checks_and_resumes_without_repeating_workers(self):
@@ -1075,7 +1072,7 @@ class LiveRunnerTest(unittest.TestCase):
             waiting = self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE])
             self.assertEqual((waiting["stop"], run_exit_code(waiting)), ("merge_pending", 75))
             self.assertIn("PR #12 head=", waiting["halt_detail"])
-            self.assertEqual(waiting["path"][-2:], ["review", "merge"])
+            self.assertEqual(waiting["steps"][-1], "merge.arm")
             count = len(self.calls)
             # A duplicate wake reads GitHub again and keeps waiting.
             self.assertEqual(self.walk([])["stop"], "merge_pending")
@@ -1147,8 +1144,8 @@ class LiveRunnerTest(unittest.TestCase):
         config = {"configurable": {"thread_id": "example/engine#8"}}
         with SqliteSaver.from_conn_string(str(self.checkpoint)) as saver:
             saver.serde = checkpoint_serializer()
-            historical = next(item for item in saver.list(config)
-                              if item.checkpoint["channel_values"].get("path", [])[-1:] == ["review"])
+            historical = next(item for item in saver.list({"configurable": {**config["configurable"], "checkpoint_ns": ""}})
+                              if item.checkpoint["channel_values"].get("steps", [])[-1:] == ["review.route"])
             historical.checkpoint["channel_values"].pop("schema_version")
             saver.put(historical.config, historical.checkpoint, historical.metadata, {})
         with self.assertRaises(CheckpointVersionError) as raised:
@@ -1611,9 +1608,10 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
         comment and a first line other than foreman stop change nothing."""
         built = [{"triage": "plan"}, {"implementation": "built"}, APPROVE]
         for labels, stage, entry, replies in (
-                (["Ready"], "triage", "research", [{"triage": "question"}]), (["Ready"], "triage", "spec", [{"triage": "plan"}]),
-                (None, "triage", "spec", built), (None, "spec", "prepare", built), (None, "implement", "verify", built),
-                (None, "merge", "merge", built)):
+                (["Ready"], "triage", "research.answer", [{"triage": "question"}]), (["Ready"], "triage", "spec.draft", [{"triage": "plan"}]),
+                (None, "triage", "spec.validate", built), (None, "spec", "implement.prepare", built),
+                (None, "implement", "verify.drive", built),
+                (None, "merge", "merge.report", built)):
             with self.subTest(labels=labels, after=stage), TemporaryDirectory(dir=self.cwd.parent) as directory:
                 self.checkpoint, self.github = Path(directory) / "runs.sqlite3", FakeGitHub(labels)
                 if stage == "merge":
@@ -1627,7 +1625,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
                 self.github.ruling("foreman stop " + "a" * 64)
                 self.github.ruling("  foreman stop\r\nThe issue is no longer needed.")
                 result = self.walk([])
-                self.assertEqual((result["stop"], result.get("halt"), result["path"][-1]), ("cancelled", None, entry))
+                self.assertEqual((result["stop"], result.get("halt"), result["steps"][-1]), ("cancelled", None, entry))
                 self.assertEqual(len(self.calls), calls)
                 self.assertEqual(self.github.pr_closes, [("Example/Engine", 12, CANCELLATION)] if published else [])
                 self.assertEqual(len(self.github.merge_calls), stage == "merge")
@@ -1637,8 +1635,8 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
         github.ruling("foreman stop")
         stage = StageRun(workspace=None, forge=github, check_log=None, max_rounds=3, start=StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"), dispatch=None, apply=None)
         state = {"run": RunState(repo="Example/Engine", issue=8), "work": WorkState(branch=BRANCH), "review": ReviewState(),
-                 "checks": ChecksState(verified_head=HEAD), "plan": PlanState(), "path": []}
-        self.assertEqual(review.inspect(state, stage), {"stop": "cancelled", "path": ["review"]})
+                 "checks": ChecksState(verified_head=HEAD), "plan": PlanState(), "steps": []}
+        self.assertEqual(review.inspect(state, stage), {"stop": "cancelled"})
         self.assertEqual(github.pr_closes, [("Example/Engine", 12, CANCELLATION)])
         self.checkpoint, self.github = self.cwd.parent / "others.sqlite3", FakeGitHub()
         self.pause_after("implement", built)
@@ -1656,10 +1654,10 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
         stage = StageRun(workspace=None, forge=github, check_log=None, max_rounds=3, start=StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"),
                          dispatch=Mock(side_effect=AssertionError("no worker call")), apply=None)
         state = {"run": RunState(repo="Example/Engine", issue=8), "work": WorkState(branch=BRANCH, published_head=HEAD),
-                 "review": ReviewState(), "checks": ChecksState(verified_head=HEAD), "plan": PlanState(), "path": []}
+                 "review": ReviewState(), "checks": ChecksState(verified_head=HEAD), "plan": PlanState(), "steps": []}
         for step, label in ((implement.prepare, "prepare"), (verify.drive, "verify"), (review.inspect, "review")):
             with self.subTest(label):
-                self.assertEqual(step(state, stage), {"stop": "cancelled", "path": [label]})
+                self.assertEqual(step(state, stage), {"stop": "cancelled"})
         github.rulings.clear()
         gate = StageRun(workspace=None, forge=github, check_log=None, max_rounds=3, start=StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"), dispatch=Mock(),
                         apply=Mock(return_value={"human_question": "Which sort order should the repair keep?"}))
@@ -1676,14 +1674,14 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
         """TR6: triage.admit reads the stop before anything else, and a halted run that resumes sees a stop posted meanwhile."""
         self.github.ruling("foreman stop")
         admitted = self.walk([])
-        self.assertEqual((admitted["stop"], admitted["path"], admitted["run"].base_sha, self.calls), ("cancelled", ["admit"], "", []))
+        self.assertEqual((admitted["stop"], admitted["steps"], admitted["run"].base_sha, self.calls), ("cancelled", ["triage.admit"], "", []))
         self.checkpoint, self.github = self.cwd.parent / "held.sqlite3", FakeGitHub()
         self.github.hold = "Holding merges."
         self.assertEqual(self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE])["stop"], "merge_held")
         self.github.hold = None
         self.github.ruling("foreman stop")
         resumed = self.walk([])
-        self.assertEqual((resumed["stop"], resumed["path"][-1], self.github.merge_calls), ("cancelled", "merge", []))
+        self.assertEqual((resumed["stop"], resumed["steps"][-1], self.github.merge_calls), ("cancelled", "merge.report", []))
         self.assertEqual(self.github.pr_closes, [("Example/Engine", 12, CANCELLATION)])
 
     def test_a_stop_counts_only_after_the_latest_ready_event(self):
@@ -1697,7 +1695,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
         self.github.rulings[-1] = edited.model_copy(update={"body": "foreman stop"})  # GitHub keeps its created time.
         self.checkpoint, self.github.queue_merges = self.cwd.parent / "ready-again.sqlite3", False
         waiting = self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE])
-        self.assertEqual((waiting["stop"], waiting["path"][-1], self.github.pr_closes), ("merge_pending", "merge", []))
+        self.assertEqual((waiting["stop"], waiting["steps"][-1], self.github.pr_closes), ("merge_pending", "merge.observe", []))
         self.github.ruling("foreman stop")
         stopped = self.walk([])
         self.assertEqual((stopped["stop"], self.github.pr_closes), ("cancelled", [("Example/Engine", 12, CANCELLATION)]))
@@ -1733,7 +1731,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
             result = self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE])
         self.assertEqual((result["stop"], result["merge"].status, run_exit_code(result)), ("closed", "closed", 1))
         self.assertNotIn("halt", result)
-        self.assertEqual(result["path"][-1], "merge")
+        self.assertEqual(result["steps"][-1], "merge.report")
         self.assertEqual(self.github.release_labels(), [])
 
     def test_review_question_is_bound_and_the_marked_reply_resumes_inspect(self):
@@ -1753,7 +1751,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
         [saved] = resumed["plan"].human_qa
         self.assertEqual((saved["stage"], saved["answer"]), ("review", "Active items only."))
         self.assertEqual(HumanPrompt(stage="review", question=question, revision=saved["revision"]).answer_marker, marker)
-        self.assertEqual(resumed["path"].count("implement"), 1)
+        self.assertEqual(resumed["steps"].count("implement.edit"), 1)
         self.assertEqual(len(self.github.reviews), 1)
 
     def test_a_review_reply_bound_to_other_findings_does_not_resume(self):
@@ -1848,7 +1846,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
         run=LiveRun(forge, workspace), dispatcher=CliWorker(workspace.root, worker, scratch_root=Path(checkpoint).parent, containers=container_route),
         answer=answer if phase in ("answer", "resume") else None,
     )
-print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path": result["path"], "detail": result.get("halt_detail", ""),
+print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps": result["steps"], "detail": result.get("halt_detail", ""),
                   "answers": result.get("human_answers"), "rulings": result["review"].settled_rulings}))
 """
         paths = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
@@ -1872,7 +1870,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
                                  "answer": "Active items only.", "revision": saved["revision"]})
         self.assertIn(HumanPrompt(stage="review", question=saved["question"], revision=saved["revision"]).answer_marker, asked["detail"])
         self.assertEqual(resumed["rulings"], interrupted["rulings"])
-        self.assertEqual(resumed["path"].count("implement"), 1)
+        self.assertEqual(resumed["steps"].count("implement.edit"), 1)
         # The human's reply under the marker can cancel instead.
         asked = invoke("initial", checkpoint="cancel.sqlite3")
         self.assertEqual(invoke("cancel", asked["detail"], "cancel.sqlite3")["stop"], "cancelled")
@@ -2046,10 +2044,10 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
         self.assertEqual(result["plan"].issue_kind, "slice")
         self.assertEqual({k: v for k, v in result["plan"].slice.items() if k != "provenance"},
                          {**EMPTY_SLICE, "depends_on": [], "blocker_numbers": []})
-        self.assertEqual(result["path"][:4], ["triage", "spec_check", "prepare", "implement"])
+        self.assertEqual(result["steps"][:6], [*SUPPLIED_SLICE_STEPS, "implement.prepare", "implement.edit"])
 
     def test_missing_or_invalid_slice_stops_before_triage(self):
-        for body in ("Issue body", "Issue body\n\n```json\n{\n```", slice_body({"screen": ""})):
+        for body in ("Issue body", "Issue body\n\n```json\n{\n```", slice_body({"title": "Incomplete"})):
             with self.subTest(body=body), TemporaryDirectory(dir=self.cwd.parent) as directory:
                 self.github.body = body
                 self.checkpoint = Path(directory) / "runs.sqlite3"
@@ -2299,7 +2297,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
         )
         self.assertEqual(paused["stop"], "worker_unavailable")
         self.assertEqual(run_exit_code(paused), 75)
-        self.assertNotIn("done", paused["path"])
+        self.assertNotIn("done", paused["steps"])
         self.assertEqual(paused["pstack_pin"], self.pin.model_dump())
         attempts = paused["attempts"]
         self.assertEqual([a["outcome"] for a in attempts], ["ran", "ran"] + ["quota"] * 4)
@@ -2307,7 +2305,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
 
         resumed = self.walk([{"implementation": "built"}, APPROVE])
         self.assertEqual(resumed["stop"], "merged")
-        self.assertEqual(resumed["path"].count("triage"), 1)
+        self.assertEqual(resumed["steps"].count("triage.route"), 1)
         self.assertEqual(resumed["attempts"][:len(attempts)], attempts)
         self.assertEqual([a["stage"] for a in resumed["attempts"][len(attempts):]], ["implement", "verify", *["review"] * 3])
 
@@ -2388,7 +2386,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
         pull, = self.github.opened.values()
         self.assertEqual(pull.body.splitlines(), ["Closes #8", "Closes #101", "Closes #102"])
         self.assertEqual([item["criterion"] for item in result["verify"].criteria], ["#101 criterion 1", "#102 criterion 1"])
-        self.assertEqual(result["path"].count("implement"), 1)
+        self.assertEqual(result["steps"].count("implement.edit"), 1)
         self.assertEqual(len(self.github.reviews), 1)
         self.assertEqual(len(self.github.merge_calls), 1)
 
@@ -2429,8 +2427,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
         self.assertEqual([labels for _, _, labels in self.github.created], [["slice"], ["slice"]])
         self.assertEqual(self.github.release_labels(), [("Example/Engine", 101, ["Ready"], []), ("Example/Engine", 102, ["Ready"], [])])
         self.assertEqual(result["released"], ["Example/Engine#101", "Example/Engine#102"])
-        for text in (SLICE["criteria"][0]["text"], SLICE["screen"], "unique_item_id"):
-            self.assertIn(text, self.github.created[0][1])
+        self.assertIn(SLICE["criteria"][0]["text"], self.github.created[0][1])
         self.assertIn(SLICE["title"], self.github.created[1][1])
         child_payload = {**CONSUMER, "depends_on": [BUILDER["title"]], "blocker_numbers": [101]}
         expected = [{**BUILDER, "kind": "protected", "files": [CONTRACT_PATH], "depends_on": [], "blocker_numbers": []}, child_payload]
@@ -2460,7 +2457,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
                 worker_runner=lambda *_: self.fail("An unadmitted issue must not dispatch."),
             )
         self.assertEqual(code, 1)
-        self.assertEqual(transcript(stdout.getvalue()), "claude spend $0 of $3\nadmit\ndone blocked\nOpen blockers: https://github.com/Example/Engine/issues/101\n")
+        self.assertEqual(transcript(stdout.getvalue()), "claude spend $0 of $3\ntriage.admit\ndone blocked\nOpen blockers: https://github.com/Example/Engine/issues/101\n")
         self.github.closed.add(101)
         # The finished parent run files and labels nothing more. Merge release names the dependents to admit.
         self.assertEqual(self.walk([])["stop"], "children_filed")
@@ -2468,7 +2465,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
         self.assertEqual(self.github.release_labels(), [("Example/Engine", 101, ["Ready"], []), ("Example/Engine", 102, ["Ready"], [])])
         child = self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE], issue=102)
         self.assertEqual(child["stop"], "merged", child.get("halt_detail"))
-        self.assertEqual(child["path"][:4], ["triage", "spec_check", "prepare", "implement"])
+        self.assertEqual(child["steps"][:6], [*SUPPLIED_SLICE_STEPS, "implement.prepare", "implement.edit"])
         self.assertEqual({k: v for k, v in child["plan"].slice.items() if k != "provenance"}, child_payload)
         self.assertEqual(child["plan"].work_kind, "bug_fix")
 
@@ -2484,7 +2481,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
                 bad = [{**item, "uses": [{"name": "items", "exists": True, "path": "items.py"}]} for item in edits]
                 spec = {"spec": "Change visible(items) in items.py.", "spec_gate": "ready", "slices": edits}
                 result = self.walk([{"triage": "plan"}, {**spec, "slices": bad}, spec, {"implementation": "built"}, APPROVE])
-                self.assertEqual(result["path"][:4], ["triage", "spec", "spec", "spec_check"])
+                self.assertEqual(result["steps"][:7], [*TRIAGE_STEPS, "spec.draft", "spec.validate", *DRAFT_STEPS[2:]])
                 self.assertEqual(result["plan"].spec_failures, 1)
                 attempts = [a for a in result["attempts"] if a["stage"] == "spec"]
                 self.assertEqual(len(attempts), 2)
@@ -2540,7 +2537,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
                     self.assertIn("questions must be non-empty on needs_human and empty on ready", str(raised.exception))
                     result = self.walk([{"triage": "plan"}, spec, {**spec, "spec": "Revision two"}, {**spec, "spec": "Revision three"}])
                     self.assertEqual(result["stop"], "invalid_output")
-                    self.assertEqual(result["path"], ["triage", "spec"])
+                    self.assertEqual(result["steps"], [*TRIAGE_STEPS, "spec.draft"])
                     self.assertEqual(result["plan"].spec_failures, 0)
                     self.assertIsNone(result["plan"].spec_candidate)
                     self.assertEqual(self.github.sub_issues("Example/Engine", 8), [])
@@ -2821,7 +2818,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
             check="test -f expected",
         )
         self.assertEqual(self.calls, ["claude", "codex", "codex", "claude", "claude", "claude", "claude"])
-        self.assertEqual(result["path"], ["triage", "spec_check", "prepare", "implement", "check", "mutate", "commit", "publish", "verify", "review", "merge"])
+        self.assertEqual(result["steps"], [*SUPPLIED_SLICE_STEPS, *IMPLEMENT_STEPS, *VERIFY_STEPS, *REVIEW_STEPS, *MERGED_STEPS])
         self.assertEqual(result["checks"].check_exit_code, 0)
         self.assertEqual(result["checks"].verified_head, HEAD)
         self.assertEqual(result["work"].head_sha, HEAD)
@@ -2912,7 +2909,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
         self.assertEqual(result["checks"].check_exit_code, 17)
         self.assertEqual(result["stop"], "failed_check_cap")
         self.assertEqual(self.calls, ["claude", "codex", "codex", "codex", "codex"])
-        self.assertNotIn("merge", result["path"])
+        self.assertNotIn("merge.arm", result["steps"])
 
     def test_triage_only_classifies_so_an_answer_that_supplies_a_slice_is_invalid(self):
         self.github = FakeGitHub(["Ready"])
@@ -2921,7 +2918,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
                 self.checkpoint = Path(directory) / "run.sqlite3"
                 self.calls.clear()
                 result = self.walk([triage, triage, {"implementation": "built"}, APPROVE])
-                self.assertEqual(result["path"], ["triage"])
+                self.assertEqual(result["steps"], TRIAGE_STEPS)
                 self.assertEqual(result["stop"], "invalid_output")
                 self.assertTrue(result["halt_detail"].startswith("triage output from claude-opus-5-5-high: "), result["halt_detail"])
                 # The repair turn repeats the answer, so the second invalid answer stops the run.
@@ -3063,7 +3060,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
         halted = self.walk([{"triage": "plan"}], setup=setup)
         self.assertEqual(halted.get("stop"), "env_unavailable")
         self.assertEqual(len(halted["review"].review_findings), 0)
-        self.assertEqual(halted.get("path"), ["triage", "spec_check", "prepare"])
+        self.assertEqual(halted.get("steps"), [*SUPPLIED_SLICE_STEPS, "implement.prepare"])
         self.assertEqual(self.calls, ["claude", "codex"])
 
         (self.cwd / "ready").touch()
@@ -3074,7 +3071,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
         self.assertEqual(result.get("stop"), "merged")
         self.assertEqual(len(result["review"].review_findings), 1)
         self.assertNotIn("halt_detail", result)
-        self.assertEqual(result.get("path"), ["triage", "spec_check", "prepare", "implement", "check", "mutate", "commit", "publish", "verify", "review", "merge"])
+        self.assertEqual(result.get("steps"), [*halted["steps"], *IMPLEMENT_STEPS, *VERIFY_STEPS, *REVIEW_STEPS, *MERGED_STEPS])
 
     def test_answer_resume_is_idempotent_after_environment_halt(self):
         setup = ["test -f ready"]
@@ -3127,7 +3124,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
                 )
                 self.assertEqual(result.get("stop"), "merged")
                 self.assertEqual(len(result["review"].review_findings), 1)
-                self.assertEqual(result.get("path", []).count("implement"), 2)
+                self.assertEqual(result.get("steps", []).count("implement.edit"), 2)
                 # The run's one container keeps what setup did, so the failed check's repair runs no setup again.
                 self.assertEqual((self.cwd / probe_log).read_text().splitlines(), ["probed"])
 
@@ -3143,7 +3140,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
         self.github = FakeGitHub(["Ready"])
         result = self.walk([{"triage": "plan"}, DRAFT], setup=["exit 9"])
         self.assertEqual(result.get("stop"), "env_unavailable")
-        self.assertEqual(result.get("path"), ["triage", "spec", "spec_check", "prepare"])
+        self.assertEqual(result.get("steps"), [*DRAFT_STEPS, "implement.prepare"])
         self.assertEqual(self.calls, ["claude", "claude", "codex"])
 
     def test_parent_stops_sliced_without_running_setup(self):
@@ -3166,7 +3163,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
                 )
                 self.assertEqual(result.get("stop"), "merged")
                 self.assertEqual(len(result["review"].review_findings), 1)
-                self.assertEqual(result.get("path", []).count("implement"), 2)
+                self.assertEqual(result.get("steps", []).count("implement.edit"), 2)
         self.assertEqual((self.cwd / "setup.log").read_text(), "probed\n")
 
     def test_check_exit_126_or_127_consumes_a_round_when_the_container_survives(self):
@@ -3180,7 +3177,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
                 )
                 self.assertEqual(result["stop"], "merged")
                 self.assertEqual(result["checks"].verify_failures, 1)
-                self.assertEqual(result["path"].count("check"), 2)
+                self.assertEqual(result["steps"].count("implement.edit"), 2)
 
     def test_interrupt_during_setup_has_no_pending_usage(self):
         with patch.object(FakeWorkspace, "prepare_container", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
@@ -3240,7 +3237,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
                 self.checkpoint = Path(directory) / "runs.sqlite3"
                 result = self.walk([{"triage": "plan"}, {"implementation": "built"}], snapshots=(snapshot,))
                 self.assertEqual(result["stop"], halt)
-                self.assertEqual(result["path"], ["triage", "spec_check", "prepare", "implement", "check", "mutate", "commit", "publish"])
+                self.assertEqual(result["steps"], [*SUPPLIED_SLICE_STEPS, *IMPLEMENT_STEPS])
                 self.assertEqual(result["checks"].check_exit_code, 0)
                 self.assertIsNone(result["work"].published_head)
                 self.assertEqual((self.github.branches, self.github.opened, self.github.merge_calls), ({}, {}, []))
@@ -3303,8 +3300,8 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
                            snapshots=(CLEAN_WORKTREE, moved))
         # Verify exits head_moved before any worker call, and Implement checks the current head again.
         self.assertEqual(self.calls, ["claude", "codex", "codex", "codex", "claude", "claude", "claude", "claude"])
-        self.assertEqual(result["path"], ["triage", "spec_check", *["prepare", "implement", "check", "mutate", "commit", "publish"] * 2,
-                                          "verify", "review", "merge"])
+        self.assertEqual(result["steps"], [*SUPPLIED_SLICE_STEPS, *IMPLEMENT_STEPS, "verify.drive", *IMPLEMENT_STEPS,
+                                          *VERIFY_STEPS, *REVIEW_STEPS, *MERGED_STEPS])
         self.assertEqual(result["stop"], "merged")
         self.assertEqual(len(result["review"].review_findings), 1)
         self.assertEqual(self.github.merge_calls, [("Example/Engine", 8, BRANCH, HEAD)])
@@ -3325,7 +3322,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
         released = self.walk([])
         self.assertEqual(released["stop"], "merged")
         self.assertEqual(released["merge"].status, "merged")
-        self.assertEqual(released["path"], held["path"])
+        self.assertEqual(released["steps"], [*held["steps"], *MERGED_STEPS])
         self.assertNotIn("halt_detail", released)
         self.assertEqual(self.walk([]), released)
         self.assertEqual(self.github.merge_calls, [("Example/Engine", 8, BRANCH, HEAD)])
@@ -3407,7 +3404,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
     def test_parent_arms_its_pull_request_without_filing_slices(self):
         self.github = FakeGitHub(["Ready"])
         result = self.walk([{"triage": "plan"}, DRAFT, {"implementation": "built"}, APPROVE])
-        self.assertEqual(result["path"], ["triage", "spec", "spec_check", "prepare", "implement", "check", "mutate", "commit", "publish", "verify", "review", "merge"])
+        self.assertEqual(result["steps"], [*DRAFT_STEPS, *IMPLEMENT_STEPS, *VERIFY_STEPS, *REVIEW_STEPS, *MERGED_STEPS])
         self.assertEqual(result["merge"].status, "merged")
         self.assertEqual(result["stop"], "merged")
         self.assertEqual(self.github.merge_calls, [("Example/Engine", 8, BRANCH, HEAD)])
@@ -3464,7 +3461,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
         terminal = invoke()
         # Triage, spec check, Implement, Verify and Review's three passes each report their fixture usage.
         self.assertIn("restored raw tokens 105011", terminal)
-        self.assertTrue(terminal.endswith("this invocation: no nodes executed\n"))
+        self.assertTrue(terminal.endswith("this invocation: no steps started\n"))
         # The new run and both resumes read the variables for doctor's quick check, and each of their arms reads the hold live.
         self.assertEqual(self.github.variable_reads, [repo] * 6)
         self.assertEqual(self.github.merge_calls, [(repo, 8, BRANCH, HEAD)])
@@ -3575,9 +3572,9 @@ with patch("foreman.runner.load_config", return_value=config):
                 restored, current = resumed.split("this invocation:\n")
                 self.assertIn("restored raw tokens 230", restored)
                 self.assertIn("usage below is cumulative across all invocations", current)
-                self.assertNotIn("\ntriage ", current)
-                # One spec worker ran in this invocation, whether its output was applied, stopped or asked again.
-                self.assertEqual(sum(bool(re.fullmatch(r"spec \S+", line)) for line in current.splitlines()), 1)
+                self.assertNotIn("\ntriage.route ", current)
+                # The next worker call continues the saved draft step.
+                self.assertNotIn("\nspec.draft", current)
                 count = 4 if case == "complete" else 3
                 self.assertEqual(len(attempts), count)
                 self.assertEqual(attempts[:2], initial)
@@ -3609,8 +3606,10 @@ with patch("foreman.runner.load_config", return_value=config):
                 self.assertEqual(reopened, attempts)
                 self.assertEqual((root / "calls.log").read_text(), calls)
                 self.assertEqual(calls.splitlines(), ["TriageOutput", "SpecOutput", "SpecOutput"] + (["SpecCheckOutput"] if count == 4 else []))
-                # A replay names the returned issues again after the report.
-                self.assertTrue(re.sub(r"(?m)^start \S+\n", "", terminal).endswith("this invocation: no nodes executed\n"))
+                if case == "cap":
+                    self.assertIn("done budget_exceeded", terminal.split("this invocation:\n")[1])
+                else:
+                    self.assertTrue(re.sub(r"(?m)^start \S+\n", "", terminal).endswith("this invocation: no steps started\n"))
                 for line in current.splitlines():
                     if line.startswith(("raw tokens", "work tokens", "attempt ", "input tokens", "output tokens",
                                         "cache_read tokens", "cache_creation tokens")):
@@ -3665,7 +3664,7 @@ if case == "split" and not checkpoint.exists():
             "run": RunState(repo="a/b", issue=8, workspace=str(root), base_branch="main", base_sha=workspace.inspect().head), "start": StartSettings(human_login="fixture-owner", max_tokens=1000000, max_budget_usd="3"),
             "checks": ChecksState(check="exit 0"), "review": ReviewState(),
             "plan": PlanState(triage="plan", issue_kind="parent", spec="PRE-SPLIT"),
-            "path": ["triage"],
+            "steps": ["triage.admit", "triage.route"],
         }, as_node="triage")
 with patch("foreman.runner.load_config", return_value=config), patch.object(LiveWorkspace, "validate_origin"):
     result = run_live_delivery(repo="a/b", issue=8, checkpoint=checkpoint,
@@ -3804,34 +3803,34 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
         self.assertIn("paused needs_human\nWhich items? [redacted:GitHub Token]", first)
         self.assertNotIn(SYNTHETIC_QUESTION_TOKEN, first)
         waiting = invoke(expected=3)
-        self.assertIn("restored triage ", waiting)
-        self.assertIn("restored spec ", waiting)
+        self.assertIn("restored triage.route ", waiting)
+        self.assertIn("restored spec.draft ", waiting)
         self.assertIn("restored paused needs_human\nrestored Which items? [redacted:GitHub Token]", waiting)
-        self.assertIn("this invocation: no nodes executed", waiting)
+        self.assertIn("this invocation: no steps started", waiting)
         self.assertNotIn(SYNTHETIC_QUESTION_TOKEN, waiting)
         self.assertFalse((self.cwd / "check.log").exists())
         completed = invoke("--answer", "Only open items", pin=self.pin.model_copy(update={"commit": "f" * 40}))
         restored, current = completed.split("this invocation:\n")
-        self.assertEqual(restored.count("restored triage "), 1)
-        self.assertEqual(restored.count("restored spec "), 1)
-        self.assertNotIn("\ntriage ", current)
-        self.assertEqual(sum(line.startswith("spec ") for line in current.splitlines()), 1)
+        self.assertEqual(restored.count("restored triage.route "), 1)
+        self.assertEqual(restored.count("restored spec.draft "), 1)
+        self.assertNotIn("\ntriage.route ", current)
+        self.assertNotIn("\nspec.draft", current)
+        self.assertIn("\nspec.check ", current)
         self.assertIn("merged " + MERGE_COMMIT, completed)
         self.assertIn("done merged", completed)
         terminal = invoke()
         self.assertIn("restored done merged", terminal)
         self.assertIn("restored merged " + MERGE_COMMIT, terminal)
         self.assertIn("restored check exit 0", terminal)
-        self.assertIn("this invocation: no nodes executed", terminal)
+        self.assertIn("this invocation: no steps started", terminal)
         self.assertEqual((self.cwd / "workers.log").read_text().splitlines(),
                          ["TriageOutput", "SpecOutput", "SpecOutput", "SpecCheckOutput", "ImplementOutput", "VerifyOutput", *["ReviewOutput"] * 3])
         self.assertEqual((self.cwd / "merges.log").read_text(), "merge\n")
         with SqliteSaver.from_conn_string(str(self.checkpoint)) as saver:
             saver.serde = checkpoint_serializer()
             stored = saver.get({"configurable": {"thread_id": "example/engine#8"}})
-        self.assertEqual(stored["channel_values"]["path"],
-                         ["triage", "spec", "spec", "spec_check", "prepare", "implement", "check", "mutate", "commit", "publish", "verify", "review",
-                          "merge"])
+        self.assertEqual(stored["channel_values"]["steps"],
+                         [*TRIAGE_STEPS, "spec.validate", *DRAFT_STEPS[2:], *IMPLEMENT_STEPS, *VERIFY_STEPS, *REVIEW_STEPS, *MERGED_STEPS])
         self.assertEqual((self.cwd / "check.log").read_text(), "checked\n")
 
     def test_restored_snapshot_matches_result_for_merge_and_interrupts(self):
@@ -3929,21 +3928,21 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
                     self.assertEqual(process.returncode, expected, process.stderr)
                     return process.stdout
 
-                def saved_path():
+                def saved_steps():
                     with SqliteSaver.from_conn_string(str(checkpoint)) as saver:
                         saver.serde = checkpoint_serializer()
                         saved = saver.get({"configurable": {"thread_id": "example/engine#8"}})
-                    return saved["channel_values"]["path"]
+                    return saved["channel_values"]["steps"]
 
                 first = invoke(scenario, 75)
-                previous_path = saved_path()
+                previous_steps = saved_steps()
                 if scenario == "held":
-                    # Replaying the older pre-merge checkpoint ends with exactly the same path.
+                    # A fresh merge attempt adds its drawn steps to the earlier held attempt.
                     retried = invoke("held", 75)
                     restored, current = retried.split("this invocation:\n")
-                    self.assertEqual(saved_path(), previous_path)
-                    self.assertIn("restored review ", restored)
-                    self.assertEqual(transcript(current).split("\n", 1)[1], "merge not armed\ncheck exit 0\ndone merge_held\nFOREMAN_MERGE_HOLD is set: Maintenance\n")
+                    self.assertEqual(saved_steps(), [*previous_steps, "merge.arm", "merge.report"])
+                    self.assertIn("restored review.inspect ", restored)
+                    self.assertTrue(transcript(current).endswith("\nmerge.arm\nmerge.report\nmerge not armed\ncheck exit 0\ndone merge_held\nFOREMAN_MERGE_HOLD is set: Maintenance\n"))
                     self.assertEqual((root / "effects.log").read_text().splitlines(),
                                      ["TriageOutput", "SpecCheckOutput", "ImplementOutput", "commit", "push", "VerifyOutput",
                                       *["ReviewOutput"] * 3, "post_review"])
@@ -3957,24 +3956,23 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
 
                 resumed = invoke("ready", 0)
                 restored, current = resumed.split("this invocation:\n")
-                self.assertNotIn("\ntriage ", current)
+                self.assertNotIn("\ntriage.route ", current)
                 if scenario == "held":
-                    self.assertEqual(transcript(current).split("\n", 1)[1], "merged " + MERGE_COMMIT + "\ncheck exit 0\ndone merged\n")
+                    self.assertTrue(transcript(current).endswith("\nmerge.report\nmerged " + MERGE_COMMIT + "\ncheck exit 0\ndone merged\n"))
                     expected_workers = ["TriageOutput", "SpecCheckOutput", "ImplementOutput", "commit", "push", "VerifyOutput",
                                         *["ReviewOutput"] * 3, "post_review", "merge"]
                 else:
-                    # Ready restores the run from before the halted stage, so implement runs once in this invocation.
-                    self.assertNotIn("implement", restored)
-                    self.assertEqual(sum(line.startswith("implement ") for line in current.splitlines()), 1)
-                    self.assertEqual(saved_path(), ["triage", "spec_check", "prepare", "implement", "check", "mutate", "commit", "publish", "verify", "review",
-                                                    "merge"])
+                    # Ready keeps the halted edit in the restored trace and starts the edit again.
+                    self.assertIn("restored implement.edit\n", restored)
+                    self.assertEqual(sum(line.startswith("implement.edit") for line in current.splitlines()), 1)
+                    self.assertEqual(saved_steps(), [*previous_steps, *IMPLEMENT_STEPS, *VERIFY_STEPS, *REVIEW_STEPS, *MERGED_STEPS])
                     expected_workers = (["TriageOutput", "SpecCheckOutput"] + ["ImplementOutput"] * attempts
                                         + ["ImplementOutput", "commit", "push", "VerifyOutput", *["ReviewOutput"] * 3, "post_review", "merge"])
                 terminal = invoke("ready", 0)
                 self.assertIn("restored merged " + MERGE_COMMIT, terminal)
                 self.assertIn("restored check exit 0", terminal)
                 self.assertIn("restored done merged", terminal)
-                self.assertTrue(terminal.endswith("this invocation: no nodes executed\n"))
+                self.assertTrue(terminal.endswith("this invocation: no steps started\n"))
                 self.assertEqual((root / "effects.log").read_text().splitlines(), expected_workers)
                 self.assertEqual((root / "check.log").read_text(), "checked\n")
 
@@ -4891,7 +4889,7 @@ class HaltExitCodeTest(unittest.TestCase):
     def test_missing_slice_stops_at_admit_before_any_worker(self):
         result = self.live(body="No JSON")
         self.assert_halt(result, "missing_slice", "slice issue needs a fenced JSON object")
-        self.assertEqual(transcript(result[1]), "claude spend $0 of $3\nadmit\ndone missing_slice\nslice issue needs a fenced JSON object\n")
+        self.assertEqual(transcript(result[1]), "claude spend $0 of $3\ntriage.admit\ndone missing_slice\nslice issue needs a fenced JSON object\n")
 
     def test_resumable_halts(self):
         replies = [{"triage": "plan"}, {"implementation": "built"}, APPROVE]
@@ -4906,7 +4904,7 @@ class HaltExitCodeTest(unittest.TestCase):
         detail = "Merge arming requires a full 40-hex commit SHA."
         with self.assertRaisesRegex(MergeNotArmed, detail):
             LiveForge().arm_auto_merge("Example/Engine", 8, BRANCH, "invalid", FakeGitHub().readiness("Example/Engine", 8, BRANCH, HEAD))
-        result = {"review": ReviewState(), "checks": ChecksState(), "run": RunState(repo="Example/Engine"), **halted(Halt.merge_not_armed, detail, "merge"), "stop": "merge_not_armed", "path": ["merge"], "merge": MergeState(status="not_armed"), "plan": PlanState()}
+        result = {"review": ReviewState(), "checks": ChecksState(), "run": RunState(repo="Example/Engine"), **halted(Halt.merge_not_armed, detail), "stop": "merge_not_armed", "steps": ["merge.report"], "merge": MergeState(status="not_armed"), "plan": PlanState()}
         with patch("foreman.cli.run_live_delivery", side_effect=lambda **kwargs: (kwargs["report"](result), result)[1]), contextlib.redirect_stdout(io.StringIO()) as output:
             code = main(["run", "delivery", "--repo", "Example/Engine", "--issue", "8"])
         self.assert_halt((code, output.getvalue()), "merge_not_armed", detail, 75)
@@ -4919,7 +4917,7 @@ class HaltExitCodeTest(unittest.TestCase):
     def test_empty_details_are_rejected(self):
         for detail in ("", " ", "\n"):
             with self.subTest(detail=detail), self.assertRaisesRegex(ValueError, "requires a nonempty halt detail"):
-                halted(Halt.git_failed, detail, "triage")
+                halted(Halt.git_failed, detail)
 
     def test_dry_run_success_and_human_stops(self):
         for handler, stop, expected in (
@@ -5084,7 +5082,7 @@ class EscapeRecordTest(unittest.TestCase):
             shape(saver).update_state(config, {
                 "schema_version": SCHEMA_VERSION, "start": StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"),
                 "run": RunState(repo="Example/Engine", issue=8, base_sha="b" * 40), "checks": ChecksState(), "plan": PlanState(),
-                "review": ReviewState(), "path": ["merge"], "stop": "merged", "merge": MergeState(status="merged", merge_commit_sha="c" * 40)},
+                "review": ReviewState(), "steps": ["merge.report"], "stop": "merged", "merge": MergeState(status="merged", merge_commit_sha="c" * 40)},
                 as_node="merge")
         comments = [IssueComment.model_validate({"id": 1, "user": {"login": "Fixture-Owner"}, "body": "foreman escape\nFixed the timeout by hand."}),
                     IssueComment.model_validate({"id": 2, "user": {"login": "someone-else"}, "body": "foreman escape"}),

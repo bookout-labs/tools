@@ -44,16 +44,16 @@ class Halt(StrEnum):
     criterion_unverified = auto()
 
 
-def halted(reason: Halt, detail: str, path: str | None) -> "DeliveryUpdate":
+def halted(reason: Halt, detail: str) -> "DeliveryUpdate":
     if not detail.strip():
         raise ValueError(f"{reason} requires a nonempty halt detail")
     # Checkpoint codes remain strings after validation as Halt members.
-    return {"halt": cast(Halt, reason.value), "halt_detail": detail, "path": [path] if path else []}
+    return {"halt": cast(Halt, reason.value), "halt_detail": detail}
 
 
-def stopped(reason: Halt, detail: str, path: str) -> "DeliveryUpdate":
+def stopped(reason: Halt, detail: str) -> "DeliveryUpdate":
     """Halt and end the stage, so the stage result carries the named halt."""
-    return {**halted(reason, detail, path), "stop": reason}
+    return {**halted(reason, detail), "stop": reason}
 
 
 @dataclass(frozen=True)

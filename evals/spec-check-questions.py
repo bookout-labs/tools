@@ -28,7 +28,7 @@ model = ModelSpec.parse("claude-opus-5-5-high")
 report = {"target_commit": base, "graph_sha": sha(root),
           "cli": subprocess.check_output(["claude", "--version"], text=True).strip(),
           "model": model.name, "effort": model.effort, "cap_usd": 1, "attempts": []}
-edit = {"title": "Visible items", "stateful": False, "files": ["items.py"], "screen": "", "properties": [],
+edit = {"title": "Visible items", "stateful": False, "files": ["items.py"],
         "depends_on": [], "blocker_numbers": []}
 cases = (
     # The issue contradicts itself, so no candidate can meet it and only the author can choose.

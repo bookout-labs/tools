@@ -26,7 +26,7 @@ RULES = [dict(type="required_status_checks", parameters=dict(required_status_che
 
 QUEUE_RULE = dict(type="merge_queue", parameters=dict(merge_method="SQUASH"))
 RULES.append(QUEUE_RULE)
-REVIEWED = {"run": RunState(repo=REPO, issue=8), "start": StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"), "checks": ChecksState(verified_head=HEAD), "plan": PlanState(), "path": [],
+REVIEWED = {"run": RunState(repo=REPO, issue=8), "start": StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"), "checks": ChecksState(verified_head=HEAD), "plan": PlanState(), "steps": [],
             "work": WorkState(branch=BRANCH, base="main"), "dispatch_plan": {"target": {"number": 12}},
             "review": ReviewState(review_findings=[{"reviewed_head": HEAD, "base": BASE, "findings": [], "passes": ["a", "b", "c"]}],
                                   review_receipt={"id": 1, "state": "COMMENTED", "commit_id": HEAD})}
@@ -200,7 +200,7 @@ class ReadinessTest(unittest.TestCase):
                                 "ready_labeled_at.return_value": None, "pull_request_for.side_effect": [published(state) for state in reads]})
                 with patch("foreman.steps.merge.interrupt", side_effect=AssertionError("A stop never waits.")):
                     ended = merge.compile_stage(stage_run(forge)).invoke(REVIEWED)
-                self.assertEqual((ended["stop"], ended.get("halt"), ended["path"]), (result, None, ["merge"]))
+                self.assertEqual((ended["stop"], ended.get("halt"), ended["steps"][-1]), (result, None, "merge.report"))
                 self.assertEqual(ended.get("halt_detail"), TOO_LATE if result == "merged" else None)
                 self.assertEqual([call.args for call in forge.close_pull_request.call_args_list],
                                  [] if reads == ["MERGED"] else [(REPO, 12, CANCELLATION)])

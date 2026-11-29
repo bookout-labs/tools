@@ -51,7 +51,7 @@ def walk(handler, *, config=None, prior=0.8, limit="1", max_tokens=1_000_000, pa
     start = StartSettings(human_login="fixture-owner", max_tokens=max_tokens, max_budget_usd=limit)
     graph = compile_delivery(dry.builder(handler), config or configured(), run=LiveRun(forge=dry, workspace=dry, start=start), checkpointer=saver).with_config({"configurable": {"thread_id": "budget"}})
     graph.invoke({"review": ReviewState(),
-        "run": RunState(issue=dry.issue_placeholder, repo="a/b", base_branch="main", base_sha=dry.head, request="x", workspace=checkout), "start": start, "checks": ChecksState(check="exit 0", verify_skill=".claude/skills/verify-web/SKILL.md"), "path": [], "plan": PlanState(issue_kind="parent") if parent else PlanState(issue_kind="slice", slice=EMPTY_SLICE),
+        "run": RunState(issue=dry.issue_placeholder, repo="a/b", base_branch="main", base_sha=dry.head, request="x", workspace=checkout), "start": start, "checks": ChecksState(check="exit 0", verify_skill=".claude/skills/verify-web/SKILL.md"), "steps": [], "plan": PlanState(issue_kind="parent") if parent else PlanState(issue_kind="slice", slice=EMPTY_SLICE),
 
         "attempts": [attempt(CLAUDE.name, prior)],
     })
@@ -329,7 +329,7 @@ class BudgetResumeTests(unittest.TestCase):
     def test_a_raised_cap_resumes_a_budget_halt_in_triage_with_the_issue_it_admitted(self):
         costs = {"triage": [3.5, 0.1], "spec_check": [0.1], "implement": [0.1], "verify": [0.1], "review": [0.1] * 3}
         stopped = self.deliver(self.handler(costs), max_budget_usd=BudgetUsd(Decimal("3")))
-        self.assertEqual((stopped["stop"], stopped["path"][-1:]), ("budget_exceeded", ["triage"]))
+        self.assertEqual((stopped["stop"], stopped["steps"][-1:]), ("budget_exceeded", ["triage.route"]))
         self.forge.body += "\n\nEdited after the halt."
         self.forge.ready_again(8)
         resumed = self.deliver(self.handler(costs), max_budget_usd=BudgetUsd(Decimal("10")))

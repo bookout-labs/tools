@@ -20,7 +20,7 @@ from foreman.contract import CONTRACT_PATH
 from foreman.credentials import Subscription
 from foreman.delivery import LiveRun
 from foreman.doctor import EVENTS, GreenChecks
-from foreman.review_round import QUESTIONS
+from foreman.review_round import PASS_LABELS
 from foreman.dry_run import ScriptHandler
 from foreman.github import BOT_LOGIN, LiveForge
 from foreman.redaction import redact
@@ -51,11 +51,10 @@ SLICE = {
     "criteria": [{"text": "The view lists every item once.", "proof": {"kind": "drive", "not_drivable": None}}], "non_goals": [], "removed_tests": [],
     "files": [],
     "depends_on": [],
-    "screen": "docs/screens/items.md",
-    "properties": [{"name": "Unique", "constraint": "unique_item_id"}],
+
     "stateful": False,
 }
-EMPTY_SLICE = {**SLICE, "screen": "", "properties": []}
+EMPTY_SLICE = SLICE
 
 
 IMAGE = "registry.example/engine-check@sha256:" + "0" * 64
@@ -300,7 +299,7 @@ class PublicationFixture(unittest.TestCase):
                 outcome = model_edit(model, state, instruction) if model_edit else (edit or self.edit)()
                 if isinstance(outcome, Outcome):
                     return outcome
-            if node == "review" and QUESTIONS["a"] in instruction:
+            if node == "review" and PASS_LABELS["a"] in instruction:
                 # One entry per review round, at its first pass.
                 self.published_heads.append(self.remote_head())
             result = script(node, model, state, instruction)
