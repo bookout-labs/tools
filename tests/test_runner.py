@@ -2520,7 +2520,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                     self.assertEqual([labels for _, _, labels in self.github.created if "slice" in labels], [])
                     self.assertTrue(all(a["usage"] for a in result["attempts"]))
 
-    def test_mislabels_with_invalid_questions_are_terminal(self):
+    def test_mislabels_with_invalid_questions_halt_after_one_repair_turn(self):
         seam = {"name": "items", "exists": False, "path": None}
         question = {"question": "Which policy applies?", "why_code_unanswered": "A policy decision is needed.",
                     "checked_paths": ["items.py"]}
