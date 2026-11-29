@@ -31,6 +31,23 @@ VERDICTS = {"edit": ({"pass": "checked", "weakened": "checks_weakened"}, "check_
 STEPS = ("prepare", "implement_tests", "tests", "implement", "check", "mutate", "commit", "publish")
 
 
+def reconcile_attempt(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
+    work, workspace = state.get("work", WorkState()), run.workspace
+    # A rejected reconciliation or cut-off call leaves the edits for Edit and Dispatch to reconcile.
+    if (work.built and work.candidate is None) or cut_off(state.get("attempts", []), "implement"):
+        return {}
+    try:
+        tree = workspace.inspect()
+        descends = tree.head == work.attempt_head or workspace.contains_commit(tree.head, work.attempt_head)
+        if tree.branch == work.branch and descends and (
+                tree.clean or run.dispatch("implement", state, work.owned).fingerprint() == work.owned):
+            return {}
+    except (WorkspaceError, ForgeError) as exc:
+        code = Halt.dirty_worktree if isinstance(exc, UnrecognizedCheckout) else Halt.git_failed
+        return stopped(code, str(exc), "prepare")
+    return stopped(Halt.dirty_worktree, f"The checkout differs from the saved attempt on {work.branch}. It is preserved.", "prepare")
+
+
 def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     if (stop := human_stop(state, run, "prepare")).get("stop"):
         return stop
@@ -42,18 +59,7 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     workspace = run.workspace
     try:
         if work.attempt_head and not (work.head_sha and work.published_head == work.head_sha):
-            if work.built and work.candidate is None:
-                # After a rejected reconciliation the operator curates the checkout, and edit reconciles it again.
-                return {"path": ["prepare"]}
-            # A resumed attempt keeps the edits it owns, and those of its call that was cut off, which dispatch tests and makes again.
-            if cut_off(state.get("attempts", []), "implement"):
-                return {"path": ["prepare"]}
-            worktree = workspace.inspect()
-            owned = worktree.clean or run.dispatch("implement", state, work.owned).fingerprint() == work.owned
-            descends = worktree.head == work.attempt_head or workspace.contains_commit(worktree.head, work.attempt_head)
-            if worktree.branch != work.branch or not descends or not owned:
-                return stopped(Halt.dirty_worktree, f"The checkout differs from the saved attempt on {work.branch}. It is preserved.", "prepare")
-            return {"path": ["prepare"]}
+            return reconcile_attempt(state, run) or {"path": ["prepare"]}
         if work.base_merge is not None and not work.base_merge.head and not work.attempt_head:
             # A conflict repair whose merge is unsaved: a prepare that stopped inside its base merge left it, so the re-entry
             # abandons it and merges again from the fetch (D10). Merge confirms a conflict only at the last reviewed head,
@@ -396,8 +402,8 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
     declarations = {"halts": [halt.value for halt in HALTS], "retries": {"failed_checks": "src/foreman/models.toml#max_review_rounds"}}
     graph = (StateGraph[DeliveryState, None, StageInput, DeliveryState](DeliveryState, input_schema=StageInput, output_schema=DeliveryState)
             .add_node("prepare", run.bind(prepare))
-            .add_node("tests", run.bind(tests))
-            .add_node("edit", run.bind(edit))
+            .add_node("tests", run.bind(tests, reconcile=reconcile_attempt))
+            .add_node("edit", run.bind(edit, reconcile=reconcile_attempt))
             .add_node("mutate", run.bind(mutate))
             .add_node("commit", run.bind(commit))
             .add_node("publish", run.bind(publish))

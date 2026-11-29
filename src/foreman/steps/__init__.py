@@ -81,21 +81,22 @@ class StageRun:
         entries = SPEC_ENTRIES if stage == "spec" else {"entry": STAGE_ENTRIES[stage]}
         name, steps = self.resumed_step or ("", ())
         saved_stage, _, step = name.partition(".")
-        if saved_stage == stage:
-            # A later visit to this stage in the same invocation uses its ordinary entry.
-            def entry(state: DeliveryState) -> str:
-                if tuple(state.get("steps", [])) == steps:
-                    return "resume"
-                return state["plan"].triage if stage == "spec" else "entry"
+        def entry(state: DeliveryState) -> str:
+            return state["plan"].triage if stage == "spec" else "entry"
 
-            graph.add_conditional_edges(START, entry, {**entries, "resume": step})
+        if saved_stage == stage:
+            # A later visit to this stage uses its ordinary entry.
+            graph.add_conditional_edges(
+                START, lambda state: "resume" if tuple(state.get("steps", [])) == steps else entry(state),
+                {**entries, "resume": step})
         elif stage == "spec":
-            graph.add_conditional_edges(START, lambda state: state["plan"].triage, entries)
+            graph.add_conditional_edges(START, entry, entries)
         else:
             graph.add_edge(START, entries["entry"])
         return graph.compile().with_config({"metadata": {"contract_id": stage, "stage_declarations": declarations}})
 
-    def bind(self, step: Callable[[DeliveryState, "StageRun"], DeliveryUpdate]) -> Callable[[DeliveryState], DeliveryUpdate]:
+    def bind(self, step: Callable[[DeliveryState, "StageRun"], DeliveryUpdate], *,
+             reconcile: Callable[[DeliveryState, "StageRun"], DeliveryUpdate] | None = None) -> Callable[[DeliveryState], DeliveryUpdate]:
         """The step as a graph node. The node keeps the step's identity, so introspection names the step as its owner.
 
         The node records the drawn step it starts and rewrites the run report then. A step that reads the human's stop
@@ -107,9 +108,12 @@ class StageRun:
 
         @wraps(step)
         def node(state: DeliveryState) -> DeliveryUpdate:
-            if resumed(name, state.get("steps", [])):
+            steps = state.get("steps", [])
+            if resumed(name, steps):
                 return step(state, replace(self, rewrite=no_rewrite))
-            state = {**state, "steps": [*state.get("steps", []), name]}
+            if reconcile is not None and self.resumed_step == (name, tuple(steps)) and (halt := reconcile(state, self)):
+                return halt
+            state = {**state, "steps": [*steps, name]}
             if not reads_stop:
                 self.rewrite(state, None)
             return {**step(state, self), "steps": state["steps"]}

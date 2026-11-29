@@ -91,9 +91,10 @@ def snapshot_result(snapshot: StateSnapshot) -> DeliveryResult:
                                     "models_used": {**values.get("models_used", {}), **prompt.models_used},
                                     "path": [*values["path"], *prompt.path],
                                     "attempts": [*values.get("attempts", []), *prompt.attempts]})
-    if values.get("halt_detail") == "":
-        values = {key: value for key, value in values.items() if key != "halt_detail"}
-    return read_delivery_state({**values, "stop": values.get("stop", "")})
+    result = read_delivery_state({**values, "stop": values.get("stop", "")})
+    if result.get("halt_detail") == "":
+        result.pop("halt_detail")
+    return result
 
 
 class CallUnderWay(NamedTuple):
@@ -158,12 +159,11 @@ def halted_step(graph: Graph, saved: StateSnapshot, stage: str, thread: str, pre
             if presentation is not None:
                 presentation.restore(before)
             for snapshot in graph.get_state_history(nested):
-                for task in snapshot.tasks:
-                    if is_dict(task.result) and task.result.get("halt"):
-                        if task.result["halt"] == Halt.criterion_unverified:
-                            return "verify.drive", before.values["path"]
-                        path = [*before.values["path"], *snapshot.values["path"]]
-                        return f"{stage}.{task.name}", path
+                task = next((task for task in snapshot.tasks if is_dict(task.result) and task.result.get("halt")), None)
+                if task is not None:
+                    if saved.values.get("halt") == Halt.criterion_unverified:
+                        return "verify.drive", before.values["path"]
+                    return f"{stage}.{task.name}", [*before.values["path"], *snapshot.values["path"]]
     return "", list(saved.values.get("path", []))
 
 

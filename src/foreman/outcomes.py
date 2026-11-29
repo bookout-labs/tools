@@ -79,14 +79,11 @@ HALTS: Final[Mapping[Halt, Policy]] = {
     Halt.budget_exceeded: Policy(
         "The run reached its token or dollar budget. Raise the FOREMAN_MAX_TOKENS or FOREMAN_MAX_BUDGET_USD variable before resuming.",
         "retry"),
-    Halt.worker_unavailable: Policy(
-        "No qualified model for this call has quota or an installed CLI. Foreman does not wait for capacity. Adding Ready "
-        "makes the interrupted call again once a provider has capacity.", "retry"),
+    Halt.worker_unavailable: Policy("No qualified model for this call has quota or an installed CLI.", "retry"),
     Halt.env_unavailable: Policy("The attempt container is unavailable.", "retry"),
     Halt.publish_failed: Policy("The branch or pull request could not be published.", "retry"),
     Halt.implementation_rejected: Policy("The code changes did not match what the step reported.", "retry"),
-    Halt.publication_unreconciled: Policy(
-        "A push or pull request write may have landed and GitHub could not confirm it.", "retry"),
+    Halt.publication_unreconciled: Policy("A push or pull request write may have landed and GitHub could not confirm it.", "retry"),
     Halt.model_dependency_missing: Policy(
         "This step needs a model from an earlier step that never ran. Fix models.toml.", "terminal"),
     Halt.publication_model_missing: Policy(
@@ -102,11 +99,9 @@ HALTS: Final[Mapping[Halt, Policy]] = {
         "shows the Done label, add Ready, which admits a new run with the base's current contract and its own budget. If the Done "
         "label does not come, post the stop again.", "retry"),
     Halt.production_unconfirmed: Policy(
-        "The production check did not confirm the merge commit within its time limit, or a revert run's own check failed. "
-        "Foreman filed no revert. Adding Ready runs the production check again.", "retry"),
+        "The production check did not confirm the merge commit. Foreman filed no revert.", "retry"),
     Halt.criterion_unverified: Policy(
-        "Verify could not prove a drivable criterion, so the change cannot go to review. Fix the verify skill, the contract or the "
-        "plan's proof, then add Ready to the issue again to resume at drive.", "retry"),
+        "Verify could not prove a drivable criterion. Fix the verify skill, the contract, or the plan's proof.", "retry"),
 }
 
 RESUMABLE_HALTS = frozenset(code for code, row in HALTS.items() if row.recovery != "terminal")
