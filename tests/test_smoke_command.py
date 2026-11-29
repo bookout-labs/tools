@@ -7,6 +7,7 @@ from fcntl import LOCK_EX, LOCK_UN, flock
 import io
 import os
 from pathlib import Path
+import select
 import signal
 import socket
 import sqlite3
@@ -379,10 +380,14 @@ class SmokeCommandTest(unittest.TestCase):
                     "launch=lambda args, **kw: original([args[0], '-c', child], **kw); "
                     f"patch('foreman.smoke_command.SMOKE_SECONDS', {0.7 if stop == 'deadline' else 30}).start(); "
                     "patch('foreman.process_group.subprocess.Popen', side_effect=launch).start(); "
+                    "print('ready', flush=True); "
                     "raise SystemExit(m.smoke_command())"
                 )
                 parent = real_popen([sys.executable, '-c', parent_code], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 try:
+                    readable, _, _ = select.select([parent.stdout], [], [], 15)
+                    self.assertTrue(readable, 'smoke process did not finish importing')
+                    self.assertEqual(parent.stdout.readline(), b'ready\n')
                     for _ in range(300):
                         if receipt.exists():
                             break
