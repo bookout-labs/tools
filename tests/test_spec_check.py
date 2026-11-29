@@ -146,6 +146,52 @@ class SpecCheckTests(unittest.TestCase):
     def first(self):
         return accept(SpecHistory(), output([FINDING]), candidate(), cited=lambda _: True)
 
+    def test_SC8_a_wrong_literal_boundary_or_check_returns_to_draft(self):
+        cases = (
+            ("Assert seven bytes before LF in the repository check.", "Assert eight bytes before LF in the repository check for smoke 72.",
+             "The file is exactly smoke 72 followed by LF."),
+            ("Assert the week-end tally with the only row before both cutoffs.",
+             "Assert the week-end tally in the database check with one eligible row between the UTC and Central cutoffs.",
+             "The week ends at the Central cutoff."),
+            ("Assert page order in the repository check and the final null cursor in Drive.",
+             "Assert page order and a final null cursor in the repository check with ties split across two pages.",
+             "The repository check asserts the final null cursor."),
+        )
+        for wrong, exact, issue in cases:
+            with self.subTest(wrong=wrong), TemporaryDirectory() as directory, skill_fixture() as (config, scratch):
+                root = Path(directory)
+                pinned_tree(root)
+                script = ScriptHandler(triage="plan")
+
+                def handler(node, model, state, instruction):
+                    if node == "spec":
+                        self.assertIn("state exactly what it must observe", instruction)
+                        plan = PlanState.model_validate(state["plan"])
+                        script.slices = [{**WORKER_SLICE, "criteria": [
+                            {"text": exact if plan.spec_failures else wrong, "proof": {"kind": "test"}},
+                        ]}]
+                    if node == "spec_check" and "Read the exact candidate" in instruction:
+                        plan = PlanState.model_validate(state["plan"])
+                        self.assertIn("pinned assertion, fixture and repository check entry", instruction)
+                        proposed = plan.spec_candidate["slices"][0]["criteria"][0]["text"]
+                        if proposed == wrong:
+                            finding = {**FINDING, "kind": "proof-obligation", "summary": exact, "cites": issue}
+                            return Outcome("ran", {"findings": [finding], "human_question": None}, usage=SCRIPTED_USAGE,
+                                           session_id=SCRIPTED_SESSION_ID, totals=SCRIPTED_TOTALS)
+                        self.assertEqual(proposed, exact)
+                    return script(node, model, state, instruction)
+
+                result = run_delivery(handler, repo="org/repo", request=issue, config=config, scratch=scratch, checkout=root)
+                plan = result["plan"]
+                rejected, cleared = SpecHistory.model_validate(plan.spec_history).rounds
+                self.assertEqual(plan.rejected_revisions, [rejected.candidate["revision"]])
+                self.assertEqual(rejected.findings[0].cites, issue)
+                self.assertEqual(cleared.candidate["slices"][0]["criteria"][0]["text"], exact)
+                self.assertTrue(SpecHistory.cleared(plan))
+                steps = result["steps"]
+                self.assertEqual(steps[steps.index("spec.draft"):steps.index("implement.prepare")],
+                                 ["spec.draft", "spec.validate", "spec.check"] * 2)
+
     def test_a_cleared_plan_proceeds_without_the_human_and_a_stop_ends_the_run_first(self):
         """SC5: the model's clearance alone moves a validated plan on. The human's stop, read at the spec entry, ends the run
         cancelled before any check, build or filing."""

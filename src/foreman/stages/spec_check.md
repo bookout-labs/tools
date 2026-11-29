@@ -8,6 +8,11 @@ repository checkouts. Keep repository and GitHub state read-only.
 2. Does any slice dictate code in place of behavior? Flag a prescribed edit, expression or function to write.
 3. Can each criterion be proven the way the plan says? Check the proof against the pinned files and
    any assumptions it relies on, including the reason given for a criterion marked not drivable.
+   For test or contract proof, read the pinned assertion, fixture and repository check entry
+   point. For a new test, compare its proposed assertion and distinguishing inputs with the issue,
+   the pinned test setup and the base's behavior. Check the exact literals and boundaries.
+   Verify that the named check collects the case or will collect the proposed case. An assertion
+   assigned to the repository check must run there. A Drive observation alone cannot replace it.
 
 Report concrete defects in findings. Set cites to a verbatim excerpt of the issue text or to an object
 with the repository and the root-relative path of a tracked file at its pin. Explain how the cited

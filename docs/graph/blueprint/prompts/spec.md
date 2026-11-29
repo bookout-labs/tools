@@ -3,7 +3,10 @@
 Read the target checkout at the named base and the related repository checkouts. Draft slices for
 the admitted repository and issue only. Each slice states observable behavior: acceptance criteria,
 non-goals and how each criterion is proven, by test, drive or contract. A test or contract proof
-names behavior the base lacks, so its acceptance test fails at the base. Prove a criterion the base
+names behavior the base lacks, so its acceptance test fails at the base. In the criterion text,
+name the repository check that will collect the test and state exactly what it must observe.
+Include the literal, fixture values and boundaries that distinguish the required behavior from a
+wrong result. Prove a criterion the base
 already meets, as in a refactor or a perf change, by drive. Mark a drive criterion that cannot be driven, with the reason. Never name a code
 edit, an expression or a function to write. Give each slice its depends_on parents and an advisory
 list of files you expect it to touch. List each existing test a slice removes or renames, with the
