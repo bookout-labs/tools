@@ -628,6 +628,7 @@ def run_live_delivery(
     answer: str | None = None,
     presentation: RunPresentation | None = None,
     wake: bool = False,
+    merged_pr: int | None = None,
     report: Callable[[DeliveryResult], None] = lambda result: None,
     log: Callable[[str], None] = lambda message: None,
     score: Ask | None = None,
@@ -752,6 +753,8 @@ def run_live_delivery(
             early_status = refused(code, detail, resumed=saved_values is not None)
         pause: object = saved.interrupts[0].value if saved.interrupts else None
         merge_wait = is_dict(pause) and pause.get("reason") in PAUSES
+        if wake and merge_wait:
+            run = replace(run, merged_pr=merged_pr)
         woken = _wake(graph, config, saved, client, repo, issue, journal) if wake and saved_values is not None and early_result is None else Wake(None)
         if woken.result is not None:
             early_result, early_status = woken.result, woken.status

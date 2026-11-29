@@ -581,7 +581,8 @@ class ReceiverTest(unittest.TestCase):
         self.commands, self.exits, self.released = [], {}, {}
         # Entered first so it is restored last, after closing the server has joined every handler.
         self.stdout = self.enterContext(redirect_stdout(io.StringIO()))
-        server = listener(("127.0.0.1", 0), SECRET, Saved({("Example/Engine", 8): OpenRun("fixture-owner", self.prompt)}), self.command,
+        self.saved = Saved({("Example/Engine", 8): OpenRun("fixture-owner", self.prompt)})
+        server = listener(("127.0.0.1", 0), SECRET, self.saved, lambda args: self.command(args),
                           lambda answer: self.released.get((answer.action, answer.repo, answer.issue), []), FakeGitHub())
         self.enterContext(server)
         serving = threading.Thread(target=server.serve_forever)
@@ -597,7 +598,7 @@ class ReceiverTest(unittest.TestCase):
         print("check: start Attacker/Repo#99")
         return self.exits.get(tuple(args), 0)
 
-    def post(self, event, payload, secret=SECRET):
+    def post(self, event, payload, secret=SECRET, *, wait=True):
         body = json.dumps(payload).encode()
         signature = "sha256=" + hmac.new(secret, body, hashlib.sha256).hexdigest()
         request = Request(self.url, body, {"X-GitHub-Event": event, "X-GitHub-Delivery": "d-1", "X-Hub-Signature-256": signature})
@@ -606,10 +607,46 @@ class ReceiverTest(unittest.TestCase):
                 reply = response.status, response.read().decode().strip()
         except HTTPError as exc:
             reply = exc.code, exc.read().decode().strip()
-        while runs := [thread for thread in threading.enumerate() if thread.name.startswith("foreman ")]:
+        while wait and (runs := [thread for thread in threading.enumerate() if thread.name.startswith("foreman ")]):
             for run in runs:
                 run.join()
         return reply
+
+    def test_identical_signed_wakes_coalesce_while_each_run_is_in_flight(self):
+        repo = "Example/Engine"
+        self.saved.merging[repo] = [MergeRun(8, 12), MergeRun(9, 13)]
+        entered = {8: threading.Event(), 9: threading.Event()}
+        release = threading.Event()
+        self.addCleanup(release.set)
+        command = self.command
+
+        def waiting(args):
+            code = command(args)
+            if "--merged-pr" not in args:
+                entered[int(args[4])].set()
+                release.wait(5)
+            return code
+
+        self.command = waiting
+        check = {"action": "completed", "check_suite": {"head_sha": "a" * 40}, "repository": {"full_name": repo}}
+        closed = {"action": "closed", "pull_request": {"number": 12, "merged": True}, "repository": {"full_name": repo}}
+        try:
+            self.assertEqual(self.post("check_suite", check, wait=False)[0], 202)
+            self.assertTrue(all(event.wait(3) for event in entered.values()))
+            self.assertEqual(self.post("check_suite", check, wait=False)[0], 202)
+            self.assertEqual(self.post("pull_request", closed, wait=False)[0], 202)
+        finally:
+            release.set()
+        for thread in threading.enumerate():
+            if thread.name.startswith("foreman wake "):
+                thread.join(3)
+        self.assertCountEqual(self.commands, [
+            ["wake", "--repo", repo, "--issue", "8"],
+            ["wake", "--repo", repo, "--issue", "9"],
+            ["wake", "--repo", repo, "--issue", "8", "--merged-pr", "12"],
+        ])
+        self.assertEqual(self.post("check_suite", check)[0], 202)
+        self.assertEqual(len(self.commands), 5)
 
     def started(self):
         return sorted(f"{args[0]} {args[2]}#{args[4]}" for args in self.commands)
