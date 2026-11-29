@@ -6,10 +6,10 @@ from langgraph.graph.state import CompiledStateGraph
 from foreman.dispatch import DISPATCH
 from foreman.github import CommandTimedOut, ForgeError, owned_comments
 from foreman.outcomes import Halt, stopped
-from foreman.stage_output import VerifyState, spec_digest
+from foreman.stage_output import LARGE_PLAN_TRACE, VerifyState, spec_digest
 from foreman.state import DeliveryState, DeliveryUpdate
 from foreman.steps import StageInput, StageRun, hand_fixes, human_stop
-from foreman.workspace import ContainerUnavailable, WorkState, WorkspaceError
+from foreman.workspace import LargePlan, ContainerUnavailable, WorkState, WorkspaceError
 
 HALTS = [Halt.dirty_worktree, Halt.env_unavailable, Halt.git_failed, Halt.publish_failed, Halt.publication_unreconciled,
          Halt.criterion_unverified]
@@ -124,6 +124,9 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     if any(item["result"] == "failed" for item in verify.criteria):
         return {"stop": "failed", "verify": posted, "checks": checks.model_copy(update={"verify_failures": checks.verify_failures + 1})}
     reported, blocked = {item["criterion"]: item for item in verify.criteria}, list[str]()
+    if LargePlan.from_request(state["run"].request):
+        # The synthetic audit is head-bound evidence. The saved slice criteria still decide Verify's route.
+        reported.pop(LARGE_PLAN_TRACE, None)
     for label, criterion in plan.build_criteria():
         proof, item = criterion["proof"], reported.get(label)
         # A criterion the plan marked not drivable, with its reason, does not block.

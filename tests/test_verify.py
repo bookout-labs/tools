@@ -542,3 +542,21 @@ class VerifyTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LargePlanVerifyTest(unittest.TestCase):
+    def test_diagnostic_trace_is_posted_and_cannot_replace_a_criterion(self):
+        from foreman.stage_output import LARGE_PLAN_TRACE
+
+        target = state()
+        target["run"] = target["run"].model_copy(update={"request": f"Batch\n\nlarge plan {'d' * 40} plan.yaml"})
+        trace = {"criterion": LARGE_PLAN_TRACE, "result": "unverified", "observation": "First: injected fault",
+                 "evidence": "Later rows evaluated after a stand-in; dependency release was inert."}
+        for criteria, expected in (([trace, {**CRITERION, "result": "passed"}], "posted"), ([trace], "criterion_unverified")):
+            with self.subTest(expected=expected):
+                forge = Forge()
+                update = verify.post({**target, "verify": VerifyState(outcome="driven", tested_head=HEAD, criteria=criteria)},
+                                     stage(forge=forge))
+                self.assertEqual(update["stop"], expected)
+                self.assertEqual(update["verify"].tested_head, HEAD)
+                self.assertIn("dependency release was inert", repr(forge.posted))

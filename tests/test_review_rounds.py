@@ -749,3 +749,22 @@ class ReviewRoundsTest(unittest.TestCase):
         self.assertTrue(result["halt_detail"].startswith(question))
         self.assertEqual(self.forge.reviews, [])
         self.assertFalse(self.forge.merge_calls)
+
+
+class LargePlanReviewTest(unittest.TestCase):
+    def test_second_completed_blocking_round_uses_the_existing_review_cap(self):
+        from unittest.mock import Mock
+        from foreman.stage_output import Finding
+        from foreman.review_round import ReviewRound
+        from foreman.steps import review
+
+        blocker = Finding.model_validate(FINDING).model_copy(
+            update={"review_pass": "a", "demonstration_exit": 1})
+        rounds = [ReviewRound(reviewed_head=head, base=BASE, findings=[blocker], passes=["a", "b", "c"]).model_dump(mode="json")
+                  for head in (HEAD, "e" * 40)]
+        run = Mock(max_rounds=4)
+        target = {"run": RunState(request=f"Batch\n\nlarge plan {'d' * 40} plan.yaml")}
+        first = review.route({**target, "review": ReviewState(review_findings=rounds[:1])}, run)
+        self.assertEqual(first, {"stop": "blocking", "builder_session": None})
+        second = review.route({**target, "review": ReviewState(review_findings=rounds)}, run)
+        self.assertEqual(second["halt"], "review_cap")

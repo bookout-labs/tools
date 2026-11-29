@@ -15,7 +15,7 @@ from foreman.stage_output import (
     Assumption, StageOutput, TriageOutput, ResearchOutput, SpecOutput, SpecCheckOutput, SpecCandidate, SpecCitation, SpecRejection, PlanState,
     AcceptanceTestsOutput, ImplementOutput, ReviewOutput, UpdateContext, SettledRuling, SettledRulingRecord, StoredSlice, SliceRecord,
     WorkKind, spec_digest,
-    InvalidSlicePlan as InvalidSlicePlan, AttemptRecord, ReviewSelection, ReviewState, VerifyOutput, VerifyState,
+    InvalidSlicePlan as InvalidSlicePlan, AttemptRecord, ReviewSelection, ReviewState, VerifyOutput, VerifyState, LARGE_PLAN_TRACE,
 )
 
 from foreman.check_output import canonical_test_id
@@ -270,6 +270,10 @@ def accept_verify(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
     head = context.state["work"].published_head
     if not head or output.tested_head != head:
         raise InvalidOutput(f"tested_head {output.tested_head} is not the published head {head}.")
+    if LargePlan.from_request(context.state["run"].request):
+        trace = [item for item in output.criteria if item.criterion == LARGE_PLAN_TRACE]
+        if len(trace) != 1 or trace[0].result not in ("passed", "unverified"):
+            raise InvalidOutput(f"Include one {LARGE_PLAN_TRACE} evidence entry. Use passed only for an unaided completion.")
     return {"verify": VerifyState(outcome="driven", tested_head=head, criteria=[item.record() for item in output.criteria])}
 
 
@@ -319,6 +323,8 @@ def implement_preparation(state: "DeliveryState", workspace: Workspace, forge: F
     check = state["checks"].check
     granted = (f"\n\nRepository check, granted exactly as written. Run it unchanged, with no wrapper, prefix, suffix or chained command, "
                f"and never run one segment of it alone:\n{check}") if check else ""
+    if selection := LargePlan.from_request(state["run"].request):
+        granted += selection.instructions()
     return granted + related_checkouts(state), None, None
 
 
@@ -340,6 +346,16 @@ def verify_preparation(state: "DeliveryState", workspace: Workspace, forge: Forg
                        + (f", started with: {start}" if (start := starts.get(item.repository.lower())) else "") for item in related)
     if services:
         context += "\n\nRelated services, each started from its checkout at the commit pinned at admission:" + services
+    if selection := LargePlan.from_request(state["run"].request):
+        context += selection.instructions()
+        repair = history({"rounds": state["review"].review_findings}).blocking
+        context += ("\nRerun the projection and the same fixture from its pinned starting state on this fixed head."
+                    if repair else "\nCompare the first synthetic run with the pinned trace row by row.")
+        context += (f"\nAdd one evidence entry named {LARGE_PLAN_TRACE}. Record the fixture, starting revision, projection, "
+                    "typed inputs, outcomes, saved state, effects and continuations in the row log. Record every mismatch, "
+                    "first or after a stand-in, each replacement and residual effect, and unexercised steps. Use passed "
+                    "only when the full trace completed unaided. Otherwise use unverified for this audit entry. "
+                    "Use the regular criterion entries for independently observed acceptance proof.")
     return context, None, None
 
 
@@ -365,6 +381,13 @@ def review_preparation(state: "DeliveryState", workspace: Workspace, forge: Forg
     instruction += f"\n\nGranted diff command:\n{diff.command}"
     if workspace.demonstrations is not None:
         instruction += f"\n\nDemonstration directory: {workspace.demonstrations}"
+    if selection := LargePlan.from_request(run_state.request):
+        instruction += selection.instructions()
+        verify = state.get("verify", VerifyState())
+        instruction += f"\n\nVerify report for {verify.tested_head}: {verify.evidence_url}\n" + json.dumps(verify.criteria)
+        blockers = [finding.summary for round in past.rounds if round.complete for finding in round.blockers]
+        if blockers:
+            instruction += "\n\nPrior evidenced blockers to check with their fix diff:\n" + "\n".join(blockers)
     instruction += "\n\nSettled rulings:\n" + json.dumps(review_state.settled_rulings) + related_checkouts(state)
     return instruction, target, diff
 

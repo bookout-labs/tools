@@ -794,6 +794,7 @@ class ReviewState(BaseModel, frozen=True, extra="forbid"):
     review_receipt: ReviewReceipt | None = None
 
 
+LARGE_PLAN_TRACE = "Large-plan synthetic trace"
 VerifyResult = Literal["passed", "failed", "unverified"]
 
 
