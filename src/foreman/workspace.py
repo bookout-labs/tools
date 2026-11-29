@@ -346,6 +346,7 @@ class LiveWorkspace:
         self._urls: list[str] = []
         self._identity: dict[str, str] | None = None
         self._lock: TextIO | None = None
+        self._review: tuple[tuple[str, str], ReviewScope, ReviewContext] | None = None
 
     @classmethod
     def for_run(cls, state_home: Path, repo: str, issue: int, *, saved: str | None = None,
@@ -869,26 +870,34 @@ class LiveWorkspace:
         observed = self._git("ls-remote", "origin", f"refs/heads/{redact(branch)}").split()
         return os.fsdecode(observed[0]) if observed else None
 
-    def _fetch_review(self, base: str, head: str) -> None:
+    def _review_base(self, base: str, head: str) -> str:
         if not (FULL_SHA.fullmatch(base) and FULL_SHA.fullmatch(head)):
             raise WorktreeInspectionFailed("Review requires full base and head SHAs.")
         self._git("fetch", "--no-tags", "origin", base, head, timeout=30)
-
-    def review_diff(self, base: str, head: str) -> ReviewDiff:
-        self._fetch_review(base, head)
-        args = (
-            "--no-replace-objects", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative",
-            "--src-prefix=a/", "--dst-prefix=b/", "--find-renames", f"{base}...{head}", "--",
-        )
-        command = shlex.join(("git", *args))
         merge_base = os.fsdecode(self._git("--no-replace-objects", "merge-base", base, head)).strip()
         if not FULL_SHA.fullmatch(merge_base):
             raise WorktreeInspectionFailed("Git did not report a full merge-base SHA.")
+        return merge_base
+
+    def review_diff(self, base: str, head: str) -> ReviewDiff:
+        return self._review_diff(self._review_base(base, head), head)
+
+    def _review_diff(self, merge_base: str, head: str) -> ReviewDiff:
+        args = (
+            "--no-replace-objects", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative",
+            "--src-prefix=a/", "--dst-prefix=b/", "--find-renames", merge_base, head, "--",
+        )
+        command = shlex.join(("git", *args))
         command = f"# base = PR merge-base {merge_base}\n# head = current verified head {head}\n# Full PR diff: old = merge-base (base); new = head\n{command}"
         return ReviewDiff(command, os.fsdecode(self._git(*args)))
 
     def review_scope(self, base: str, head: str) -> ReviewScope:
-        pr = self.review_diff(base, head)
+        pair = (base, head)
+        if self._review and self._review[0] == pair:
+            return self._review[1]
+        merge_base = self._review_base(base, head)
+        pr = self._review_diff(merge_base, head)
+        context = self._review_context(merge_base, head)
         assert self.scratch is not None
         path = self.scratch / f"review-{base}-{head}.patch"
         try:
@@ -901,7 +910,9 @@ class LiveWorkspace:
         except OSError as exc:
             raise WorktreeInspectionFailed(f"Could not serve the review patch for {head}: {exc}.") from exc
         header = pr.command.rpartition("\n")[0]
-        return ReviewScope(f"{header}\n{shlex.join(('cat', str(path)))}", added_lines(pr.patch))
+        scope = ReviewScope(f"{header}\n{shlex.join(('cat', str(path)))}", added_lines(pr.patch))
+        self._review = pair, scope, context
+        return scope
 
     def _ignored_at(self, commit: str, paths: set[bytes]) -> set[bytes]:
         names = self._inspection_git(commit, "ls-tree", "-rz", "--name-only", commit).split(b"\0")
@@ -928,10 +939,11 @@ class LiveWorkspace:
         return {path.removeprefix(b"./") for path in ignored.split(b"\0") if path}
 
     def review_context(self, base: str, head: str) -> ReviewContext:
-        self._fetch_review(base, head)
-        merge_base = os.fsdecode(self._git("--no-replace-objects", "merge-base", base, head)).strip()
-        if not FULL_SHA.fullmatch(merge_base):
-            raise WorktreeInspectionFailed("Git did not report a full merge-base SHA.")
+        if self._review and self._review[0] == (base, head):
+            return self._review[2]
+        return self._review_context(self._review_base(base, head), head)
+
+    def _review_context(self, merge_base: str, head: str) -> ReviewContext:
         before, after = changed_paths(self._inspection_git(
             merge_base, "diff-tree", "-r", "-z", "--name-status", "-M", merge_base, head, "--",
         ))

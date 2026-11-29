@@ -24,7 +24,7 @@ from foreman.runner import snapshot_result
 from foreman.stage_output import GateReply
 from foreman.review_round import QUESTIONS, history
 from foreman.smoke import smoke_verdict
-from foreman.github import LiveForge
+from foreman.github import LiveForge, ReviewMoved
 from foreman.config import ModelSpec
 from foreman.adapters import Outcome
 from foreman.adapters.claude import EXEC_TOOL
@@ -118,7 +118,8 @@ SEARCH = "git --no-replace-objects grep -n FOREMAN_REMOVED_PATH {head} -- items.
 
 class ReviewRoundsTest(unittest.TestCase):
     def run_rounds(self, reviews, *, initial=None, crash=False, post_crash=False, review_crash=False, review_quota=False,
-                   rerun=False, answer=None, trees=None, repo="Example/Repo", mutate=None, later=None, weigh=scripted_weights):
+                   rerun=False, answer=None, trees=None, repo="Example/Repo", mutate=None, later=None, weigh=scripted_weights,
+                   reviewed=None):
         self.prompts = []
         self.forge = MergeReadbackForge() if repo.startswith("bookout-labs/foreman-smoke") else FakeGitHub()
         original_post = self.forge.post_review
@@ -144,6 +145,12 @@ class ReviewRoundsTest(unittest.TestCase):
                     super().commit(message)
                     if trees:
                         self.current = type(self.current)(trees[3] if implementations == 1 else trees[4], True, self.current.branch)
+
+                def refresh(self, branch, head):
+                    if not trees:
+                        return super().refresh(branch, head)
+                    assert (branch, head) == (self.current.branch, trees[4])
+                    self.current = type(self.current)(head, True, branch)
 
                 def review_context(self, base, head):
                     if trees:
@@ -175,6 +182,8 @@ class ReviewRoundsTest(unittest.TestCase):
                     raw = next(replies) if QUESTIONS["a"] in instruction else later or APPROVE
                     if callable(raw):
                         raw = raw(state, instruction)
+                    if reviewed is not None:
+                        reviewed(workspace, instruction)
                     if mutate is not None and QUESTIONS["c"] in instruction:
                         # The change lands once the round's last pass has answered.
                         mutate(self.forge)
@@ -316,11 +325,7 @@ class ReviewRoundsTest(unittest.TestCase):
 
     def test_review_payload_stays_off_exec_argv(self):
         with review_trees() as (workspace, tip, _, previous, head), TemporaryDirectory() as scratch:
-            tools = LiveWorkspace(Path.cwd(), scratch=Path(scratch))
-            with patch.object(tools, "_fetch_review"):
-                scopes = [tools.review_scope(
-                    subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
-                    subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip())]
+            scopes = [workspace.review_scope(tip, previous)]
             for index in range(2000):
                 (workspace.root / f"blob-{index}.txt").write_text(str(index))
             subprocess.run(["git", "add", "."], cwd=workspace.root, check=True)
@@ -412,7 +417,10 @@ class ReviewRoundsTest(unittest.TestCase):
                     findings.append(FINDING)
                 return {**APPROVE, "findings": findings}
 
-            result = self.run_rounds([review, review], trees=trees, repo="bookout-labs/foreman-smoke-npm")
+            with patch.object(workspace, "_git", wraps=workspace._git) as git:
+                result = self.run_rounds([review, review], trees=trees, repo="bookout-labs/foreman-smoke-npm")
+            fetches = [call.args[-2:] for call in git.call_args_list if call.args[0] == "fetch"]
+            self.assertEqual(fetches, [(tip, previous), (tip, head)])
             self.assertEqual(result["path"].count("implement"), 2)
             self.assertEqual([post[1:3] for post in self.forge.reviews], [(12, previous), (12, head)])
             self.assertEqual(self.forge.merge_calls[-1][-1], head)
@@ -460,7 +468,6 @@ class ReviewRoundsTest(unittest.TestCase):
     def test_RV8_a_pass_c_finding_blocks_only_with_a_citation(self):
         # RV8: a pass (c) finding that cites the code it duplicates may be P1 and block. Without a citation it is advisory.
         cited = {**FINDING, "kind": "scope", "demonstration": None, "cites": {"side": "base", "path": "items.txt", "line": 1}}
-        uncited = {**cited, "cites": None}
 
         def pass_c(finding):
             # The first round's pass (c) returns the finding. Every other pass finds nothing.
@@ -474,9 +481,11 @@ class ReviewRoundsTest(unittest.TestCase):
         self.assertEqual(result["path"].count("implement"), 2)
         report = history({"rounds": result["review"].review_findings}).rounds[0]
         self.assertEqual((bool(report.blockers), report.findings[0].review_pass), (True, "c"))
-        result = self.run_rounds([APPROVE], later=pass_c(uncited))
-        self.assertEqual(result["merge"].status, "merged")
-        self.assertIn("[Note, pass (c)]", self.forge.reviews[0][4][0]["body"])
+        for citation in (None, {**cited["cites"], "line": None}):
+            with self.subTest(citation=citation):
+                result = self.run_rounds([APPROVE], later=pass_c({**cited, "cites": citation}))
+                self.assertEqual(result["merge"].status, "merged")
+                self.assertIn("[Note, pass (c)]", self.forge.reviews[0][4][0]["body"])
 
     def test_RV11_a_new_test_that_mocks_an_assumed_boundary_blocks_in_pass_b_without_a_demonstration(self):
         # RV11: the plan assumes an engine route, and a new test mocks it. Pass (b) cites the mock's file:line and the
@@ -550,6 +559,59 @@ class ReviewRoundsTest(unittest.TestCase):
         self.assertEqual([review[2] for review in self.forge.reviews], [HEAD, HEAD])
         self.assertEqual(history({"rounds": result["review"].review_findings}).rounds[-1].base, moved)
         self.assertEqual(len(self.forge.merge_calls), 1)
+
+    def test_head_move_at_publication_rechecks_before_posting(self):
+        with review_trees() as trees:
+            _, _, _, original_head, moved = trees
+
+            def advance(forge):
+                if not forge.reviews and forge.branches[BRANCH] == original_head:
+                    forge.branches[BRANCH] = moved
+                    forge.opened[BRANCH] = forge.opened[BRANCH].model_copy(update={"headRefOid": moved})
+                    post = forge.post_review
+
+                    def refuse_stale(repo, target, body, comments, *, marker):
+                        if target.headRefOid == original_head:
+                            raise ReviewMoved(moved)
+                        return post(repo, target, body, comments, marker=marker)
+
+                    forge.post_review = refuse_stale
+
+            result = self.run_rounds([APPROVE, APPROVE], trees=trees, mutate=advance)
+            self.assertEqual(result["stop"], "merged", result.get("halt_detail"))
+            self.assertEqual(result["path"].count("implement"), 1)
+            self.assertEqual(result["path"].count("check"), 2)
+            self.assertEqual(result["path"].count("verify"), 2)
+            self.assertEqual(result["checks"].verified_head, moved)
+            self.assertEqual(result["verify"].tested_head, moved)
+            self.assertEqual([review[2] for review in self.forge.reviews], [moved])
+
+    def test_tracked_edits_from_a_review_pass_stop_publication(self):
+        for review_pass in ("a", "c"):
+            with self.subTest(review_pass=review_pass):
+                def dirty(workspace, instruction):
+                    if QUESTIONS[review_pass] in instruction:
+                        workspace.current = replace(workspace.current, clean=False)
+
+                result = self.run_rounds([APPROVE], reviewed=dirty)
+                self.assertEqual(result.get("halt"), "git_failed")
+                self.assertFalse(self.forge.reviews)
+                if review_pass == "a":
+                    self.assertFalse(any(QUESTIONS["b"] in text for _, _, text in self.prompts))
+
+    def test_later_review_passes_receive_earlier_findings(self):
+        note = {**FINDING, "weight": {**FINDING["weight"], "cost": "misleading text"}}
+
+        def later(state, instruction):
+            earlier = state["review"].review_findings[-1]["findings"]
+            if QUESTIONS["b"] in instruction:
+                self.assertEqual([finding["id"] for finding in earlier], [note["id"]])
+                return {**APPROVE, "findings": [{**note, "id": "pass-b"}]}
+            self.assertEqual([finding["id"] for finding in earlier], [note["id"], "pass-b"])
+            return APPROVE
+
+        result = self.run_rounds([{**APPROVE, "findings": [note]}], later=later)
+        self.assertEqual(result["stop"], "merged")
 
     def test_posted_comment_cannot_clear_an_unverified_head(self):
         def move(forge):

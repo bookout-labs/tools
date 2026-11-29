@@ -204,10 +204,13 @@ class FakeWorkspace(LiveWorkspace):
             self.current = WorktreeState(self.current.head, False, self.current.branch)
         return worker_reply(args, reply)
 
-    def review_context(self, base, head):
+    def _review_base(self, base, head):
+        return base
+
+    def _review_context(self, base, head):
         return SCRIPTED_REVIEW_CONTEXT
 
-    def review_diff(self, base, head):
+    def _review_diff(self, base, head):
         return ReviewDiff(f"git diff {base}...{head}", DIFF)
 
 
@@ -316,10 +319,13 @@ class FixtureWorkspace(LiveWorkspace):
     def remote_head(self, branch):
         return self.remote.get(branch)
 
-    def review_context(self, base, head):
+    def _review_base(self, base, head):
+        return base
+
+    def _review_context(self, base, head):
         return SCRIPTED_REVIEW_CONTEXT
 
-    def review_diff(self, base, head):
+    def _review_diff(self, base, head):
         return ReviewDiff(f"git diff {base}...{head}", DIFF)
 
 
@@ -1983,7 +1989,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
 
     def test_unparsable_review_patch_is_reported_in_the_review(self):
         built = {"implementation": "Built."}
-        with patch.object(FakeWorkspace, "review_diff", lambda self, base, head: ReviewDiff(f"git diff {base}...{head}", "@@ -1 +1 @@\n")):
+        with patch.object(FakeWorkspace, "_review_diff", lambda self, base, head: ReviewDiff(f"git diff {base}...{head}", "@@ -1 +1 @@\n")):
             result = self.walk([{"triage": "plan"}, built, {**APPROVE, "findings": [FINDING]}, built, APPROVE])
         self.assertEqual(result["merge"].status, "merged")
         _, _, _, body, comments = self.github.reviews[0]
@@ -2026,7 +2032,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
             return real_run(command, **kwargs)
 
         workspace = FakeWorkspace(self.cwd)
-        workspace.review_diff = lambda base, head: LiveWorkspace(self.cwd).review_diff(base, head)
+        workspace._review_base = LiveWorkspace(self.cwd)._review_base
         with patch("foreman.workspace.subprocess.run", side_effect=fetch):
             result = self.walk([{"triage": "plan"}, {"implementation": "Built."}], workspace=workspace)
         self.assertEqual(result.get("stop"), "git_failed")
@@ -3366,7 +3372,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "path":
 
         reviewed = LiveWorkspace(checkout).review_diff(base, head)
         self.assertEqual(git(checkout, "cat-file", "-t", base), "commit")
-        self.assertIn(f"{base}...{head}", reviewed.command)
+        self.assertIn(f"{git(checkout, 'merge-base', base, head)} {head}", reviewed.command)
         self.assertIn("-old\n+new\n", reviewed.patch)
         self.assertNotIn("main.txt", reviewed.patch)
 

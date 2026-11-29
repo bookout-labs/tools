@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from foreman.redaction import redact
 from foreman.stage_output import spec_digest
 from foreman.github import (
-    CommandFailed, CommandTimedOut, ForgeError, LinkedIssue, LiveForge, VariablesUnreadable, MergeNotArmed, ReviewComment,
+    CommandFailed, CommandTimedOut, ForgeError, LinkedIssue, LiveForge, VariablesUnreadable, MergeNotArmed, ReviewComment, ReviewMoved,
 )
 from test_runner import FakeGitHub
 
@@ -506,15 +506,18 @@ class LiveForgeTest(unittest.TestCase):
         })
 
     @patch("foreman.github.subprocess.run")
-    def test_review_does_not_post_if_the_pull_request_closes_or_is_retargeted(self, run):
+    def test_review_does_not_post_if_the_pull_request_changes(self, run):
         for field, value in (("state", "CLOSED"), ("baseRefName", "release"), ("headRefOid", "d" * 40), ("baseRefOid", "c" * 40)):
             with self.subTest(field=field, value=value):
                 run.reset_mock()
                 run.side_effect = [pr_result(), pr_result({**PR, field: value}, CONFIRM)]
                 forge = LiveForge()
                 target = forge.review_target(REPO, 8, BRANCH, HEAD)
-                with self.assertRaisesRegex(ForgeError, "changed during review"):
+                with self.assertRaisesRegex(ForgeError, "changed during review") as failure:
                     forge.post_review(REPO, target, "Longer review detail.", [], marker="run:1:head")
+                if field in ("headRefOid", "baseRefOid"):
+                    self.assertIsInstance(failure.exception, ReviewMoved)
+                    self.assertEqual(failure.exception.head, value if field == "headRefOid" else None)
                 self.assertEqual([invocation.args[0] for invocation in run.call_args_list], [VIEW, CONFIRM])
 
     @patch("foreman.github.subprocess.run")
@@ -564,7 +567,7 @@ class LiveForgeTest(unittest.TestCase):
         for field, value, reason in (
             ("state", "CLOSED", "pull request is not open"),
             ("state", "MERGED", "pull request is not open"),
-            ("headRefOid", "b" * 40, "head differs"),
+            ("headRefOid", "b" * 40, "changed during review"),
             ("headRefName", "80-list-items", "must start with 8-"),
             ("baseRefName", "release", "must target the repository default branch"),
         ):
