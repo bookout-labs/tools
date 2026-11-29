@@ -16,7 +16,7 @@ import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
 import time
-from typing import Annotated, Literal, NewType, Protocol, TextIO
+from typing import TYPE_CHECKING, Annotated, Literal, NewType, Protocol, TextIO
 from uuid import uuid4
 from typing_extensions import TypedDict
 from pydantic import BaseModel, BeforeValidator, ConfigDict, TypeAdapter, with_config
@@ -30,6 +30,9 @@ from foreman.contract import CONTRACT_PATH, Contract, parse_contract
 from foreman.credentials import CredentialFailure, COMMAND_TIMEOUT, credentials, failure, git_auth, validate_remote
 from foreman.redaction import redact, register_test_values
 from foreman.review_context import ReviewContext, ReviewSide
+
+if TYPE_CHECKING:
+    from foreman.github import GitHubRead
 
 FULL_SHA = re.compile(r"[0-9a-fA-F]{40}")
 # How often a health command is asked again while its service comes up.
@@ -253,7 +256,7 @@ class Workspace(Protocol):
     def inspect(self) -> WorktreeState: ...
     def review_context(self, base: str, head: str) -> ReviewContext: ...
     def validate_origin(self, repo: str) -> None: ...
-    def pin_base(self, base: str) -> str: ...
+    def pin_base(self, base: str, *, observe: "GitHubRead | None" = None) -> str: ...
     def check_out_related(self, repo: str, branch: str) -> RelatedCheckout: ...
     def create_branch(self, branch: str, base: str, *, pinned: str = "") -> None: ...
     def refresh(self, branch: str, head: str) -> None: ...
@@ -596,15 +599,23 @@ class LiveWorkspace:
                 self._git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*", cwd=self.clone)
         self._urls = self._validate_remote(repo)
 
-    def base_head(self, base: str) -> str:
+    def base_head(self, base: str, *, observe: "GitHubRead | None" = None) -> str:
         """Fetch the base branch and return its head."""
         base_ref = f"refs/remotes/origin/{base}"
-        self._git("fetch", "--no-tags", "--no-recurse-submodules", "--refmap=", "origin", f"+refs/heads/{base}:{base_ref}", cwd=self._home)
+
+        def fetch() -> None:
+            self._git("fetch", "--no-tags", "--no-recurse-submodules", "--refmap=", "origin",
+                      f"+refs/heads/{base}:{base_ref}", cwd=self._home)
+
+        if observe is None:
+            fetch()
+        else:
+            observe(fetch)
         return os.fsdecode(self._git("rev-parse", "--verify", f"{base_ref}^{{commit}}", cwd=self._home)).strip()
 
-    def pin_base(self, base: str) -> str:
+    def pin_base(self, base: str, *, observe: "GitHubRead | None" = None) -> str:
         with self._shared():
-            pinned = self.base_head(base)
+            pinned = self.base_head(base, observe=observe)
             if self.clone is not None:
                 # Only admission pins a base, so this allocates the run's checkout exactly once.
                 listed = self._git("worktree", "list", "--porcelain", "-z", cwd=self.clone).split(b"\0")

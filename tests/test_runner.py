@@ -146,7 +146,7 @@ class FakeWorkspace(LiveWorkspace):
     def validate_origin(self, repo):
         pass
 
-    def pin_base(self, base):
+    def pin_base(self, base, *, observe=None):
         return self.current.head
 
     def base_head(self, base):

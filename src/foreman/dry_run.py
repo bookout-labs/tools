@@ -190,7 +190,7 @@ class DryRun:
     def validate_origin(self, repo: str) -> None:
         pass
 
-    def pin_base(self, base: str) -> str:
+    def pin_base(self, base: str, *, observe: GitHubRead | None = None) -> str:
         return self.head
 
     def check_out_related(self, repo: str, branch: str) -> RelatedCheckout:

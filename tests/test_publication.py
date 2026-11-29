@@ -176,6 +176,40 @@ class PublicationTest(PublicationFixture):
                 self.assertEqual(LiveWorkspace(self.checkout).inspect(), before)
                 self.assertEqual(self.git("for-each-ref", "--format=%(refname)", self.ref), "")
 
+    def test_admission_re_reads_an_unanswered_base_fetch_once(self):
+        for responses, stop, waits in (([502, None], "merged", 1),
+                                       ([502, 502], "git_failed", 1),
+                                       ([403], "git_failed", 0)):
+            with self.subTest(responses=responses):
+                self.reset_fixture()
+                base = self.advance_origin()
+                fetches = []
+                pin_base = LiveWorkspace.pin_base
+
+                def run(command, **kwargs):
+                    if command[0] == "git" and "--refmap=" in command:
+                        status = responses[len(fetches)]
+                        fetches.append(status)
+                        if status is not None:
+                            return subprocess.CompletedProcess(command, 128, b"", f"fatal: HTTP {status}".encode())
+                    return self.subprocess(command, **kwargs)
+
+                def pin(workspace, branch, *, observe=None):
+                    with patch("foreman.workspace.subprocess.run", side_effect=run):
+                        return pin_base(workspace, branch, observe=observe)
+
+                with patch.object(LiveWorkspace, "pin_base", pin):
+                    result = self.walk()
+                self.assertEqual(result["stop"], stop, result.get("halt_detail"))
+                self.assertEqual(fetches, responses)
+                self.assertEqual([call.args for call in self.lag_wait.call_args_list], [(30,)] * waits)
+                if stop == "merged":
+                    self.assertEqual(result["run"].base_sha, base)
+                else:
+                    self.assertEqual(result["path"], ["admit"])
+                    self.assertFalse(result.get("attempts"))
+                    self.assertEqual(self.created, [])
+
     def test_a_file_the_worker_deletes_is_committed_and_published(self):
         (self.checkout / "obsolete.md").write_text("old\n")
         self.git("add", "obsolete.md")
@@ -1414,10 +1448,10 @@ class BaseMergeRecoveryTest(BaseMergeFixture):
         edit, _ = self.builder({"items.txt": "main\n"}, lambda: self.fail("No worker runs when the merge cannot start"))
         original = LiveWorkspace.base_head
 
-        def rewound(workspace, base):
+        def rewound(workspace, base, *, observe=None):
             if self.published_heads:
                 self.git("--git-dir", str(self.remote), "update-ref", f"refs/heads/{self.base}", pinned)
-            return original(workspace, base)
+            return original(workspace, base, observe=observe)
         with patch.object(LiveWorkspace, "base_head", rewound):
             result = self.walk(model_edit=edit, reviews=["approve", "approve"])
         self.assertEqual((result["stop"], result["path"][-1]), ("git_failed", "prepare"), result.get("halt_detail"))

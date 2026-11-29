@@ -34,7 +34,7 @@ class Checkout(FakeWorkspace):
     contains_commit = LiveWorkspace.contains_commit
     validate_origin = LiveWorkspace.validate_origin
 
-    def pin_base(self, base):
+    def pin_base(self, base, *, observe=None):
         return git(self.root, "rev-parse", "HEAD")
 
     def create_branch(self, branch, base, *, pinned=""):

@@ -58,7 +58,7 @@ def admit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             # A later recheck can admit the issue once its prerequisites are satisfied.
             return {"stop": "blocked", "halt_detail": detail, "path": ["admit"]}
         base = reread(lambda: forge.default_branch(repo))
-        pinned = workspace.pin_base(base)
+        pinned = workspace.pin_base(base, observe=reread)
         assert run.greens is not None
         pinned_contract, related = admitted(workspace, forge, repo, pinned, run.greens, run.check_log)
     except NotReady as exc:
