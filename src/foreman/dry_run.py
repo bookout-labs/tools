@@ -284,7 +284,7 @@ class DryRun:
     def merge_queue(self, repo: str, branch: str) -> QueuePolicy | None:
         return QueuePolicy(merge_method="SQUASH")
 
-    def readiness(self, repo: str, issue: int, branch: str, sha: str) -> Observation:
+    def readiness(self, repo: str, issue: int, branch: str, sha: str, *, merged_pr: int | None = None) -> Observation:
         return Observation(repo=repo, pr=PullSnapshot(number=1, state="OPEN", draft=False,
             head=Ref(sha=sha, ref=branch), base=Ref(sha="<base>", ref=self.default_branch(repo)),
             mergeable=True, merge_commit_sha=None, mergeable_state="clean"), checks=[], outcome="ready", recovery="")

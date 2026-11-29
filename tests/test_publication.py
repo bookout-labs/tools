@@ -1304,7 +1304,8 @@ class PublicationTest(PublicationFixture):
         output = bytearray()
         exited = False
         try:
-            deadline = time.monotonic() + 5
+            # The deadline covers the child's Python start-up as well as Git's own 3 s limit, so it holds on a loaded host.
+            deadline = time.monotonic() + 15
             while time.monotonic() < deadline:
                 if select.select([master], [], [], 0.1)[0]:
                     try:

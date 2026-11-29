@@ -25,10 +25,8 @@ HALTS = [Halt.merge_held, Halt.merge_not_armed, Halt.readiness_unavailable, Halt
 REPAIRS = ("red", "conflict", "queue_rejected")
 # GitHub sends no event when it has computed mergeability, so the step that read the PR reads it again for up to a minute.
 MERGEABILITY_SECONDS, REREAD_SECONDS = 60, 5
-# GitHub's answer for a PR whose mergeability it has not computed, or a policy Foreman cannot read: Ready added again reads again.
-UNAVAILABLE = ("policy", "uncomputed")
-# GitHub refuses an issue body over 65,536 characters, so the regression issue keeps the end of the check's output.
-EVIDENCE_CHARACTERS = 20_000
+UNAVAILABLE = ("policy", "uncomputed")  # Adding Ready again re-reads GitHub.
+EVIDENCE_CHARACTERS = 20_000  # Keep the regression issue under GitHub's 65,536-character body limit.
 
 
 @dataclass(frozen=True)
@@ -60,9 +58,13 @@ class Reviewed:
         repo, issue, branch, head = self.target
         assert issue is not None
         deadline = time.monotonic() + MERGEABILITY_SECONDS
-        while (observation := self.run.forge.readiness(repo, issue, branch, head)).outcome == "uncomputed" and (
-                left := deadline - time.monotonic()) > 0:
+        forge, number = self.run.forge, self.run.merged_pr
+        observation = (forge.readiness(repo, issue, branch, head, merged_pr=number)
+                       if number is not None and number == pull_request_number(self.state)
+                       else forge.readiness(repo, issue, branch, head))
+        while observation.outcome == "uncomputed" and (left := deadline - time.monotonic()) > 0:
             time.sleep(min(REREAD_SECONDS, left))
+            observation = forge.readiness(repo, issue, branch, head)
         return observation, merge.model_copy(update={"observation": observation.model_dump(mode="json")})
 
     @staticmethod
@@ -195,8 +197,7 @@ def observe(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             return pull.halt(merge, Halt.readiness_unavailable, f"GitHub could not compare {pr.head.sha} with {head}: {exc}")
         if owned:
             return pull.repair(merge, f"The owned pull request moved to {pr.head.sha}.", pr.head.sha)
-        # Only Git ancestry from the checked head adopts a revision, so the human restores it or cancels. The runner saves each
-        # answer bound to its question, so a saved answer opens a new question and never answers it.
+        # A saved answer belongs to its own question, so a new question needs a new answer.
         question = (f"PR #{pr.number} moved to {pr.head.sha}, which does not descend from the checked head {head}. "
                     "Make the PR head descend from it, or cancel.")
         revision = spec_digest(["merge", repo, pr.number, pr.head.sha, *pull.answers])
@@ -315,6 +316,5 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
             .add_conditional_edges("confirm", route, {"confirmed": "release", "production_failed": "revert", "halted": "report"})
             .add_conditional_edges("release", route, {"released": "report", "halted": "report"})
             .add_conditional_edges("revert", route, {"reverted": "report", "halted": "report"})
-            .add_edge("report", END)
-            )
+            .add_edge("report", END))
     return run.compile("merge", graph, declarations)
