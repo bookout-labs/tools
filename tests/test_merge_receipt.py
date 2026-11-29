@@ -1,5 +1,7 @@
 import tests
 
+from github_transport_fixture import patch_github, projected_github
+
 from datetime import datetime, timedelta
 import json
 from pathlib import Path
@@ -55,8 +57,8 @@ class MergeReceiptTest(unittest.TestCase):
             if isinstance(result, Exception):
                 raise result
             return json.dumps(result)
-        with (patch.object(LiveForge, "_run_command", side_effect=command),
-              patch("foreman.github.sleep") as self.lag_wait):
+        with (projected_github(REPO, side_effect=command),
+              patch("foreman.github_http.sleep") as self.lag_wait):
             return LiveForge().arm_auto_merge(REPO, 82, BRANCH, HEAD, OBSERVATION)
 
     def writes(self):
@@ -82,12 +84,12 @@ class MergeReceiptTest(unittest.TestCase):
         self.assertEqual(write[5:], ["-f", f"id={NODE_ID}", "-f", f"head={HEAD}"])
         self.assertEqual(interpret(AUTO).status, "AUTO_MERGE_ENABLED")
         with self.assertRaisesRegex(MergeNotArmed, "not confirmed"):
-            self.arm(after=(SNAPSHOT, SNAPSHOT))
-        self.lag_wait.assert_called_once_with(30)
+            self.arm(after=(SNAPSHOT,) * 5)
+        self.assertEqual([call.args[0] for call in self.lag_wait.call_args_list], [2, 5, 15, 30])
 
     def test_queue_readback_waits_for_receipt_and_honors_definitive_refusal(self):
         self.assertEqual(self.arm(after=(SNAPSHOT, QUEUED)).status, "QUEUED")
-        self.lag_wait.assert_called_once_with(30)
+        self.lag_wait.assert_called_once_with(2)
         self.assertEqual(len(self.writes()), 1)
         with self.assertRaisesRegex(MergeNotArmed, "Forbidden"):
             self.arm(after=(ForgeError("Forbidden", 403),))
@@ -101,17 +103,16 @@ class MergeReceiptTest(unittest.TestCase):
 
     def test_unanswered_arm_is_adopted_from_github_without_repeating_the_write(self):
         for error in (CommandTimedOut("GraphQL enablePullRequestAutoMerge"),
-                      CommandFailed("invalid character '<' looking for beginning of value"),
                       CommandFailed("GraphQL enablePullRequestAutoMerge (HTTP 504)", 504)):
             for snapshot, status in ((QUEUED, "QUEUED"), (AUTO, "AUTO_MERGE_ENABLED"),
                                      ({**SNAPSHOT, "state": "MERGED"}, "MERGED")):
                 with self.subTest(error=error, status=status):
                     self.assertEqual(self.arm(after=(snapshot,), error=error).status, status)
                     self.assertEqual(len(self.writes()), 1)
-            with self.assertRaisesRegex(MergeNotArmed, "not confirmed") as halted:
-                self.arm(after=(SNAPSHOT, SNAPSHOT), error=error)
+            with self.assertRaises(MergeNotArmed) as halted:
+                self.arm(after=(SNAPSHOT,) * 5, error=error)
             self.assertIn(str(error), str(halted.exception))
-            self.assertEqual(len(self.writes()), 1)
+            self.assertEqual(len(self.writes()), 5)
 
     def test_definitive_write_refusal_skips_readback(self):
         with self.assertRaisesRegex(MergeNotArmed, "GraphQL: admission rejected") as error:
@@ -136,25 +137,25 @@ class MergeReceiptTest(unittest.TestCase):
 
         saved = interpret(QUEUED)
         with (patch.object(LiveForge, "_queue_snapshot", return_value=QueueSnapshot.model_validate(moved)),
-              patch("foreman.github.sleep")):
+              patch("foreman.github_http.sleep")):
             with self.assertRaises(HandoffChanged):
                 LiveForge().reconcile_merge(saved)
 
     def test_saved_receipt_missing_entry_is_rejection_not_reenqueue(self):
         receipt = interpret(QUEUED)
-        with (patch.object(LiveForge, "_run_command", side_effect=[json.dumps(SNAPSHOT)] * 2) as command,
-              patch("foreman.github.sleep") as wait):
+        with (projected_github(REPO, side_effect=[json.dumps(SNAPSHOT)] * 5) as command,
+              patch("foreman.github_http.sleep") as wait):
             with self.assertRaisesRegex(QueueRejected, receipt.identity):
                 LiveForge().reconcile_merge(receipt)
-        self.assertEqual([call.args[1][1:3] for call in command.call_args_list], [["api", "graphql"]] * 2)
-        wait.assert_called_once_with(30)
+        self.assertEqual([call.args[1][1:3] for call in command.call_args_list], [["api", "graphql"]] * 5)
+        self.assertEqual([call.args[0] for call in wait.call_args_list], [2, 5, 15, 30])
 
     def test_saved_receipt_with_queue_entry_or_merged_state_reads_once(self):
         receipt = interpret(QUEUED)
         for snapshot, status in ((QUEUED, "QUEUED"), ({**SNAPSHOT, "state": "MERGED"}, "MERGED")):
             with (self.subTest(status=status),
-                  patch.object(LiveForge, "_run_command", side_effect=[json.dumps(snapshot)]) as command,
-                  patch("foreman.github.sleep") as wait):
+                  projected_github(REPO, side_effect=[json.dumps(snapshot)]) as command,
+                  patch("foreman.github_http.sleep") as wait):
                 self.assertEqual(LiveForge().reconcile_merge(receipt).status, status)
                 command.assert_called_once()
                 wait.assert_not_called()
@@ -168,7 +169,7 @@ class MergeReceiptTest(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 interpret({**QUEUED, **change})
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_launch_errors_and_view_timeouts_stay_wrapped(self, run):
         launch = FileNotFoundError("gh")
         run.side_effect = launch
@@ -177,9 +178,9 @@ class MergeReceiptTest(unittest.TestCase):
         self.assertIsInstance(error.exception.__cause__, CommandFailed)
         self.assertIsNone(error.exception.__cause__.__cause__)
         run.side_effect = subprocess.TimeoutExpired(["gh", "pr", "view"], 30)
-        with self.assertRaisesRegex(CommandTimedOut, "gh pr view timed out") as error:
+        with self.assertRaisesRegex(CommandTimedOut, "GraphQL pullRequestForBranch timed out") as error:
             LiveForge().readiness(REPO, 82, BRANCH, HEAD)
-        self.assertIsInstance(error.exception.__cause__, subprocess.TimeoutExpired)
+        self.assertIsNone(error.exception.__cause__)
 
 
 MERGED = Observation(repo="Example/Engine", pr=PullSnapshot.model_validate({**READINESS, "state": "closed", "merged": True}), checks=[],

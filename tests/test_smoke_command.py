@@ -359,10 +359,11 @@ class SmokeCommandTest(unittest.TestCase):
         for data, expected in variants:
             with self.subTest(data=data):
                 forge = LiveForge()
-                def read(repo, model, command):
-                    return model.model_validate(data[1 if '/commits/' in command[-1] else 2 if '/reviews/' in command[-1] else 0])
-                with patch.object(forge, '_read', side_effect=read), patch.object(forge, 'bot_identity', return_value={'GIT_AUTHOR_EMAIL': email}):
-                    self.assertEqual(forge.smoke_identity(SMOKE_REPO, 2, 'abc', 1), expected)
+                def read(repo, model, path):
+                    return model.model_validate(data[1 if "/commits/" in path else 2 if "/reviews/" in path else 0])
+
+                with patch.object(forge, "_rest", side_effect=read), patch.object(forge, "bot_identity", return_value={"GIT_AUTHOR_EMAIL": email}):
+                    self.assertEqual(forge.smoke_identity(SMOKE_REPO, 2, "abc", 1), expected)
 
     def test_deadline_and_signals_clean_process_group_and_directory(self):
         real_popen = subprocess.Popen

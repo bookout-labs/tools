@@ -4,7 +4,7 @@ from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from foreman.dispatch import DISPATCH
-from foreman.github import CommandTimedOut, ForgeError, owned_comments, reread
+from foreman.github import CommandTimedOut, ForgeError, owned_comments
 from foreman.outcomes import Halt, stopped
 from foreman.stage_output import VerifyState, spec_digest
 from foreman.state import DeliveryState, DeliveryUpdate
@@ -34,7 +34,7 @@ def drive(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             return {"stop": HEAD_MOVED, "checks": state["checks"].for_attempt()}
         if not before.clean or before.branch != work.branch:
             return stopped(Halt.dirty_worktree, "Verify needs the clean delivery branch at the published head.")
-        pr = reread(lambda: run.forge.pull_request_for(state["run"].repo, work.branch))
+        pr = run.forge.pull_request_for(state["run"].repo, work.branch)
         if pr is None:
             raise ForgeError("The delivery branch has no pull request.")
         if pr.headRefOid != head:
@@ -68,7 +68,7 @@ def drive(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
 def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     verify, work, repo = state.get("verify", VerifyState()), state.get("work", WorkState()), state["run"].repo
     try:
-        pr = reread(lambda: run.forge.pull_request_for(repo, work.branch))
+        pr = run.forge.pull_request_for(repo, work.branch)
     except ForgeError as exc:
         return stopped(Halt.git_failed, str(exc))
     if pr is None or pr.state != "OPEN":
@@ -85,7 +85,7 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return owned_comments(run.forge, repo, pr.number, marker)
 
     try:
-        found = reread(observe)
+        found = observe()
     except ForgeError as exc:
         return stopped(Halt.git_failed, f"The PR comments could not be read before posting: {exc}")
     if len(found) > 1:
@@ -101,7 +101,7 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         else:
             timeout = None
         try:
-            found = reread(observe, lagging=(lambda comments: not comments) if exc.unanswered else None)
+            found = observe()
         except ForgeError as unread:
             return timeout or stopped(Halt.publication_unreconciled, f"The evidence post failed ({exc}) and could not be re-read ({unread}).")
         if not found:

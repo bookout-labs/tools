@@ -1,6 +1,8 @@
 """Ownership survives process death without relying on a checkpoint."""
 import tests
 
+from github_transport_fixture import patch_github
+
 import json
 import os
 from pathlib import Path
@@ -194,8 +196,8 @@ class SmokeOwnershipTest(unittest.TestCase):
                     else:
                         result = [[fixture().model_copy(update={'body': posted[0]}).model_dump(exclude_unset=True)]]
                     return subprocess.CompletedProcess(args, 0, json.dumps(result), '')
-                with patch('foreman.github.credentials.environment', return_value=None), \
-                     patch('foreman.github.subprocess.run', side_effect=transport):
+                with patch('foreman.github.credentials.token', return_value=None), \
+                     patch_github(side_effect=transport):
                     self.assertEqual(create_smoke_issue(LiveForge(), REPO), 1)
                 self.assertEqual(len(posted), 1)
 

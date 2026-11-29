@@ -8,7 +8,9 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from foreman.github import CommandFailed, LiveForge
+from github_transport_fixture import projected_github
+
+from foreman.github import CommandFailed
 from foreman.workspace import LiveWorkspace, WorktreeInspectionFailed
 
 
@@ -30,14 +32,14 @@ class BotIdentityTest(unittest.TestCase):
             tree = workspace.tree(None)
             message = 'Commit checked tree\n\nCo-Authored-By: GPT <noreply@openai.com>'
             with patch.dict(os.environ, FOREMAN_APP_ID='1', GIT_AUTHOR_NAME='Ambient',
-                            GIT_COMMITTER_EMAIL='ambient@example.com'), patch.object(
-                LiveForge, '_run_command', return_value='{"id":359513816}',
-            ) as api:
+                            GIT_COMMITTER_EMAIL='ambient@example.com'), projected_github(
+                'org/repo', return_value='{"id":359513816}',
+            ) as api, patch('foreman.github.credentials.token', return_value='synthetic'):
                 workspace.commit(message)
                 self.assertTrue(workspace.committed((base,), message))
                 api.assert_called_once_with('org/repo', [
                     'gh', 'api', 'users/bookout-labs-foreman%5Bbot%5D',
-                ], timeout=30, body=None)
+                ])
             login = 'bookout-labs-foreman[bot]'
             email = f'359513816+{login}@users.noreply.github.com'
             self.assertEqual(git('show', '-s', '--format=%an%n%ae%n%cn%n%ce'),
@@ -51,9 +53,9 @@ class BotIdentityTest(unittest.TestCase):
 
     def test_resolution_failure_stops_before_commit(self):
         for value in (0, -1, 'not an id'):
-            with patch.object(LiveForge, '_run_command', return_value=json.dumps({'id': value})):
+            with projected_github('org/repo', return_value=json.dumps({'id': value})):
                 with self.assertRaises(WorktreeInspectionFailed):
                     LiveWorkspace(Path.cwd(), 'org/repo')._bot_identity()
-        with patch.object(LiveForge, '_run_command', side_effect=CommandFailed('permission denied')):
+        with projected_github('org/repo', side_effect=CommandFailed('permission denied')):
             with self.assertRaisesRegex(WorktreeInspectionFailed, 'permission denied'):
                 LiveWorkspace(Path.cwd(), 'org/repo')._bot_identity()

@@ -12,7 +12,7 @@ from foreman.budget import cut_off
 from foreman.doctor import GreenChecks
 from foreman.dispatch import DispatchInput, DispatchResult, DispatchRun, DispatchState
 from foreman.report import Rewrite, no_rewrite
-from foreman.github import Forge, ForgeError, GitHubRead, ProductionConfirmation, human_comment_records, reread
+from foreman.github import Forge, ForgeError, ProductionConfirmation, human_comment_records
 from foreman.outcomes import Halt, stopped
 from foreman.readiness import Escape, MergeState
 from foreman.stage_output import AttemptRecord, DispatchStage, GateReply, GateStage, HumanAnswer, HumanPrompt, PlanState, ReviewState, spec_digest
@@ -224,7 +224,7 @@ def read_stop(forge: Forge, login: str, repo: str, issue: int) -> tuple[bool, li
 def cancel(state: DeliveryState, run: StageRun, failure: Halt = Halt.git_failed,
            requested: Callable[[], bool] = lambda: True, *, merging: bool = False) -> DeliveryUpdate:
     """End the run cancelled when requested, or halt when GitHub cannot settle it."""
-    update, failed = settle_cancellation(state, run.forge, requested, merging=merging, observe=reread)
+    update, failed = settle_cancellation(state, run.forge, requested, merging=merging)
     if failed is not None:
         _, exc = failed
         return stopped(failure, f"GitHub could not settle the cancellation ({exc}).")
@@ -233,7 +233,6 @@ def cancel(state: DeliveryState, run: StageRun, failure: Halt = Halt.git_failed,
 
 def settle_cancellation(
     state: DeliveryState, forge: Forge, requested: Callable[[], bool], *, merging: bool,
-    observe: GitHubRead | None = None,
 ) -> tuple[DeliveryUpdate, tuple[str, ForgeError] | None]:
     """Read the PR before the issue in merge. If a close races a merge, observed merge wins."""
     repo, branch = state["run"].repo, state.get("work", WorkState()).branch
@@ -241,22 +240,19 @@ def settle_cancellation(
     def read_pr():
         return forge.pull_request_for(repo, branch)
 
-    def pull_request():
-        return observe(read_pr) if observe is not None else read_pr()
-
     failed = "The read of the pull request"
     try:
-        pr = pull_request() if merging and branch else None
+        pr = read_pr() if merging and branch else None
         failed = "The read of the issue"
-        if not (observe(requested) if observe is not None else requested()):
+        if not requested():
             return {}, None
         if not merging and branch:
             failed = "The read of the pull request"
-            pr = pull_request()
+            pr = read_pr()
         if pr is not None and pr.state == "OPEN":
             failed = "The close of the pull request"
-            forge.close_pull_request(repo, pr.number, CANCELLATION, observe=observe)
-            pr = pull_request()
+            forge.close_pull_request(repo, pr.number, CANCELLATION)
+            pr = read_pr()
     except ForgeError as exc:
         return {}, (failed, exc)
     if not merging:
@@ -271,7 +267,7 @@ def hand_fixes(merge: MergeState | None, forge: Forge, repo: str, head: str, mov
     known = {escape.key for escape in merge.escapes}
     return merge.model_copy(update={"escapes": [*merge.escapes, *(
         Escape(kind="hand_fix", key=sha, evidence=f"Commit {sha} by {author} on the pull request's branch.")
-        for sha, author in reread(lambda: forge.foreign_commits(repo, head, moved)) if sha not in known)]})
+        for sha, author in forge.foreign_commits(repo, head, moved) if sha not in known)]})
 
 
 def follow(state: DeliveryState, before: str, after: str) -> DeliveryUpdate:

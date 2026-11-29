@@ -6,7 +6,7 @@ from langgraph.graph.state import CompiledStateGraph
 from foreman.contracts import InvalidOutput
 from foreman.dispatch import DISPATCH
 from foreman.doctor import NotReady, admitted
-from foreman.github import BOT_LOGIN, READY_LABEL, ForgeError, is_batch_child, reread, unmet_prerequisites
+from foreman.github import BOT_LOGIN, READY_LABEL, ForgeError, is_batch_child, reread_git, unmet_prerequisites
 from foreman.outcomes import Halt, stopped
 from foreman.stage_output import load_stored_slice, merge_marker
 from foreman.state import DeliveryState, DeliveryUpdate
@@ -28,7 +28,7 @@ def admit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     forge, workspace = run.forge, run.workspace
     review = state["review"]
     try:
-        issue = reread(lambda: forge.load_issue(repo, number))
+        issue = forge.load_issue(repo, number)
         if (issue["repo"].lower(), issue["number"]) != (repo.lower(), number):
             return stopped(Halt.invalid_output, "foreign_repository: issue identity differs from the requested assignment.")
         app_filed = issue["author"].casefold() == BOT_LOGIN.casefold()
@@ -53,12 +53,12 @@ def admit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                 plan = plan.model_copy(update={"spec_history": {"settled": item.settled_rulings}})
                 review = review.model_copy(update={"settled_rulings": [ruling.record() for ruling in item.settled_rulings]})
         workspace.validate_origin(issue["repo"])
-        blockers = reread(lambda: forge.blockers(repo, number))
+        blockers = forge.blockers(repo, number)
         if detail := unmet_prerequisites(forge, repo, blockers, item, run.production_confirmation):
             # A later recheck can admit the issue once its prerequisites are satisfied.
             return {"stop": "blocked", "halt_detail": detail}
-        base = reread(lambda: forge.default_branch(repo))
-        pinned = workspace.pin_base(base, observe=reread)
+        base = forge.default_branch(repo)
+        pinned = workspace.pin_base(base, observe=reread_git)
         assert run.greens is not None
         pinned_contract, related = admitted(workspace, forge, repo, pinned, run.greens, run.check_log)
     except NotReady as exc:

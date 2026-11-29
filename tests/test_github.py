@@ -1,12 +1,12 @@
 import tests
 
+from github_transport_fixture import patch_github
+
 import json
 from pathlib import Path
 import subprocess
 import unittest
 from unittest.mock import call, patch
-
-from pydantic import ValidationError
 
 from foreman.redaction import redact
 from foreman.stage_output import spec_digest
@@ -29,7 +29,7 @@ VIEW_FIELDS = [
     "gh", "pr", "view", "--repo", REPO, "--json",
     "number,state,headRefOid,headRefName,baseRefName,baseRefOid,isCrossRepository,autoMergeRequest", "--",
 ]
-VIEW = [*VIEW_FIELDS, BRANCH]
+VIEW = [*VIEW_FIELDS[:-2], VIEW_FIELDS[-2] + ",body", "--", BRANCH]
 CONFIRM = [*VIEW_FIELDS, "12"]
 
 
@@ -135,7 +135,7 @@ class LiveForgeTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(LiveForge, "default_branch", return_value="main"))
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_variables_read_the_requested_repository(self, run):
         for stdout, variables in (
             ('[{"name":"REGION","value":"test"},{"name":"FOREMAN_MERGE_HOLD","value":"  Maintenance\\n"}]',
@@ -150,31 +150,31 @@ class LiveForgeTest(unittest.TestCase):
                     "gh", "variable", "list", "--repo", REPO, "--json", "name,value",
                 ])
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_variables_fail_closed_on_command_and_validation_errors(self, run):
         reason = "failed to get variables: HTTP 404: Not Found (https://api.github.com/repos/Example/Missing/actions/variables?per_page=100)"
         run.side_effect = [
             subprocess.CompletedProcess([], 1, "", reason),
             gh_result('[{"name":"FOREMAN_MERGE_HOLD","value":123}]'),
-            subprocess.TimeoutExpired(["gh", "variable", "list"], 30),
+            *[subprocess.TimeoutExpired(["gh", "variable", "list"], 30)] * 5,
         ]
         with self.assertRaises(VariablesUnreadable) as error:
             LiveForge().variables("Example/Missing")
-        self.assertEqual(str(error.exception), f"gh variable list (HTTP 404). {reason}")
+        self.assertEqual(str(error.exception), f"GET /repos/Example/Missing/actions/variables (HTTP 404). {reason}")
         self.assertIsInstance(error.exception.__cause__, CommandFailed)
-        with self.assertRaisesRegex(VariablesUnreadable, "Invalid ActionsVariables response"):
+        with self.assertRaisesRegex(VariablesUnreadable, "invalid ActionsVariables response"):
             LiveForge().variables(REPO)
-        with self.assertRaisesRegex(VariablesUnreadable, "gh variable list timed out"):
+        with self.assertRaisesRegex(VariablesUnreadable, f"GET /repos/{REPO}/actions/variables timed out"):
             LiveForge().variables(REPO)
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_app_variables_permission_denial_is_fail_closed(self, run):
-        with patch("foreman.github.credentials.environment", return_value={"GH_TOKEN": "synthetic"}):
+        with patch("foreman.github.credentials.token", return_value="synthetic"):
             run.return_value = subprocess.CompletedProcess([], 1, "", "HTTP 403")
             with self.assertRaisesRegex(VariablesUnreadable, "permission denied"):
                 LiveForge().variables(REPO)
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_load_issue_validates_labels_and_normalizes_an_empty_body(self, run):
         run.side_effect = [
             gh_result(json.dumps({"number": 8, "repository_url": f"https://api.github.com/repos/{REPO}",
@@ -188,21 +188,21 @@ class LiveForgeTest(unittest.TestCase):
                                                     "author": "octocat"})
         with self.assertRaises(ForgeError) as exc:
             forge.load_issue(REPO, 8)
-        self.assertIsInstance(exc.exception.__cause__, ValidationError)
+        self.assertEqual(exc.exception.status, 200)
 
-    @patch("foreman.github.subprocess.run")
-    def test_edit_labels_adds_and_removes_in_one_edit_and_keeps_other_labels(self, run):
+    @patch_github()
+    def test_edit_labels_sends_only_the_changed_labels(self, run):
         run.return_value = gh_result("")
         forge = LiveForge()
         forge.edit_labels("Example/Engine", 2, ["Ready"], [])
         self.assertEqual(run.call_args.args[0], ["gh", "issue", "edit", "2", "--repo", "Example/Engine", "--add-label", "Ready"])
         forge.edit_labels("Example/Engine", 2, ["Needs answer"], ["Ready", "Doing"])
-        self.assertEqual(run.call_args.args[0], ["gh", "issue", "edit", "2", "--repo", "Example/Engine",
-                                                 "--add-label", "Needs answer", "--remove-label", "Ready,Doing"])
+        self.assertEqual([entry.args[0][6:] for entry in run.call_args_list[1:]],
+                         [["--add-label", "Needs answer"], ["--remove-label", "Ready"], ["--remove-label", "Doing"]])
         forge.edit_labels("Example/Engine", 2, [], ["Doing"])
         self.assertEqual(run.call_args.args[0], ["gh", "issue", "edit", "2", "--repo", "Example/Engine", "--remove-label", "Doing"])
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_ensure_label_creates_only_a_missing_label(self, run):
         read = ["gh", "api", "repos/Example/Engine/labels/Needs%20answer"]
         create = ["gh", "api", "repos/Example/Engine/labels", "--method", "POST", "-f", "name=Needs answer", "-f", "color=d93f0b"]
@@ -218,10 +218,10 @@ class LiveForgeTest(unittest.TestCase):
                 LiveForge().ensure_label("Example/Engine", "Needs answer", "d93f0b")
                 self.assertEqual([entry.args[0] for entry in run.call_args_list], commands)
         run.side_effect = [subprocess.CompletedProcess([], 1, "", "gh: Forbidden (HTTP 403)")]
-        with self.assertRaises(CommandFailed):
+        with self.assertRaisesRegex(ForgeError, "HTTP 403"):
             LiveForge().ensure_label("Example/Engine", "Doing", "1d76db")
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_upsert_comment_converges_foreman_own_status_comment(self, run):
         marker, head, token = "<!-- foreman status -->", "4f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d", "ghp_" + "A" * 36
         # Full redaction would wipe a real SHA, so a fact keeps it while credentials are still removed.
@@ -243,7 +243,7 @@ class LiveForgeTest(unittest.TestCase):
                                                             marker=marker), 7 if writes == [post] else 6)
                 self.assertEqual([entry.args[0] for entry in run.call_args_list], [read, *writes])
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_create_issue_parses_the_number_and_passes_literal_fields(self, run):
         run.side_effect = [
             gh_result('{"number":42,"html_url":"https://github.com/Example/Target/issues/42"}'),
@@ -255,12 +255,12 @@ class LiveForgeTest(unittest.TestCase):
             "gh", "api", "repos/Example/Target/issues", "--method", "POST", "-f", "title=Plan {repo}",
             "-f", "body=@draft", "-f", "labels[]=slice", "-f", "labels[]=Ready",
         ])
-        self.assertIsNone(run.call_args.kwargs["timeout"])
+        self.assertEqual(run.call_args.kwargs["timeout"], 30)
         with self.assertRaises(ForgeError):
             forge.create_issue(REPO, "Plan", "", [], marker="")
-        self.assertIsNone(run.call_args.kwargs["timeout"])
+        self.assertEqual(run.call_args.kwargs["timeout"], 30)
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_sub_issues_flattens_pages_preserving_global_ids(self, run):
         run.return_value = gh_result((GITHUB_FIXTURES / "sub-issues.json").read_text())
         children = LiveForge().sub_issues(REPO, 8)
@@ -274,7 +274,7 @@ class LiveForgeTest(unittest.TestCase):
             "gh", "api", f"repos/{REPO}/issues/8/sub_issues?per_page=100", "--paginate", "--slurp",
         ])
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_parent_issue_only_normalizes_the_captured_no_parent_error(self, run):
         linked = (GITHUB_FIXTURES / "linked-issue.json").read_text()
         no_parent = json.loads((GITHUB_FIXTURES / "no-parent.json").read_text())
@@ -296,10 +296,10 @@ class LiveForgeTest(unittest.TestCase):
                 with self.assertRaises(ForgeError):
                     forge.parent_issue(REPO, 1349)
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_as_the_app_an_issue_with_no_parent_reads_as_none_and_a_bare_not_found_as_scope_denied(self, run):
         no_parent = json.loads((GITHUB_FIXTURES / "no-parent.json").read_text())
-        with patch("foreman.github.credentials.environment", return_value={"GH_TOKEN": "synthetic"}):
+        with patch("foreman.github.credentials.token", return_value="synthetic"):
             run.return_value = subprocess.CompletedProcess(
                 [], 1, json.dumps(no_parent), f"gh: {no_parent['message']} (HTTP {no_parent['status']})\n")
             self.assertIsNone(LiveForge().parent_issue(REPO, 1349))
@@ -308,7 +308,7 @@ class LiveForgeTest(unittest.TestCase):
                 LiveForge().parent_issue(REPO, 1349)
             self.assertEqual(denied.exception.status, 404)
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_add_sub_issue_resolves_the_child_id_before_posting_without_reparenting(self, run):
         response = (GITHUB_FIXTURES / "linked-issue.json").read_text()
         run.side_effect = [gh_result(response), gh_result(response)]
@@ -318,7 +318,7 @@ class LiveForgeTest(unittest.TestCase):
             ["gh", "api", f"repos/{REPO}/issues/8/sub_issues", "--method", "POST", "-F", "sub_issue_id=1"],
         ])
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_add_sub_issue_does_not_write_after_a_failed_identity_read(self, run):
         for result in (subprocess.CompletedProcess([], 1, "", "gh: Forbidden (HTTP 403)"),
                        gh_result('{"id":"1347"}')):
@@ -329,7 +329,7 @@ class LiveForgeTest(unittest.TestCase):
                     LiveForge().add_sub_issue(REPO, 8, 1347)
                 run.assert_called_once()
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_update_issue_body_patches_literal_redacted_text(self, run):
         run.return_value = gh_result((GITHUB_FIXTURES / "linked-issue.json").read_text())
         secret = "ghp_" + "a" * 36
@@ -343,7 +343,7 @@ class LiveForgeTest(unittest.TestCase):
         with self.assertRaises(ForgeError):
             LiveForge().update_issue_body(REPO, 8, "Changed")
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_marked_issues_reads_all_states_and_pages_without_pull_requests(self, run):
         run.return_value = gh_result((GITHUB_FIXTURES / "marked-issues.json").read_text())
         forge = LiveForge()
@@ -354,7 +354,7 @@ class LiveForgeTest(unittest.TestCase):
         ])
         self.assertEqual(forge.marked_issues(REPO, "<!-- absent -->"), [])
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_relationship_and_marker_reads_reject_malformed_or_failed_responses(self, run):
         forge = LiveForge()
         for read, payload in ((lambda: forge.parent_issue(REPO, 8), "null"),
@@ -370,7 +370,7 @@ class LiveForgeTest(unittest.TestCase):
                 read()
             run.side_effect = None
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_issue_comment_records_preserve_the_second_page_marker_and_a_null_body(self, run):
         run.return_value = gh_result((GITHUB_FIXTURES / "issue-comments.json").read_text())
         records = LiveForge().issue_comment_records(REPO, 1347)
@@ -380,7 +380,7 @@ class LiveForgeTest(unittest.TestCase):
             "gh", "api", f"repos/{REPO}/issues/1347/comments?per_page=100", "--paginate", "--slurp",
         ])
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_issue_comment_records_are_empty_after_successful_empty_reads(self, run):
         forge = LiveForge()
         for payload in ('[]', '[[]]', '[[], []]'):
@@ -388,7 +388,7 @@ class LiveForgeTest(unittest.TestCase):
                 run.return_value = gh_result(payload)
                 self.assertEqual(forge.issue_comment_records(REPO, 8), [])
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_issue_comment_records_reject_failed_or_malformed_responses(self, run):
         forge = LiveForge()
         for result in (
@@ -408,7 +408,7 @@ class LiveForgeTest(unittest.TestCase):
                 with self.assertRaises(ForgeError):
                     forge.issue_comment_records(REPO, 8)
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_comment_issue_posts_literal_body_and_redacts_secrets(self, run):
         run.return_value = gh_result((GITHUB_FIXTURES / "created-comment.json").read_text())
         forge = LiveForge()
@@ -429,7 +429,7 @@ class LiveForgeTest(unittest.TestCase):
         with self.assertRaises(ForgeError):
             forge.comment_issue(REPO, 48, "Me too", marker="")
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_foreman_markers_are_written_verbatim_while_the_content_is_redacted(self, run):
         # A marker's digest looks like a secret; redacting it would leave the write unfindable (engine #1048).
         marker = f"<!-- foreman slice {spec_digest([REPO.lower(), 8, 'Child'])} -->"
@@ -442,7 +442,7 @@ class LiveForgeTest(unittest.TestCase):
         forge.comment_issue(REPO, 8, f"answer {token}", marker=marker)
         self.assertIn(f"body=answer [redacted:GitHub Token]\n\n{marker}", run.call_args.args[0])
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_issue_transport_errors_leave_the_boundary_as_forge_errors(self, run):
         stderr = "gh: Not Found (HTTP 404)"
         run.return_value = subprocess.CompletedProcess([], 1, "", stderr)
@@ -450,7 +450,7 @@ class LiveForgeTest(unittest.TestCase):
             LiveForge().load_issue(REPO, 8)
         self.assertNotIsInstance(error.exception, MergeNotArmed)
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_native_blockers_use_github_issue_ids_and_read_every_page(self, run):
         blocker = {"id": 643, "number": 9, "title": "Build items",
                    "repository_url": f"https://api.github.com/repos/{REPO}",
@@ -470,7 +470,7 @@ class LiveForgeTest(unittest.TestCase):
         with self.assertRaises(ForgeError):
             forge.blockers(REPO, 8)
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_review_write_redacts_synthetic_secrets_before_json_encoding(self, run):
         synthetic_token = "ghp_" + "a" * 36
         run.side_effect = [pr_result(), pr_result(), gh_result("[[]]"), gh_result(json.dumps({"id": 1, "state": "COMMENTED", "commit_id": PR["headRefOid"], "body": "posted"}))]
@@ -487,7 +487,7 @@ class LiveForgeTest(unittest.TestCase):
         self.assertEqual(payload["comments"][0]["body"],
                          'Synthetic password="[redacted:Secret Keyword]" and abc [redacted:GitHub Token]')
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_posts_the_review_and_inline_comments_for_the_verified_head(self, run):
         unrelated = {"id": 9, "state": "COMMENTED", "commit_id": None, "body": "Another author"}
         run.side_effect = [pr_result(), pr_result(PR, CONFIRM), gh_result(json.dumps([[unrelated]])),
@@ -504,7 +504,7 @@ class LiveForgeTest(unittest.TestCase):
             "commit_id": HEAD.upper(), "event": "COMMENT", "body": "Longer review detail.\n\n<!-- foreman-review:run:1:head -->", "comments": comments,
         })
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_review_does_not_post_if_the_pull_request_changes(self, run):
         for field, value in (("state", "CLOSED"), ("baseRefName", "release"), ("headRefOid", "d" * 40), ("baseRefOid", "c" * 40)):
             with self.subTest(field=field, value=value):
@@ -519,29 +519,21 @@ class LiveForgeTest(unittest.TestCase):
                     self.assertEqual(failure.exception.head, value if field == "headRefOid" else None)
                 self.assertEqual([invocation.args[0] for invocation in run.call_args_list], [VIEW, CONFIRM])
 
-    @patch("foreman.github.subprocess.run")
-    def test_review_timeout_reconciles_receipt_without_duplicate_post(self, run):
+    @patch_github()
+    def test_review_timeout_adopts_a_visible_receipt_without_duplicate_post(self, run):
         posted = {"id": 42, "state": "COMMENTED", "commit_id": PR["headRefOid"],
                   "body": "Graph verdict: changes.\n\n<!-- foreman-review:run:2:head -->"}
-        for visible in (True, False):
-            with self.subTest(visible=visible), patch("foreman.github.sleep") as sleep:
-                run.reset_mock()
-                run.side_effect = [pr_result(), pr_result(), gh_result("[[]]"),
-                    subprocess.TimeoutExpired(["gh", "api"], 30), gh_result("[[]]"),
-                    gh_result(json.dumps([[posted]] if visible else [[]]))]
-                forge = LiveForge()
-                target = forge.review_target(REPO, 8, BRANCH, HEAD)
-                if visible:
-                    receipt = forge.post_review(REPO, target, "Graph verdict: changes.", [], marker="run:2:head")
-                    self.assertEqual(receipt, {k: posted[k] for k in ("id", "state", "commit_id")})
-                else:
-                    with self.assertRaises(CommandTimedOut):
-                        forge.post_review(REPO, target, "Graph verdict: changes.", [], marker="run:2:head")
-                sleep.assert_called_once_with(30)
-                self.assertEqual(run.call_count, 6)
-                self.assertEqual(sum("POST" in c.args[0] for c in run.call_args_list), 1)
+        timeout = subprocess.TimeoutExpired(["gh", "api"], 30)
+        with patch("foreman.github_http.sleep") as sleep:
+            run.side_effect = [pr_result(), pr_result(), gh_result("[[]]"), timeout, gh_result(json.dumps([[posted]]))]
+            forge = LiveForge()
+            target = forge.review_target(REPO, 8, BRANCH, HEAD)
+            receipt = forge.post_review(REPO, target, "Graph verdict: changes.", [], marker="run:2:head")
+        self.assertEqual(receipt, {k: posted[k] for k in ("id", "state", "commit_id")})
+        sleep.assert_called_once_with(2)
+        self.assertEqual(sum("POST" in c.args[0] for c in run.call_args_list), 1)
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_marked_review_with_null_commit_is_rejected(self, run):
         marked = {"id": 42, "state": "COMMENTED", "commit_id": None,
                   "body": "<!-- foreman-review:run:2:head -->"}
@@ -551,7 +543,7 @@ class LiveForgeTest(unittest.TestCase):
         with self.assertRaises(ForgeError):
             forge.post_review(REPO, target, "Graph verdict: changes.", [], marker="run:2:head")
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_review_permission_rejection_and_invalid_receipt_fail_closed(self, run):
         for response in (subprocess.CompletedProcess([], 403, "", "Forbidden"),
                          gh_result(json.dumps({"id": 1, "state": "APPROVED", "commit_id": HEAD, "body": "bad"}))):
@@ -561,7 +553,7 @@ class LiveForgeTest(unittest.TestCase):
             with self.assertRaises(ForgeError):
                 forge.post_review(REPO, target, "Graph verdict: approve.", [], marker="run:1:head")
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_rejects_pull_requests_that_fail_a_merge_check(self, run):
         for field, value, reason in (
             ("state", "CLOSED", "pull request is not open"),
@@ -577,7 +569,7 @@ class LiveForgeTest(unittest.TestCase):
                     LiveForge().review_target(REPO, 8, BRANCH, HEAD)
                 self.assertEqual([invocation.args[0] for invocation in run.call_args_list], [VIEW])
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_invalid_pull_request_output_fails_before_the_merge(self, run):
         for stdout in (
             "{", "[]", json.dumps({key: value for key, value in PR.items() if key != "baseRefName"}),
@@ -586,25 +578,25 @@ class LiveForgeTest(unittest.TestCase):
             with self.subTest(stdout=stdout):
                 run.reset_mock()
                 run.side_effect = [subprocess.CompletedProcess(VIEW, 0, stdout, "")]
-                with self.assertRaisesRegex(ForgeError, "Invalid PullRequest response") as exc:
+                with self.assertRaisesRegex(ForgeError, "invalid .* response") as exc:
                     LiveForge().review_target(REPO, 8, BRANCH, HEAD)
-                self.assertIsInstance(exc.exception.__cause__, ValidationError)
+                self.assertEqual(exc.exception.status, 200)
                 self.assertEqual([invocation.args[0] for invocation in run.call_args_list], [VIEW])
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_pr_lookup_errors_stop_before_any_merge(self, run):
         for branch, reason in (
             ("37-local-only", 'no pull requests found for branch "37-local-only"'),
             (BRANCH, "HTTP 401: Bad credentials (https://api.github.com/graphql)"),
         ):
             with self.subTest(reason=reason):
-                view = [*VIEW_FIELDS, branch]
+                view = [*VIEW[:-1], branch]
                 run.reset_mock()
                 run.side_effect = [
                     subprocess.CompletedProcess(view, 1, "", reason + "\n"),
                 ]
                 with self.assertRaises(ForgeError) as exc:
                     LiveForge().review_target(REPO, 8, branch, HEAD)
-                self.assertTrue(str(exc.exception).startswith("gh pr view (HTTP "))
-                self.assertIn(reason, str(exc.exception))
+                self.assertRegex(str(exc.exception), "GraphQL pullRequestForBranch|No pull request found")
+                self.assertIn(branch if reason.startswith("no pull requests") else reason, str(exc.exception))
                 self.assertEqual([invocation.args[0] for invocation in run.call_args_list], [view])

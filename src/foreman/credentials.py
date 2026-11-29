@@ -1,24 +1,20 @@
 """Studio-owned, repository-scoped GitHub App credentials."""
 
-from collections.abc import Generator
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
-from html import unescape
-import json
 import os
 from pathlib import Path
 import re
 import subprocess
 from threading import Lock
 import time
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from typing import TypeVar
 
 import jwt
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, SecretStr, ValidationError
 
-from foreman.redaction import redact
+from foreman.github_http import COMMAND_TIMEOUT as COMMAND_TIMEOUT
+from foreman.github_http import CommandFailed, request, retry_read
 
 
 class CredentialFailure(RuntimeError):
@@ -37,7 +33,6 @@ class Unanswered(CredentialFailure):
     """GitHub gave no usable answer to the App's token request. The host's key and settings may be fine."""
 
 
-COMMAND_TIMEOUT = 30
 TOKEN_MARGIN = COMMAND_TIMEOUT + 30
 UNAVAILABLE = "App credential unavailable. Check Studio connectivity and key configuration, then resume."
 
@@ -47,13 +42,6 @@ def failure(status: int, rate_limited: bool = False) -> str:
              422: "installation or repository scope denied", 429: "rate limit"}
     kind = "rate limit" if rate_limited and status in {403, 429} else kinds.get(status)
     return UNAVAILABLE if kind is None else f"App credentials: {kind}. Restore App access, then resume the same run."
-
-
-def html_error(text: str) -> str | None:
-    if not re.search(r"<!doctype\s+html\b|<html\b", text, re.I):
-        return None
-    title = re.search(r"<title\b[^>]*>([^<]*)</title\s*>", text, re.I)
-    return f"Unexpected HTML response ({' '.join(unescape(title[1]).split())[:200]})." if title else "Unexpected HTML response."
 
 
 class Subscription(BaseModel):
@@ -97,6 +85,10 @@ class AppCredentials:
             self._entries.clear()
 
     def environment(self, repo: str) -> dict[str, str] | None:
+        token = self.token(repo)
+        return command_environment(token) if token is not None else None
+
+    def token(self, repo: str) -> str | None:
         if (app := self._app(repo)) is None:
             return None
         with self._lock:
@@ -104,18 +96,13 @@ class AppCredentials:
         with entry.lock:
             token = entry.token
             if token is None or token.expires_at.timestamp() <= time.time() + TOKEN_MARGIN:
-                headers = _signed(*app)
-                request = Request(
-                    f"https://api.github.com/app/installations/{_installation(repo, headers).id}/access_tokens",
-                    data=json.dumps({"repositories": [repo.split('/')[1]]}).encode(), headers=headers,
-                )
-                with _answered(request):
-                    with urlopen(request, timeout=15) as response:
-                        token = _Token.model_validate_json(response.read())
-                    if token.expires_at.timestamp() <= time.time() + TOKEN_MARGIN:
-                        raise CredentialFailure("App returned an expired credential. Restore App access and resume.")
-                    entry.token = token
-        return command_environment(token.token.get_secret_value())
+                signed = _signed(*app)
+                path = f"app/installations/{_installation(repo, signed).id}/access_tokens"
+                token = _authenticated(_Token, "POST", path, signed, {"repositories": [repo.split("/")[1]]})
+                if token.expires_at.timestamp() <= time.time() + TOKEN_MARGIN:
+                    raise CredentialFailure("App returned an expired credential. Restore App access and resume.")
+                entry.token = token
+        return token.token.get_secret_value()
 
     def subscription(self, repo: str) -> Subscription | None:
         """The App's installation on the repository as GitHub reports it now, or None on a host that has no App."""
@@ -135,8 +122,8 @@ class AppCredentials:
         return app, os.environ.get("FOREMAN_APP_KEY_PATH", "~/.config/bookout-foreman/app.pem")
 
 
-def _signed(app: str, key_path: str) -> dict[str, str]:
-    """GitHub's headers for a request made as the App itself, signed with its private key."""
+def _signed(app: str, key_path: str) -> str:
+    """A JWT for the App itself, signed with its private key."""
     try:
         key = Path(key_path).expanduser()
         if key.stat().st_mode & 0o077:
@@ -147,42 +134,39 @@ def _signed(app: str, key_path: str) -> dict[str, str]:
         raise
     except Exception:
         raise CredentialFailure(UNAVAILABLE) from None
-    return {"Authorization": f"Bearer {signed}", "Accept": "application/vnd.github+json"}
+    return signed
 
 
-def _installation(repo: str, headers: dict[str, str]) -> _Installation:
+def _installation(repo: str, signed: str) -> _Installation:
     """The installation that covers this repository, on an organization or a personal account."""
-    request = Request(f"https://api.github.com/repos/{repo}/installation", headers=headers)
     try:
-        with _answered(request):
-            with urlopen(request, timeout=15) as response:
-                return _Installation.model_validate_json(response.read())
+        return _authenticated(_Installation, "GET", f"repos/{repo}/installation", signed)
     except CredentialFailure as exc:
         if exc.status == 404:
             raise NotInstalled(f"{exc} The App is not installed on {repo}. Install it on that account, then resume.", 404) from None
         raise
 
 
-@contextmanager
-def _answered(request: Request) -> Generator[None]:
-    """GitHub's refusal keeps its status, and no answer at all is Unanswered."""
+Model = TypeVar("Model", bound=BaseModel)
+
+
+def _authenticated(model: type[Model], method: str, path: str, signed: str,
+                                    payload: object = None) -> Model:
+    def send():
+        return request(method, path, token=signed, payload=payload)
+
     try:
-        yield
-    except CredentialFailure:
-        raise
-    except HTTPError as exc:
-        limited = exc.headers.get("X-RateLimit-Remaining") == "0" or bool(exc.headers.get("Retry-After"))
-        operation = f"{request.get_method()} {request.selector}"
-        detail = None
-        if exc.headers.get("Content-Type", "").lower().startswith("text/html"):
-            try:
-                detail = html_error(exc.read(8192).decode(errors="replace"))
-            except OSError:
-                pass
-        message = redact(f"{operation} (HTTP {exc.code}). {detail or failure(exc.code, limited)}", credentials_only=True)
-        raise CredentialFailure(message, exc.code, rate_limited=limited) from None
-    except Exception:
-        raise Unanswered(f"{request.get_method()} {request.selector}. GitHub gave no answer. Resume once GitHub answers.") from None
+        response = retry_read(send) if method == "GET" else send()
+    except CommandFailed as exc:
+        if exc.status is None and exc.unanswered:
+            raise Unanswered(str(exc)) from None
+        detail = f" {failure(exc.status, exc.rate_limited)}" if exc.status is not None else ""
+        raise CredentialFailure(f"{exc}{detail}", exc.status, rate_limited=exc.rate_limited) from None
+    try:
+        return model.model_validate_json(response.content)
+    except ValidationError:
+        raise CredentialFailure(f"{method} /{path} (HTTP {response.status_code}). Invalid App credential response.",
+                                response.status_code) from None
 
 
 credentials = AppCredentials()

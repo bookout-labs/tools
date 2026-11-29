@@ -1,6 +1,10 @@
 """Doctor's quick requirements, its command, and admission reading the contract at the pinned base (target.yaml target_contract, doctor)."""
 import tests
 
+import httpx
+
+from github_transport_fixture import patch_github
+
 import contextlib
 import hashlib
 import io
@@ -397,17 +401,15 @@ class QuickCheckTest(unittest.TestCase):
         key.chmod(0o600)
         urls = []
 
-        def respond(request, timeout):
-            urls.append(request.full_url)
-            response = MagicMock()
-            response.__enter__.return_value.read.return_value = json.dumps(
-                {"id": 2, "events": ["issues", "status"], "permissions": {"issues": "write", "statuses": "read"}}).encode()
-            return response
+        def respond(method, path, **kwargs):
+            urls.append((method, path))
+            return httpx.Response(200, json={"id": 2, "events": ["issues", "status"],
+                                             "permissions": {"issues": "write", "statuses": "read"}})
         with patch.dict(os.environ, {"FOREMAN_APP_ID": "1", "FOREMAN_APP_KEY_PATH": str(key)}), \
-                patch("foreman.credentials.urlopen", side_effect=respond):
+                patch("foreman.credentials.request", side_effect=respond):
             self.assertEqual(LiveForge().app_subscription("Example/Engine"),
                              Subscription(events=frozenset({"issues", "status"}), permissions={"issues": "write", "statuses": "read"}))
-        self.assertEqual(urls, ["https://api.github.com/repos/Example/Engine/installation"])
+        self.assertEqual(urls, [("GET", "repos/Example/Engine/installation")])
         with patch("foreman.github.credentials.subscription", side_effect=Unanswered("no answer")), self.assertRaises(ForgeError):
             LiveForge().app_subscription("Example/Engine")
         with patch("foreman.github.credentials.subscription", side_effect=CredentialFailure("App credentials: permission denied.", 403)), \
@@ -419,17 +421,17 @@ class QuickCheckTest(unittest.TestCase):
         answers = (({"return_value": None}, "unconfigured"), ({"side_effect": NotInstalled("not installed")}, "not_installed"),
                    ({"return_value": {"GH_TOKEN": "synthetic"}}, "installed"))
         for effect, installation in answers:
-            with self.subTest(installation), patch("foreman.github.credentials.environment", **effect):
+            with self.subTest(installation), patch("foreman.github.credentials.token", **effect):
                 self.assertEqual(LiveForge().app_installation("Example/Engine"), installation)
         # GitHub's answer to the token request keeps its status. No answer at all is a ForgeError without one.
-        with patch("foreman.github.credentials.environment", side_effect=CredentialFailure("App credentials: rate limit.", 403, rate_limited=True)), \
+        with patch("foreman.github.credentials.token", side_effect=CredentialFailure("App credentials: rate limit.", 403, rate_limited=True)), \
                 self.assertRaises(ForgeError) as answered:
             LiveForge().app_installation("Example/Engine")
         self.assertEqual((answered.exception.status, answered.exception.answer), (403, "answered HTTP 403 for its rate limit"))
-        with patch("foreman.github.credentials.environment", side_effect=Unanswered("no answer")), self.assertRaises(ForgeError) as answered:
+        with patch("foreman.github.credentials.token", side_effect=Unanswered("no answer")), self.assertRaises(ForgeError) as answered:
             LiveForge().app_installation("Example/Engine")
         self.assertEqual(answered.exception.answer, "gave no answer")
-        with patch("foreman.github.credentials.environment", side_effect=CredentialFailure("App key must have owner-only permissions.")), \
+        with patch("foreman.github.credentials.token", side_effect=CredentialFailure("App key must have owner-only permissions.")), \
                 self.assertRaisesRegex(CredentialFailure, "owner-only"):
             LiveForge().app_installation("Example/Engine")
         github = FakeGitHub()
@@ -438,10 +440,10 @@ class QuickCheckTest(unittest.TestCase):
             repository(github, "Example/Engine")
         self.assertEqual(raised.exception.requirement, QUICK[0])
 
-    def test_a_rate_limit_answer_without_a_status_is_reported_as_the_rate_limit(self):
+    def test_a_rate_limit_answer_preserves_the_http_status(self):
         github = FakeGitHub()
-        with patch("foreman.github.credentials.environment", return_value={"GH_TOKEN": "synthetic"}), \
-                patch("foreman.github.subprocess.run", return_value=subprocess.CompletedProcess([], 1, "", "GraphQL: API rate limit exceeded for installation ID 1")):
+        with patch("foreman.github.credentials.token", return_value="synthetic"), \
+                patch_github(return_value=subprocess.CompletedProcess([], 1, "", "GraphQL: API rate limit exceeded for installation ID 1")):
             failed = ForgeError("unread")
             try:
                 LiveForge().default_branch("Example/Engine")
@@ -450,7 +452,7 @@ class QuickCheckTest(unittest.TestCase):
         with patch.object(github, "default_branch", side_effect=failed), self.assertRaises(ReadFailed) as raised:
             repository(github, "Example/Engine")
         self.assertEqual(str(raised.exception), "The read of Example/Engine's default branch, for the requirement \"a merge queue ruleset "
-                                                "protects the base branch\", failed because GitHub answered with its rate limit.")
+                                                "protects the base branch\", failed because GitHub answered HTTP 403 for its rate limit.")
 
     def test_a_stop_waiting_in_a_repository_that_is_not_ready_gives_not_ready_and_a_new_ready_starts_the_run(self):
         checkpoint = self.root / "runs.sqlite3"
@@ -735,8 +737,8 @@ class LoginWriteAccessTest(unittest.TestCase):
 
         def permission(repo, read_login):
             reads.append(read_login)
-            with patch("foreman.github.credentials.environment", return_value={"GH_TOKEN": "synthetic"}), \
-                    patch("foreman.github.subprocess.run", return_value=subprocess.CompletedProcess(
+            with patch("foreman.github.credentials.token", return_value="synthetic"), \
+                    patch_github(return_value=subprocess.CompletedProcess(
                         [], answer["exit"], json.dumps(answer["stdout"]), answer["stderr"])):
                 return LiveForge().permission(repo, read_login)
         github.permission = permission
@@ -768,8 +770,8 @@ class LoginWriteAccessTest(unittest.TestCase):
 
     def test_an_account_that_can_write_passes(self):
         answer = PERMISSIONS["owner"]
-        with patch("foreman.github.credentials.environment", return_value={"GH_TOKEN": "synthetic"}), \
-                patch("foreman.github.subprocess.run", return_value=subprocess.CompletedProcess([], 0, json.dumps(answer["stdout"]), "")) as gh:
+        with patch("foreman.github.credentials.token", return_value="synthetic"), \
+                patch_github(return_value=subprocess.CompletedProcess([], 0, json.dumps(answer["stdout"]), "")) as gh:
             self.assertEqual(LiveForge().permission("bookout-labs/foreman-smoke", "fixture-owner"), "admin")
         self.assertEqual(gh.call_args.args[0], ["gh", "api", "repos/bookout-labs/foreman-smoke/collaborators/fixture-owner/permission"])
         github = FakeGitHub()

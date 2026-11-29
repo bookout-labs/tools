@@ -1,12 +1,14 @@
 """GitHub ownership and process exclusion for smoke fixtures."""
 
+from collections.abc import Generator
 from contextlib import contextmanager
 import fcntl
+import os
 import re
-from collections.abc import Generator
+import subprocess
 from uuid import uuid4
 
-from foreman.github import BOT_LOGIN, READY_LABEL, ForgeError, LiveForge, SmokeIssue, human_gh
+from foreman.github import BOT_LOGIN, READY_LABEL, ForgeError, LiveForge, SmokeIssue
 from foreman.state import checkpoint_store
 
 _RUN = re.compile(r"<!-- foreman-smoke-run: [0-9a-f]{4}(?:-[0-9a-f]{4}){7} -->")
@@ -67,6 +69,13 @@ def create_smoke_issue(forge: LiveForge, repo: str) -> int:
         if len(matches) == 1:
             return matches[0]
         raise
+
+
+def human_gh(args: list[str]) -> subprocess.CompletedProcess[str]:
+    """Use the human's stored session for the smoke's human-owned Ready event."""
+    token_variables = {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
+    environment = {name: value for name, value in os.environ.items() if name not in token_variables}
+    return subprocess.run(["gh", *args], env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
 
 
 class HumanSessionMissing(Exception):

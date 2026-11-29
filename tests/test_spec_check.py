@@ -134,8 +134,8 @@ class SpecCheckTests(unittest.TestCase):
                 commands = []
                 result = run_delivery(handler, repo="org/repo", request=request, config=config, scratch=scratch,
                                       checkout=root, commands=commands)
-                publish, = (command for command in commands if command[:3] == ["gh", "pr", "create"])
-                self.assertEqual(summary in publish[publish.index("--body") + 1], not blocks)
+                publish, = (command for command in commands if command[:2] == ["POST", "/repos/org/repo/pulls"])
+                self.assertEqual(summary in json.loads(publish[2])["body"], not blocks)
                 rounds = SpecHistory.model_validate(result["plan"].spec_history).rounds
                 expected = ["triage", "spec", "spec_check", "spec_check"] + (["spec", "spec_check"] if blocks else [])
                 self.assertEqual(nodes[:len(expected) + 1], [*expected, "implement"])

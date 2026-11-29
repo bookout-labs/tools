@@ -73,16 +73,8 @@ dry run: git commit -m '<issue>: Board saves a move
 
 Co-Authored-By: gpt-6.2-sol-high <noreply@openai.com>'
 dry run: git push --no-follow-tags origin 'refs/heads/<issue>-board-saves-a-move-0a1b2c3d:refs/heads/<issue>-board-saves-a-move-0a1b2c3d'
-dry run: gh pr create --repo DoctorCRE/doctorcre-engine --base '<default-branch>' --head '<issue>-board-saves-a-move-0a1b2c3d' --title 'Board saves a move' --body 'Closes #<issue>'
-dry run: gh pr comment 1 --repo DoctorCRE/doctorcre-engine --body 'Verify evidence.
-
-- passed: A move is stored.
-  Observed: The scripted drive used the change.
-  Evidence: captures/scripted.txt
-
-Tested head: <sha>.
-
-<!-- foreman-verify:0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d:1:<sha>:[redacted:Hex High Entropy String] -->'
+dry run: POST /repos/DoctorCRE/doctorcre-engine/pulls '{"head": "<issue>-board-saves-a-move-0a1b2c3d", "base": "<default-branch>", "title": "Board saves a move", "body": "Closes #<issue>"}'
+dry run: POST /repos/DoctorCRE/doctorcre-engine/issues/1/comments '{"body": "Verify evidence.\\n\\n- passed: A move is stored.\\n  Observed: The scripted drive used the change.\\n  Evidence: captures/scripted.txt\\n\\nTested head: <sha>.\\n\\n<!-- foreman-verify:0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d:1:<sha>:[redacted:Hex High Entropy String] -->"}'
 triage.admit
 triage.route claude-opus-5-5-high
 spec.validate
@@ -101,7 +93,7 @@ review.route
 merge.arm
 merge.observe
 check npm run check
-merge skipped (dry run): gh api graphql -f 'query=mutation($id:ID!, $head:GitObjectID!) { enablePullRequestAutoMerge(input:{pullRequestId:$id, expectedHeadOid:$head}) { clientMutationId } }' -f 'id=<node-id>' -f 'head=<sha>'
+merge skipped (dry run): POST /graphql '{"query": "mutation enablePullRequestAutoMerge($id:ID!, $head:GitObjectID!) {\\n  enablePullRequestAutoMerge(input:{pullRequestId:$id, expectedHeadOid:$head}) { clientMutationId }\\n}", "variables": {"id": "<node-id>", "head": "<sha>"}}'
 done merge_pending
 PR #1 at <sha>: dry run, so Foreman did not arm it. Waiting for GitHub to report the merge.
 """)

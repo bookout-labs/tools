@@ -1,6 +1,8 @@
 """Redaction behavior and the permitted output boundaries."""
 import tests
 
+from github_transport_fixture import patch_github
+
 import ast
 import json
 from collections import Counter
@@ -91,7 +93,7 @@ class RedactionTest(unittest.TestCase):
                     self.assertTrue(patterns, "The pinned detector no longer exposes its denylist.")
                     self.assertTrue(all(isinstance(pattern, Pattern) for pattern in patterns))
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_issue_write_redacts_every_plugin_kind_inside_a_slice_field(self, gh):
         gh.return_value = subprocess.CompletedProcess([], 0, '{"number":42}', "")
         for kind, (secret, surrounding) in SYNTHETIC_CASES.items():
@@ -117,7 +119,7 @@ class RedactionTest(unittest.TestCase):
                     self.assertNotIn(secret, written)
                 self.assertNotIn(secret, "\n".join(argv))
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_write_redacts_labels_and_ignores_source_allowlist_comments(self, gh):
         gh.return_value = subprocess.CompletedProcess([], 0, '{"number":42}', "")
         body = f"{SYNTHETIC_GITHUB} # pragma: allowlist secret"
@@ -134,7 +136,7 @@ class RedactionTest(unittest.TestCase):
             'Synthetic abc before password="[redacted:Secret Keyword]" and abc after',
         )
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_issue_write_redacts_repeated_keyword_matches_on_one_line(self, gh):
         gh.return_value = subprocess.CompletedProcess([], 0, '{"number":42}', "")
         body = 'password="synthetic-aaaa" password="synthetic-bbbb"'
@@ -144,7 +146,7 @@ class RedactionTest(unittest.TestCase):
             gh.call_args.args[0],
         )
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_redaction_preserves_the_slice_json_delimiters(self, gh):
         gh.return_value = subprocess.CompletedProcess([], 0, '{"number":42}', "")
         token = "npm_" + "a" * 36
@@ -186,7 +188,7 @@ class RedactionTest(unittest.TestCase):
         block = "-----BEGIN " + "PRIVATE KEY-----\nx\n\nDependencies:\nNone"
         self.assertEqual(redact(block), "[redacted:Private Key]\n\nDependencies:\nNone")
 
-    @patch("foreman.github.subprocess.run")
+    @patch_github()
     def test_commit_sha_is_preserved_in_live_and_dry_merge_arguments(self, gh):
         from test_merge_receipt import OBSERVATION, SNAPSHOT, QUEUED, REPO, BRANCH
         observation = OBSERVATION.model_copy(deep=True)
@@ -251,7 +253,9 @@ class RedactionTest(unittest.TestCase):
 
             visit(tree)
         self.assertEqual(references, {
-            ("credentials.py", "_answered"): 1,
+            ("github_http.py", "response_detail"): 1,
+            ("github_http.py", "response_error"): 1,
+            ("github_http.py", "request"): 1,
             ("check_output.py", "CheckOutput.__call__"): 1,
             ("dispatch.py", "DispatchRun.clean.scrub"): 1,
             ("cli.py", "_write_run_log"): 1,
@@ -260,9 +264,9 @@ class RedactionTest(unittest.TestCase):
             ("worker_auth.py", "main"): 1,
             ("worker_auth.py", "environment"): 1,
             ("worker_auth.py", "validate_config"): 1,
-            ("github.py", "LiveForge._run_command"): 2,
+            ("github.py", "LiveForge.open_pull_request"): 1,
+            ("dry_run.py", "DryRun.open_pull_request"): 1,
             ("workspace.py", "LiveWorkspace._git"): 2,
-            ("github.py", "LiveForge._read"): 1,
             ("github.py", "redact_slice"): 9,
             ("github.py", "status_body"): 2,
             ("github.py", "LiveForge.ensure_label"): 1,
@@ -273,7 +277,7 @@ class RedactionTest(unittest.TestCase):
             ("github.py", "LiveForge.create_issue"): 1,
             ("github.py", "LiveForge.comment_issue"): 1,
             ("github.py", "LiveForge.post_review"): 4,
-            ("github.py", "pull_request_command"): 5,
+            ("github.py", "pull_request_payload"): 4,
             ("steps/implement.py", "prepare"): 1,
             ("steps/implement.py", "commit"): 2,
             ("steps/implement.py", "publish"): 1,

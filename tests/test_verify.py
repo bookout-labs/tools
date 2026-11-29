@@ -1,5 +1,7 @@
 import tests
 
+from github_transport_fixture import projected_github
+
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import partial
@@ -325,7 +327,7 @@ class VerifyTest(unittest.TestCase):
         driven = state(verify=VerifyState(outcome="driven", tested_head=HEAD, criteria=[CRITERION]))
         with patch("foreman.github.sleep") as sleep:
             self.assertEqual(verify.post(driven, run)["halt"], "publication_unreconciled")
-            sleep.assert_called_once_with(30)
+            sleep.assert_not_called()
         run.forge.error = None
         verify.post(driven, run)
         verify.post(driven, run)
@@ -344,21 +346,20 @@ class VerifyTest(unittest.TestCase):
         landed.posted.append(landed.posted[0])
         self.assertEqual(verify.post(driven, stage(landed))["halt"], "publication_unreconciled")
 
-    def test_vf4_lagging_read_adopts_a_timed_out_evidence_post(self):
+    def test_vf4_unreadable_readback_keeps_the_halt(self):
         driven = state(verify=VerifyState(outcome="driven", tested_head=HEAD, criteria=[CRITERION]))
         forge = Forge(error=CommandTimedOut("slow"), lands=True, reads=[None, ForgeError("Bad gateway", 502), None])
         with patch("foreman.github.sleep") as sleep:
             update = verify.post(driven, stage(forge))
-        sleep.assert_called_once_with(30)
-        self.assertEqual(update["stop"], "failed")
-        self.assertTrue(update["verify"].evidence_url.endswith("#issuecomment-91"))
+        sleep.assert_not_called()
+        self.assertEqual(update["halt"], "publication_unreconciled")
         self.assertEqual(len(forge.posted), 1)
 
     def test_vf4_reads_the_comment_list_once_on_success(self):
         forge = LiveForge()
         driven = state(verify=VerifyState(outcome="driven", tested_head=HEAD, criteria=[CRITERION]))
         with (patch.object(forge, "pull_request_for", return_value=pr()),
-              patch.object(forge, "_run_command", side_effect=["[[]]", '{"id":91}']) as github):
+              projected_github("a/b", side_effect=["[[]]", '{"id":91}']) as github):
             posted = verify.post(driven, stage(forge))
         self.assertEqual(posted["stop"], "failed")
         self.assertEqual(posted["verify"].evidence_url, "https://github.com/a/b/pull/7#issuecomment-91")

@@ -4,7 +4,8 @@ from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from foreman.dispatch import DISPATCH
-from foreman.github import ForgeError, owned_comments, reread
+from foreman.github import ForgeError, owned_comments
+from foreman.github_http import observe_write
 from foreman.outcomes import Halt, stopped
 from foreman.stage_output import spec_digest
 from foreman.state import DeliveryState, DeliveryUpdate
@@ -33,7 +34,7 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return owned_comments(run.forge, repo, issue, marker)
 
     try:
-        found = reread(observe)
+        found = observe()
     except ForgeError as exc:
         return stopped(Halt.git_failed, f"The issue comments could not be read ({exc}).")
     detail = ""
@@ -47,7 +48,7 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             error = exc
             detail = f" The write failed ({exc})."
         try:
-            found = reread(observe, lagging=(lambda comments: not comments) if error is None or error.unanswered else None)
+            found = observe_write(observe, lagging=lambda comments: not comments) if error is None else observe()
         except ForgeError as exc:
             return stopped(Halt.publication_unreconciled, f"The answer could not be confirmed ({exc}).")
     if len(found) == 1:

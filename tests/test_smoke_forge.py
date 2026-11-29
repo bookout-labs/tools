@@ -1,13 +1,15 @@
 """Smoke transport operations without cleanup policy."""
 import tests
 
+from github_transport_fixture import patch_github
+
 import json
 import subprocess
 import unittest
 from unittest.mock import patch
 
 from foreman.credentials import CredentialFailure, COMMAND_TIMEOUT
-from foreman.github import CommandFailed, CommandTimedOut, ForgeError, LiveForge
+from foreman.github import CommandFailed, CommandTimedOut, PublicationReadFailed, ForgeError, LiveForge
 
 REPO = 'bookout-labs/foreman-smoke'
 OUTER = '''query($owner:String!, $name:String!, $endCursor:String) {
@@ -80,12 +82,12 @@ def closing(method, number):
 
 class SmokeForgeTest(unittest.TestCase):
     def setUp(self):
-        self.environment = patch('foreman.github.credentials.environment', return_value=None)
+        self.environment = patch('foreman.github.credentials.token', return_value=None)
         self.environment.start()
         self.addCleanup(self.environment.stop)
 
     def transport(self, outputs):
-        return patch('foreman.github.subprocess.run', side_effect=[
+        return patch_github(side_effect=[
             output if isinstance(output, (BaseException, subprocess.CompletedProcess)) else
             subprocess.CompletedProcess([], 0, json.dumps(output), '') for output in outputs])
 
@@ -147,6 +149,14 @@ class SmokeForgeTest(unittest.TestCase):
             ['gh', 'api', f'repos/{REPO}/pulls/2', '--method', 'PATCH', '-f', 'state=closed'])
         self.assert_commands(run, [label, issue_close, *commands, pull_close, label, issue_close, *commands[:2], pull_close])
 
+    def test_merge_during_an_unanswered_dequeue_skips_comment_and_close(self):
+        queued = {"id": "PR_1", "state": "OPEN", "mergeQueueEntry": {"id": "entry", "state": "QUEUED"}}
+        merged = {**queued, "state": "MERGED", "mergeQueueEntry": None}
+        with self.transport([queued, failed(502), merged]) as run:
+            LiveForge().close_pull_request(REPO, 1, CLEANUP)
+        self.assertEqual(run.call_count, 3)
+        self.assertIn("dequeuePullRequest", run.call_args_list[1].args[0][4])
+
     def test_close_reconciles_closed_merged_missing_and_timeout(self):
         for method, kind in (('close_issue', 'issues'), ('close_pull_request', 'pulls')):
             endpoint = f'repos/{REPO}/{kind}/1'
@@ -155,37 +165,37 @@ class SmokeForgeTest(unittest.TestCase):
                 for error in (failed(404), failed(422), subprocess.TimeoutExpired('gh', 30)):
                     for missing in (False, True):
                         with self.subTest(method=method, env=env, error=error, missing=missing), \
-                             patch('foreman.github.credentials.environment', return_value=env), \
+                             patch('foreman.github.credentials.token', return_value=env['GH_TOKEN'] if env else None), \
                              self.transport([*prefix, error, failed(404), {}] if missing else [*prefix, error, {'state': 'closed', 'merged': True}]) as run:
                             self.assertIsNone(getattr(LiveForge(), method)(REPO, *args))
                         commands = [*before, ['gh', 'api', endpoint, '--method', 'PATCH', '-f', 'state=closed'], ['gh', 'api', endpoint]]
-                        self.assert_commands(run, commands + ([['gh', 'api', f'repos/{REPO}']] if missing else []))
+                        self.assert_commands(run, commands + ([['gh', 'repo', 'view', REPO, '--json', 'defaultBranchRef']] if missing else []))
 
     def test_close_fails_closed_on_open_state_or_masked_repository(self):
         for method in ('close_issue', 'close_pull_request'):
             prefix, _, args = closing(method, 1)
             for env in (None, {'GH_TOKEN': 'app-token'}):
                 for outputs in ([failed(422), {'state': 'open'}], [failed(404), failed(404), failed(403)],
-                                [failed(404), failed(404), subprocess.TimeoutExpired('gh', 30)],
+                                [failed(404), failed(404), *([subprocess.TimeoutExpired('gh', 30)] * 5)],
                                 [failed(404), failed(403)], [failed(404), {'state': 'bad'}]):
                     with self.subTest(method=method, outputs=outputs, env=env), \
-                         patch('foreman.github.credentials.environment', return_value=env), self.transport([*prefix, *outputs]):
+                         patch('foreman.github.credentials.token', return_value=env['GH_TOKEN'] if env else None), self.transport([*prefix, *outputs]):
                         with self.assertRaises(CommandFailed) as caught:
                             getattr(LiveForge(), method)(REPO, *args)
                         self.assertEqual(caught.exception.status, 422 if outputs[0].stderr.endswith('422)') else 404)
             for output in ({'state': 'open'}, {}, []):
                 with self.transport([*prefix, output]), self.assertRaises(ForgeError):
                     getattr(LiveForge(), method)(REPO, *args)
-            with self.transport([*prefix, subprocess.TimeoutExpired('gh', 30), {'state': 'open'}]), self.assertRaises(CommandTimedOut):
+            with self.transport([*prefix, *([subprocess.TimeoutExpired('gh', 30), {'state': 'open'}] * 5)]), self.assertRaises(CommandTimedOut):
                 getattr(LiveForge(), method)(REPO, *args)
 
     def test_transport_failures_surface_for_every_operation(self):
         for method, operation in (
-            ('ensure_label', f'gh api repos/{REPO}/labels/smoke'),
-            ('close_issue', f'gh api repos/{REPO}/issues/1'),
-            ('close_pull_request', 'GraphQL repository.pullRequest'),
-            ('smoke_issues', f'gh api repos/{REPO}/issues'),
-            ('smoke_pull_requests', 'GraphQL repository.pullRequests'),
+            ('ensure_label', f'GET /repos/{REPO}/labels/smoke'),
+            ('close_issue', f'GET /repos/{REPO}/issues/1'),
+            ('close_pull_request', 'GraphQL queuedPullRequest'),
+            ('smoke_issues', f'GET /repos/{REPO}/issues'),
+            ('smoke_pull_requests', 'GraphQL smokePullRequests'),
         ):
             args = ["smoke", "ededed"] if method == 'ensure_label' else [] if method.startswith('smoke') else closing(method, 1)[2]
             for env in (None, {'GH_TOKEN': 'app-token'}):
@@ -193,25 +203,27 @@ class SmokeForgeTest(unittest.TestCase):
                                         (subprocess.TimeoutExpired('gh', 30), CommandTimedOut),
                                         (failed(401), CommandFailed), (failed(403), CommandFailed),
                                         (failed(500), CommandFailed)):
-                    outputs = [error]
-                    if expected is CommandTimedOut and method.startswith('close'):
-                        outputs.append({'state': 'open'})
+                    transient = isinstance(error, (OSError, subprocess.TimeoutExpired)) or error.stderr.endswith("500)")
+                    outputs = [error] * 5 if transient else [error]
+                    if transient and method == "close_issue":
+                        outputs = [entry for attempt in outputs for entry in (attempt, {"state": "open"})]
                     with self.subTest(method=method, error=error, env=env), \
-                         patch('foreman.github.credentials.environment', return_value=env), \
+                         patch('foreman.github.credentials.token', return_value=env['GH_TOKEN'] if env else None), \
                          patch('foreman.github.credentials.invalidate') as invalidate, self.transport(outputs) as run:
-                        with self.assertRaises(expected) as caught:
+                        with self.assertRaises((expected, PublicationReadFailed)) as caught:
                             getattr(LiveForge(), method)(REPO, *args)
                         if isinstance(error, subprocess.CompletedProcess):
                             status = int(error.stderr[-4:-1])
                             self.assertEqual(caught.exception.status, status)
-                            self.assertTrue(str(caught.exception).startswith(f'{operation} (HTTP {status}).'))
+                            named = f'PATCH /repos/{REPO}/issues/1' if method == 'close_issue' else operation
+                            self.assertTrue(str(caught.exception).startswith(f'{named} (HTTP {status}).'))
                             if env is not None and status < 500:
                                 self.assertIn('App credential', str(caught.exception))
                         self.assertEqual(invalidate.call_count, int(env is not None and isinstance(error, subprocess.CompletedProcess) and '401' in error.stderr))
                         self.assertEqual(run.call_args_list[0].kwargs['env'], env)
                         self.assertEqual(run.call_args_list[0].kwargs['timeout'], COMMAND_TIMEOUT)
-            with patch('foreman.github.credentials.environment', side_effect=CredentialFailure('unavailable')), \
-                 patch('foreman.github.subprocess.run') as run, self.assertRaisesRegex(CommandFailed, 'unavailable'):
+            with patch('foreman.github.credentials.token', side_effect=CredentialFailure('unavailable')), \
+                 patch_github() as run, self.assertRaisesRegex(ForgeError, 'unavailable'):
                 getattr(LiveForge(), method)(REPO, *args)
             run.assert_not_called()
 

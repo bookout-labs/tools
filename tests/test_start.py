@@ -10,8 +10,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import MagicMock, patch
-from urllib.error import HTTPError
 
+import httpx
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
@@ -23,6 +23,8 @@ from foreman.delivery import LiveRun
 from foreman.doctor import DEFAULT_BUDGET_USD, DEFAULT_TOKEN_CAP, operator_variables, repository
 from foreman.credentials import AppCredentials, credentials
 from foreman.github import LiveForge
+from foreman.github_http import CommandFailed
+from github_transport_fixture import patch_github
 from foreman.report import run_report
 from foreman.runner import IssueLocked, issue_lock, issue_thread, ready_resumes, released_issues, saved_run, saved_workspace
 from foreman.stage_output import spec_digest
@@ -77,7 +79,7 @@ class StartTest(unittest.TestCase):
 
         def read(*args, **kwargs):
             reads.append(args)
-            with patch("foreman.github.subprocess.run", return_value=subprocess.CompletedProcess([], 1, "", stderr)):
+            with patch_github(return_value=subprocess.CompletedProcess([], 1, "", stderr)):
                 return getattr(LiveForge(), method)(*args, **kwargs)
         return patch.object(self.forge, method, side_effect=read), reads
 
@@ -90,17 +92,15 @@ class StartTest(unittest.TestCase):
             key.chmod(0o600)
         reads = []
 
-        def respond(request, timeout):
-            if not request.full_url.endswith("/installation"):
-                raise HTTPError(request.full_url, status, "GitHub's answer", {}, None)
-            response = MagicMock()
-            response.__enter__.return_value.read.return_value = json.dumps({"id": 2}).encode()
-            return response
+        def respond(method, path, **kwargs):
+            if method == "POST":
+                raise CommandFailed("GitHub's answer", status)
+            return httpx.Response(200, json={"id": 2})
 
         def installation(repo):
             reads.append(repo)
-            with patch.dict(os.environ, {"FOREMAN_APP_KEY_PATH": str(key)}), patch("foreman.credentials.urlopen", side_effect=respond), \
-                    patch.object(credentials, "environment", AppCredentials().environment):
+            with patch.dict(os.environ, {"FOREMAN_APP_KEY_PATH": str(key)}), patch("foreman.credentials.request", side_effect=respond), \
+                    patch.object(credentials, "token", AppCredentials().token):
                 return LiveForge().app_installation(repo)
         return patch.object(self.forge, "app_installation", side_effect=installation), reads
 
