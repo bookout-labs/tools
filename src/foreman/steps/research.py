@@ -60,7 +60,7 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
     return (StateGraph[DeliveryState, None, StageInput, DeliveryState](DeliveryState, input_schema=StageInput, output_schema=DeliveryState)
             .add_node("answer", run.bind(answer))
             .add_node("post", run.bind(post))
-            .add_edge(START, "answer")
+            .add_edge(START, run.entry("research"))
             .add_conditional_edges("answer", after_answer, {"answer": "post", "cancelled": END, "halted": END})
             .add_conditional_edges("post", lambda state: "halted" if state.get("halt") else "answered",
                                    {"answered": END, "halted": END})

@@ -18,7 +18,7 @@ from foreman.stage_output import (
 )
 from foreman.stages import check_assumptions, check_files, check_proofs, clean_slices, reject_candidate
 from foreman.state import DeliveryState, DeliveryUpdate
-from foreman.steps import StageInput, StageRun, human_stop
+from foreman.steps import SPEC_ENTRIES, StageInput, StageRun, human_stop
 from foreman.workspace import WorkspaceError
 
 HALTS = [Halt.invalid_output, Halt.spec_cap, Halt.git_failed, Halt.publication_unreconciled]
@@ -220,12 +220,11 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
         return "validated_single" if plan.slice is not None else "validated_parent"
 
     declarations = {"halts": [halt.value for halt in HALTS], "retries": {"plan_revisions": "src/foreman/models.toml#max_review_rounds"}}
-    return (StateGraph[DeliveryState, None, StageInput, DeliveryState](DeliveryState, input_schema=StageInput, output_schema=DeliveryState)
+    graph = (StateGraph[DeliveryState, None, StageInput, DeliveryState](DeliveryState, input_schema=StageInput, output_schema=DeliveryState)
             .add_node("draft", run.bind(draft))
             .add_node("validate", run.bind(validate))
             .add_node("check", run.bind(check))
             .add_node("file_children", run.bind(file_children))
-            .add_conditional_edges(START, lambda state: state["plan"].triage, {"supplied_slice": "validate", "plan": "draft"})
             .add_conditional_edges("draft", lambda state: "halted" if state.get("halt") else ended(state) or "ready",
                                    {"ready": "validate", "cancelled": END, "halted": END})
             .add_conditional_edges("validate", after_validate,
@@ -234,4 +233,9 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
                                                           "validated_single": END, "validated_parent": "file_children", "halted": END})
             .add_conditional_edges("file_children", lambda state: "halted" if state.get("halt") else state.get("stop") or "validated_batch",
                                    {"validated_batch": END, "children_filed": END, "halted": END})
-            .compile().with_config({"metadata": {"contract_id": "spec", "stage_declarations": declarations}}))
+            )
+    if resumed_step := run.entry("spec"):
+        graph.add_edge(START, resumed_step)
+    else:
+        graph.add_conditional_edges(START, lambda state: state["plan"].triage, SPEC_ENTRIES)
+    return graph.compile().with_config({"metadata": {"contract_id": "spec", "stage_declarations": declarations}})

@@ -133,7 +133,7 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
     return (StateGraph[DeliveryState, None, StageInput, DeliveryState](DeliveryState, input_schema=StageInput, output_schema=DeliveryState)
             .add_node("drive", run.bind(drive))
             .add_node("post", run.bind(post))
-            .add_edge(START, "drive")
+            .add_edge(START, run.entry("verify"))
             .add_conditional_edges("drive", lambda state: ended(state, "driven"),
                                    {"driven": "post", HEAD_MOVED: END, "cancelled": END, "halted": END})
             .add_conditional_edges("post", lambda state: "unverified" if state.get("halt") == Halt.criterion_unverified else ended(state, "posted"),

@@ -384,9 +384,6 @@ class DryRun:
                              html_url=f"https://github.com/{repo}/issues/{dependent}", state="open")
                 for dependent, (_, blockers) in self.links.items() if number in blockers]
 
-    def is_merged(self, repo: str, number: int, *, contains: Callable[[str], bool] | None = None) -> bool:
-        return False
-
     def descends(self, repo: str, ancestor: str, head: str) -> bool:
         raise NotImplementedError("Not used by dry delivery")
 

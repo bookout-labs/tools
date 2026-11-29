@@ -304,7 +304,7 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
             .add_node("release", run.bind(release))
             .add_node("revert", run.bind(revert))
             .add_node("report", run.bind(report))
-            .add_edge(START, "arm")
+            .add_edge(START, run.entry("merge"))
             .add_conditional_edges("arm", route, {
                 "halted": "report", "cancelled": "report", "reviewable_head": "report", "repair": "report",
                 "armed": "observe", "already_armed": "observe", "closed_or_merged": "observe", "head_unverified": "observe"})

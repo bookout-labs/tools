@@ -10,7 +10,7 @@ from langgraph.types import interrupt
 from foreman.doctor import GreenChecks
 from foreman.dispatch import DispatchInput, DispatchResult, DispatchRun, DispatchState
 from foreman.report import Rewrite, no_rewrite
-from foreman.github import BatchConfirmation, Forge, ForgeError, IssueComment, PublishedPullRequest, human_comment_records
+from foreman.github import Forge, ForgeError, ProductionConfirmation, PublishedPullRequest, human_comment_records
 from foreman.outcomes import Halt, stopped
 from foreman.readiness import Escape, MergeState
 from foreman.stage_output import AttemptRecord, DispatchStage, GateReply, GateStage, HumanAnswer, HumanPrompt, PlanState, ReviewState, spec_digest
@@ -23,6 +23,9 @@ CANCELLATION = "Foreman cancelled this run, so it closed this pull request. The 
 TOO_LATE = "The human's stop came after GitHub merged the pull request, too late to cancel the run."
 # A wake restarts merge at arm and passes back to the step its saved wait is in, which reads GitHub again.
 RESUMES = {"merge.arm": ("merge.arm", "merge.observe"), "merge.observe": ("merge.observe",)}
+SPEC_ENTRIES = {"supplied_slice": "validate", "plan": "draft"}
+STAGE_ENTRIES = {"triage": "admit", "research": "answer", "implement": "prepare",
+                 "verify": "drive", "review": "inspect", "merge": "arm"}
 
 
 # The merge commit of the saved Foreman run that recorded the repository's issue as its revert, or None (triage.admit, TR8).
@@ -34,7 +37,7 @@ def no_reverts(repo: str, issue: int) -> str | None:
     return None
 
 
-def no_batch_confirmation(repo: str, parent: int, child: int | None) -> bool | None:
+def no_production_confirmation(repo: str, parent: int, child: int | None) -> bool | None:
     return None
 
 
@@ -67,7 +70,12 @@ class StageRun:
     start: StartSettings | None = None  # The run context's login and caps (LiveRun.start).
     greens: GreenChecks | None = None  # The host's green full checks (LiveRun.greens).
     reverts: Reverts = no_reverts  # The reverts the host's saved runs recorded (LiveRun.reverts).
-    batch_confirmation: BatchConfirmation = no_batch_confirmation
+    production_confirmation: ProductionConfirmation = no_production_confirmation
+    resume_at: str = ""
+
+    def entry(self, stage: str) -> str:
+        resumed_stage, _, resumed_step = self.resume_at.partition(".")
+        return resumed_step if resumed_stage == stage else STAGE_ENTRIES.get(stage, "")
 
     def bind(self, step: Callable[[DeliveryState, "StageRun"], DeliveryUpdate]) -> Callable[[DeliveryState], DeliveryUpdate]:
         """The step as a graph node. The node keeps the step's identity, so introspection names the step as its owner.
@@ -161,20 +169,22 @@ def human_stop(state: DeliveryState, run: StageRun, step: str, failure: Halt = H
     issue = target.issue
 
     def requested() -> bool:
-        return stop_counts(run.forge, human_comment_records(run.forge, start.human_login, target.repo, issue), target.repo, issue)
+        return read_stop(run.forge, start.human_login, target.repo, issue)[0]
 
     if not (update := cancel(state, run, step, failure, requested, merging=merging)):
         run.rewrite(state, None)
     return update
 
 
-def stop_counts(forge: Forge, comments: list[IssueComment], repo: str, issue: int) -> bool:
-    """Whether the human's comments hold a stop created after the issue's latest Ready label event. Raises ForgeError."""
-    stops = [comment for comment in comments if is_stop(comment.body or "")]
+def read_stop(forge: Forge, login: str, repo: str, issue: int) -> tuple[bool, list[str]]:
+    records = human_comment_records(forge, login, repo, issue)
+    comments = [(comment.body or "").strip() for comment in records]
+    stops = [record for record, comment in zip(records, comments) if is_stop(comment)]
     if not stops:
-        return False
+        return False, comments
     ready = forge.ready_labeled_at(repo, issue)
-    return any(ready is None or (comment.created_at is not None and comment.created_at > ready) for comment in stops)
+    counted = any(ready is None or (comment.created_at is not None and comment.created_at > ready) for comment in stops)
+    return counted, comments
 
 
 def cancel(state: DeliveryState, run: StageRun, step: str, failure: Halt = Halt.git_failed,
@@ -182,13 +192,29 @@ def cancel(state: DeliveryState, run: StageRun, step: str, failure: Halt = Halt.
     """End the run cancelled when requested, as close does. Returns {} when nothing was requested.
 
     A stop cannot undo a merge, so in merge the run's PR is read before the stop (DQ1)."""
-    try:
-        pr = run_pull_request(state, run.forge) if merging else None
-        if not requested():
-            return {}
-        return close(state, run.forge, step, pr if merging else run_pull_request(state, run.forge), merging=merging)
-    except ForgeError as exc:
+    update, failed = settle_cancellation(state, run.forge, step, requested, merging=merging)
+    if failed is not None:
+        _, exc = failed
         return stopped(failure, f"GitHub could not settle the cancellation ({exc}).", step)
+    return update
+
+
+def settle_cancellation(
+    state: DeliveryState, forge: Forge, step: str, requested: Callable[[], bool], *, merging: bool,
+) -> tuple[DeliveryUpdate, tuple[str, ForgeError] | None]:
+    failed = "The read of the pull request"
+    try:
+        pr = run_pull_request(state, forge) if merging else None
+        failed = "The read of the issue"
+        if not requested():
+            return {}, None
+        if not merging:
+            failed = "The read of the pull request"
+            pr = run_pull_request(state, forge)
+        failed = "The close of the pull request"
+        return close(state, forge, step, pr, merging=merging), None
+    except ForgeError as exc:
+        return {}, (failed, exc)
 
 
 def run_pull_request(state: DeliveryState, forge: Forge) -> PublishedPullRequest | None:

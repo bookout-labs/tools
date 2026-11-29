@@ -30,7 +30,9 @@ from foreman.pointer import PointerError, load_pointer
 from foreman.process_group import signals_end_foreman
 from foreman.redaction import redact
 from foreman.outcomes import PAUSES, Halt, exit_code
-from foreman.runner import AnswerError, CheckpointRuns, IssueLocked, RunPresentation, call_left_running, ended_cancelled, forget_run, issue_lock, issue_thread, open_run, ready_resumes, record_escapes, released_issues, run_live_delivery, saved_workspace
+from foreman.runner import (AnswerError, CheckpointRuns, IssueLocked, RunPresentation, call_left_running, ended_cancelled,
+                            forget_run, issue_lock, issue_thread, open_run, production_confirmation, ready_resumes,
+                            record_escapes, released_issues, run_live_delivery, saved_workspace)
 from foreman.worker import CliWorker, CommandRunner, run_worker_command
 from foreman.workspace import ContainerUnavailable, LiveWorkspace, WorkspaceError, commit_sha, head_mismatch_detail
 
@@ -476,12 +478,14 @@ def doctor_command(repo: str, forge: Forge, store: Path) -> int:
 
 
 def started_by(answer: Accepted, forge: Forge, store: Path) -> list[str]:
-    """The issues the receiver starts after an answer: each open dependent of a closed issue that a recheck names, read from
+    """The issues the receiver starts after an answer: each open dependent of a closed unowned issue, read from
     GitHub once, or else each issue the run's checkpoint saves as released. A failed read starts nothing (intake.policy)."""
     if answer.action == "escape":
         return []
     if answer.action != "recheck":
         return released_issues(store, issue_thread(answer.repo, answer.issue))
+    if production_confirmation(store, answer.repo, answer.issue, None) is not None:
+        return []
     try:
         return open_dependents(forge, answer.repo, answer.issue)
     except ForgeError as exc:

@@ -21,10 +21,6 @@ BASE = "b" * 40
 REPO = "Example/Target"
 GITHUB_FIXTURES = Path(__file__).with_name("fixtures") / "github"
 BRANCH = "8-list-items"
-CLOSING_PR = {
-    "id": "PR_synthetic", "number": 3, "repository": {"name": "Closing", "owner": {"login": "Other"}},
-    "url": "https://github.com/Other/Closing/pull/3",
-}
 PR = {
     "number": 12, "state": "OPEN", "headRefOid": HEAD.upper(), "headRefName": "8-list-items",
     "baseRefName": "main", "baseRefOid": BASE, "autoMergeRequest": None,
@@ -194,65 +190,6 @@ class LiveForgeTest(unittest.TestCase):
         with self.assertRaises(ForgeError) as exc:
             forge.load_issue(REPO, 8)
         self.assertIsInstance(exc.exception.__cause__, ValidationError)
-
-    @patch("foreman.github.subprocess.run")
-    def test_an_issue_counts_merged_once_its_closing_pull_request_merged(self, run):
-        for reason, references, state, base, default, expected in (
-            # GitHub closes the issue after the merge, so an open issue with a merged closing pull request counts.
-            ("", [CLOSING_PR], "MERGED", "main", "main", True),
-            ("", [CLOSING_PR], "OPEN", "main", None, False),
-            # A reopened issue is unfinished, so its earlier merged pull request no longer counts.
-            ("REOPENED", [CLOSING_PR], None, None, None, False),
-            ("COMPLETED", [], None, None, None, False),
-            ("COMPLETED", [CLOSING_PR], "CLOSED", "main", None, False),
-            ("COMPLETED", [CLOSING_PR], "MERGED", "main", "main", True),
-            ("COMPLETED", [CLOSING_PR], "MERGED", "release", "main", False),
-            ("COMPLETED", [CLOSING_PR], "MERGED", "trunk", "trunk", True),
-        ):
-            with self.subTest(reason=reason, state=state, base=base, default=default):
-                run.reset_mock()
-                issue = {"stateReason": reason, "closedByPullRequestsReferences": references}
-                replies = [gh_result(json.dumps(issue))]
-                commands = [
-                    ["gh", "issue", "view", "1", "--repo", REPO, "--json", "stateReason,closedByPullRequestsReferences"],
-                ]
-                if state is not None:
-                    replies.append(gh_result(json.dumps({"state": state, "baseRefName": base})))
-                    commands.append(["gh", "pr", "view", "3", "--repo", "Other/Closing", "--json", "state,baseRefName"])
-                if default is not None:
-                    replies.append(gh_result(json.dumps({"defaultBranchRef": {"name": default}})))
-                    commands.append(["gh", "repo", "view", "Other/Closing", "--json", "defaultBranchRef"])
-                run.side_effect = replies
-                self.assertEqual(LiveForge().is_merged(REPO, 1), expected)
-                self.assertEqual([invocation.args[0] for invocation in run.call_args_list], commands)
-
-    @patch("foreman.github.subprocess.run")
-    def test_pinned_merge_evidence_comes_from_the_target_repository(self, run):
-        local_pr = {**CLOSING_PR, "repository": {"name": REPO.split("/")[1], "owner": {"login": REPO.split("/")[0]}}}
-        merge = "a" * 40
-        run.side_effect = [
-            gh_result(json.dumps({"stateReason": "COMPLETED", "closedByPullRequestsReferences": [CLOSING_PR, local_pr]})),
-            gh_result(json.dumps({"state": "MERGED", "baseRefName": "main", "mergeCommit": {"oid": merge}})),
-            gh_result(json.dumps({"defaultBranchRef": {"name": "main"}})),
-        ]
-        seen = []
-        self.assertFalse(LiveForge().is_merged(REPO, 8, contains=lambda commit: seen.append(commit) or False))
-        self.assertEqual(seen, [merge])
-        self.assertEqual(run.call_args_list[1].args[0],
-                         ["gh", "pr", "view", "3", "--repo", REPO, "--json", "state,baseRefName,mergeCommit"])
-
-    @patch("foreman.github.subprocess.run")
-    def test_is_merged_rejects_invalid_issue_and_pr_responses(self, run):
-        run.side_effect = [
-            gh_result('{"stateReason":"reopened","closedByPullRequestsReferences":[]}'),
-            gh_result('{"stateReason":"COMPLETED","closedByPullRequestsReferences":[{"number":3}]}'),
-            gh_result(json.dumps({"stateReason": "COMPLETED", "closedByPullRequestsReferences": [CLOSING_PR]})),
-            gh_result('{"state":"COMPLETED"}'),
-        ]
-        for _ in range(3):
-            with self.assertRaises(ForgeError) as exc:
-                LiveForge().is_merged(REPO, 8)
-            self.assertIsInstance(exc.exception.__cause__, ValidationError)
 
     @patch("foreman.github.subprocess.run")
     def test_edit_labels_adds_and_removes_in_one_edit_and_keeps_other_labels(self, run):

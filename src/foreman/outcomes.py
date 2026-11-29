@@ -86,7 +86,7 @@ HALTS: Final[Mapping[Halt, Policy]] = {
     Halt.publish_failed: Policy("The branch or pull request could not be published.", "retry"),
     Halt.implementation_rejected: Policy("The code changes did not match what the step reported.", "retry"),
     Halt.publication_unreconciled: Policy(
-        "A push or pull request write may have landed and GitHub could not confirm it. Rerun to reconcile.", "retry"),
+        "A push or pull request write may have landed and GitHub could not confirm it.", "retry"),
     Halt.model_dependency_missing: Policy(
         "This step needs a model from an earlier step that never ran. Fix models.toml.", "terminal"),
     Halt.publication_model_missing: Policy(

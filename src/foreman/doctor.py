@@ -21,7 +21,7 @@ from foreman.contract import CONTRACT_PATH, Contract, ContractError, parse_contr
 from foreman.github import READY_LABEL, AppInstallation, Forge, ForgeError, Permission
 from foreman.state import StartSettings
 from foreman.usd import BudgetUsd, usd_text
-from foreman.workspace import (HEALTH_INTERVAL_SECONDS, CheckLog, ContainerUnavailable, RelatedServiceFailed, SetupFailed, Workspace,
+from foreman.workspace import (HEALTH_INTERVAL_SECONDS, CheckLog, ContainerUnavailable, RelatedCheckout, RelatedServiceFailed, SetupFailed, Workspace,
                                WorkspaceError, ended)
 
 
@@ -275,20 +275,26 @@ def contract_digest(workspace: Workspace, base: str) -> str:
     return hashlib.sha256(text).hexdigest()
 
 
-def full(workspace: Workspace, forge: Forge, repo: str, base: str, parsed: Contract, log: CheckLog | None) -> None:
-    """The full part at the base: each related repository checked out at its default-branch head, the contract's image built
-    with its setup run and each related service started, the check, the mutation command with an empty sample, and the app
-    started, when the contract names a start, until its health command answers within start.timeout_seconds, then the
-    production check against the base. The container is removed when the app's check ends."""
+def pin_related(workspace: Workspace, forge: Forge, parsed: Contract) -> list[RelatedCheckout]:
+    related: list[RelatedCheckout] = []
     for item in parsed.related_repositories:
         branch = forge.default_branch(item.repository)
         try:
-            workspace.check_out_related(item.repository, branch)
+            related.append(workspace.check_out_related(item.repository, branch))
         except WorkspaceError as exc:
             raise NotReady(RELATED, f"the related repository {item.repository} did not check out at its default-branch head {branch}: "
                                     f"{str(exc).rstrip().rstrip('.')}",
                            f"give the Foreman GitHub App's installation access to {item.repository}, or correct related_repositories "
                            f"in {CONTRACT_PATH}") from exc
+    return related
+
+
+def full(workspace: Workspace, forge: Forge, repo: str, base: str, parsed: Contract, log: CheckLog | None) -> list[RelatedCheckout]:
+    """The full part at the base: each related repository checked out at its default-branch head, the contract's image built
+    with its setup run and each related service started, the check, the mutation command with an empty sample, and the app
+    started, when the contract names a start, until its health command answers within start.timeout_seconds, then the
+    production check against the base. The container is removed when the app's check ends."""
+    related = pin_related(workspace, forge, parsed)
     fixes = {IMAGE: f"make the image {parsed.image!r} available to docker on the Foreman host, or correct image in {CONTRACT_PATH}",
              CHECK: f"make {parsed.check!r} pass on the default branch",
              MUTATION: f"make {parsed.mutation.command!r} exit 0 for an empty list on the default branch"}
@@ -338,6 +344,8 @@ def full(workspace: Workspace, forge: Forge, repo: str, base: str, parsed: Contr
         raise NotReady(PRODUCTION, f"the production check {check.command!r} {how} against the default branch head {base}",
                        f"make {check.command!r} exit 0 or {check.not_deployed_exit} for the default branch head")
 
+    return related
+
 
 class GreenChecks:
     """Each green full check, in the host's run store, keyed by repository and contract file digest (doctor.full)."""
@@ -360,11 +368,12 @@ class GreenChecks:
             self.connection.execute("INSERT OR IGNORE INTO doctor_green VALUES (?, ?)", (repo.lower(), digest))
 
 
-def admitted(workspace: Workspace, forge: Forge, repo: str, base: str, greens: GreenChecks, log: CheckLog | None) -> Contract:
+def admitted(workspace: Workspace, forge: Forge, repo: str, base: str, greens: GreenChecks, log: CheckLog | None) -> tuple[Contract, list[RelatedCheckout]]:
     """The contract requirements at admission, then the full part once for a contract file digest with no green record."""
     parsed = contract(workspace, base)
     digest = contract_digest(workspace, base)
-    if not greens.green(repo, digest):
-        full(workspace, forge, repo, base, parsed, log)
-        greens.record(repo, digest)
-    return parsed
+    if greens.green(repo, digest):
+        return parsed, pin_related(workspace, forge, parsed)
+    related = full(workspace, forge, repo, base, parsed, log)
+    greens.record(repo, digest)
+    return parsed, related
