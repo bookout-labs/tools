@@ -23,8 +23,8 @@ Dollars: $0.189433499999999975 of $3
 | --- | --- | --- | --- | --- | --- | --- |
 | triage | route | claude-opus-5-5-high | none | ran | 5814 | $0.037886699999999995 |
 | spec | check | grok-4.7-high | none | cli_missing | 0 | $0 |
-| spec | check | gpt-6.1-sol-high | none | ran | 28008 | unknown |
-| implement | edit | gpt-6.1-sol-high | none | ran | 28008 | unknown |
+| spec | check | gpt-6.2-sol-high | none | ran | 28008 | unknown |
+| implement | edit | gpt-6.2-sol-high | none | ran | 28008 | unknown |
 | verify | drive | claude-opus-5-5-high | .claude/skills/verify-web/SKILL.md (Example/Engine) | ran | 5814 | $0.037886699999999995 |
 | review | inspect | claude-opus-5-5-high | src/foreman/skills/review-quality.md (Foreman 0.3.0), pstack/skills/blast-radius/SKILL.md@<pin12> (a local repository) | ran | 5814 | $0.037886699999999995 |
 | review | inspect | claude-opus-5-5-high | src/foreman/skills/review-quality.md (Foreman 0.3.0), pstack/skills/blast-radius/SKILL.md@<pin12> (a local repository) | ran | 5814 | $0.037886699999999995 |
