@@ -1,0 +1,42 @@
+image: python:3.12-slim
+setup:
+  - apt-get update && apt-get install -y --no-install-recommends curl git nodejs procps
+  - git config --system --add safe.directory "$PWD"
+  - pip install --no-cache-dir uv==0.12.18
+  - uv sync --locked --no-install-project
+  - uv sync --locked --no-build-isolation-package bookout-tools
+  - uv pip install --python .venv/bin/python --no-deps unittest-xml-reporting==4.0.0 lxml==6.2.0
+  # These two unit tests check the same pinned skill sources as the CI test job.
+  - >-
+    git init -q /opt/foreman-pstack &&
+    git -C /opt/foreman-pstack fetch -q --depth=1 https://github.com/cursor/plugins d42aff08aa58965d2735c4ead61a9af82b89d0d0 &&
+    git -C /opt/foreman-pstack checkout -q --detach FETCH_HEAD
+  - >-
+    git init -q /opt/foreman-matt-skills &&
+    git -C /opt/foreman-matt-skills fetch -q --depth=1 https://github.com/mattpocock/skills abeeaf95660ba9e8b7c753eb38f441ca707a8823 &&
+    git -C /opt/foreman-matt-skills checkout -q --detach FETCH_HEAD
+  # Crash-recovery fixtures use a scratch directory beside the checkout.
+  - >-
+    checkout_uid=$(stat -c %u .) &&
+    if [ "$checkout_uid" -eq 0 ]; then
+      useradd --create-home foreman-check;
+    else
+      useradd --create-home --non-unique --uid "$checkout_uid" foreman-check;
+    fi &&
+    scratch=$(python3 -c 'from pathlib import Path; print(Path.cwd().with_suffix(".scratch"))') &&
+    mkdir -p evidence "$scratch" &&
+    chown foreman-check "$scratch" &&
+    chown -R foreman-check "$PWD" /opt/foreman-pstack /opt/foreman-matt-skills
+# Promptfoo evals and formal recovery checks stay in CI.
+check: runuser -u foreman-check -- .venv/bin/python .foreman/check.py
+test_report: evidence/foreman-junit.xml
+verify_skill: .claude/skills/verify-foreman-tools/SKILL.md
+secrets: []
+mutation:
+  command: runuser -u foreman-check -- .venv/bin/python .foreman/mutate.py
+  sample_cap: 1
+# A merge to main is delivery. The coordinator cuts delivery-N release tags separately.
+production_check:
+  command: python3 .foreman/production-check.py "$1"
+  not_deployed_exit: 3
+  timeout_seconds: 60

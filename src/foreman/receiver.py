@@ -198,7 +198,7 @@ def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: 
         if managed:
             wait(children)
             for child in children:
-                    child.result()
+                child.result()
 
     class Delivery(BaseHTTPRequestHandler):
         timeout = TIMEOUT
