@@ -62,14 +62,19 @@ including the diff. It returned no bytes for a checkout symlink to an outside fi
 a checkpoint stand-in, the configured App key, the operator's `.gitconfig`, or synthetic files in
 `/tmp`, the user's temp directory and `/Users/Shared`.
 
-In a real edit turn launched with the adapter's own arguments, `git status`, `git log -1`, the
-granted diff, the method read and `python3 -V` all exited 0 in the pinned `node:26.12.1-bookworm`
-attempt container. The adapter disabled `shell_tool` and `unified_exec`, and the container's
-mounts exposed none of the eight outside paths.
+For edit, the adapter disables `shell_tool` and `unified_exec`, so commands run in the attempt
+container through Foreman's exec tool. In a real edit turn launched with the adapter's own
+arguments in the `python:3.12-slim` image, Codex ran the probe through that tool. All eight outside
+reads failed, because the container mounts none of those paths. The method read, `python3` and a
+write in the checkout passed. That image has no Git, so the Git commands exited 127
+([exec-tool capture](../tests/fixtures/codex/permissions/read-reach-edit-exec-tool.json)).
+Run directly in the engine contract's pinned `node:26.12.1-bookworm` image, not through Codex,
+`git status`, `git log -1`, the granted diff and the method read exited 0. In a second real edit
+turn in that image, Codex declined to run the outside probes and ran no command
+([declined capture](../tests/fixtures/codex/permissions/read-reach-edit-declined.json)).
 
 On macOS, `codex sandbox` with the exact edit profile denied all eight reads and passed the work
-commands. Codex declined to run the outside probes in a real edit turn.
-[Declined edit capture](../tests/fixtures/codex/permissions/read-reach-edit-declined.json)
+commands.
 
 The native sandbox results cover macOS only.
 

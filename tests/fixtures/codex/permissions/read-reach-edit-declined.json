@@ -27,7 +27,7 @@
     "--disable",
     "unified_exec",
     "-c",
-    "mcp_servers.foreman.command=\"/Users/booko/.t3/worktrees/tools-graph/t3-e8e26ec9-8d05f7b1fd1e1690/.venv/bin/python\"",
+    "mcp_servers.foreman.command=\"<checkout>/.venv/bin/python\"",
     "-c",
     "mcp_servers.foreman.args=[\"-m\", \"foreman.exec_tool\", \"<container>\", \"<probe>/state/foreman/runs/probe/repo/7\", \"30\"]",
     "-c",
