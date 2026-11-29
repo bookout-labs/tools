@@ -95,8 +95,8 @@ def run_foreman(args: list[str], *, cli: list[str] | None = None) -> int:
         try:
             env = {**os.environ, **credentials.wake_environment(args[2])}
         except CredentialFailure as exc:
+            # The delivery is already acknowledged, so the wake still runs and mints its own token.
             print(exc, file=sys.stderr, flush=True)
-            return 1
     return subprocess.run([*(cli or [sys.executable, "-m", "foreman"]), *args], env=env, check=False).returncode
 
 

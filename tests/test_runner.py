@@ -43,7 +43,7 @@ from foreman.readiness import Escape, MergeState, ProductionCheckRun
 from foreman.adapters import Outcome, Usage
 from foreman.adapters.claude import ClaudeAdapter
 from foreman.adapters.codex import CodexAdapter
-from foreman.credentials import AppCredentials, TOKEN_MARGIN, command_environment
+from foreman.credentials import AppCredentials, CredentialFailure, TOKEN_MARGIN, command_environment
 from foreman.cli import _print_run, _write_check_log, main, run_exit_code, started_by
 from foreman.contract import CONTRACT_PATH, parse_contract
 from foreman.config import ConfigError, ModelSpec, NodeConfig, load_config
@@ -4569,6 +4569,20 @@ class UnreadableRunTest(WakeTest):
                 self.assertEqual(len(mints), expected_mints)
                 self.assertNotIn(mints[-1], self.receiver_log + output)
         self.assertEqual(reads, [f"Bearer {mints[index]}" for index in [0, 0, 1, 3]])
+
+    def test_a_receiver_token_failure_still_runs_the_wake_on_its_own_token(self):
+        launches = []
+
+        def launch(args, *, env=None, **kwargs):
+            launches.append((args, env))
+            return subprocess.CompletedProcess(args, 0)
+
+        with (patch("foreman.receiver.credentials.wake_environment",
+                    side_effect=CredentialFailure("GitHub answered 503 to the App token request.")),
+              patch("foreman.receiver.subprocess.run", side_effect=launch)):
+            self.assertEqual(run_foreman(["wake", "--repo", "Example/Engine", "--issue", "8"]), 0)
+        self.assertEqual(launches, [([sys.executable, "-m", "foreman", "wake", "--repo", "Example/Engine", "--issue", "8"],
+                                     None)])
 
     def test_it_is_read_once(self):
         get_tuple, read = SqliteSaver.get_tuple, list[str]()
