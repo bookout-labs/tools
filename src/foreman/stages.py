@@ -324,11 +324,14 @@ def review_preparation(state: "DeliveryState", workspace: Workspace, forge: Forg
     review_state, checks = state["review"], state["checks"]
     run_state = state["run"]
     repo, head, issue = run_state.repo, checks.verified_head, run_state.issue
-    assert issue is not None and "work" in state  # Review.inspect checked the local revision.
+    worktree = workspace.inspect()
+    if not (repo and issue is not None and head and worktree.clean and worktree.branch and worktree.head == head):
+        raise WorktreeInspectionFailed("Review requires a clean branch at the verified HEAD.")
+    branch = worktree.branch
     past = history({"rounds": review_state.review_findings})
     pinned = (state.get("dispatch_plan") or {}).get("target")
     target = (PullRequest.model_validate(pinned) if pinned and past.open_round(head, pinned["baseRefOid"])
-              else reread(lambda: forge.review_target(repo, issue, state["work"].branch, head)))
+              else reread(lambda: forge.review_target(repo, issue, branch, head)))
     diff = reread(lambda: workspace.review_scope(target.baseRefOid, head))
     review_pass = past.next_pass(target.headRefOid, target.baseRefOid)
     instruction = f"\n\n{QUESTIONS[review_pass]}"
@@ -352,7 +355,7 @@ def review_projection(state: "DeliveryState", workspace: Workspace) -> tuple["De
     if history({"rounds": review_state.review_findings}).next_pass(target["headRefOid"], target["baseRefOid"]) == "a":
         # Pass (a) reads the issue text the run carries, not the plan's account of itself. Only the worker's prompt reads this state.
         worker_state = cast("DeliveryState", {key: value for key, value in worker_state.items() if key != "plan"})
-    worker_state["review"] = ReviewState(review_run_id=review_state.review_run_id)
+        worker_state["review"] = ReviewState(review_run_id=review_state.review_run_id)
     base, head = target["baseRefOid"], target["headRefOid"]
     # A restored dispatch may have a saved plan before this process has observed the trees.
     reread(lambda: workspace.review_scope(base, head))
@@ -374,7 +377,7 @@ def review_head_moved(state: "DeliveryState", head: str | None = None) -> "Deliv
     }
     if head is not None:
         assert "work" in state
-        update["work"] = state["work"].moved_to(head)
+        update["work"] = state["work"].moved_to(head).model_copy(update={"head_sha": head})
     return update
 
 

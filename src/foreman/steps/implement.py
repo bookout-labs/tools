@@ -63,7 +63,6 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         workspace.create_branch(branch, target.base_branch, pinned=target.base_sha)
         if work.repair_head:
             workspace.refresh(branch, work.repair_head)
-        # Setup reads the checkout at the attempt parent, so the container is built once the checkout is there.
         workspace.prepare_container(base=target.base_sha, log=run.check_log)
         ready = workspace.inspect()
         if not ready.clean:
@@ -80,6 +79,8 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             checks = checks.model_copy(update={"base_tests": checked.report()})
         attempt = WorkState(branch=branch, base=target.base_branch, attempt_head=ready.head, base_merge=work.base_merge)
         if work.base_merge is None or work.base_merge.head:
+            if work.repair_head and work.head_sha == work.repair_head:
+                attempt = attempt.model_copy(update={"built": True, "head_sha": work.head_sha})
             return {"work": attempt, "checks": checks.for_attempt(), "path": ["prepare"]}
         # Merge confirmed a conflict with the base, so Foreman merges the base head into the owned branch without committing.
         # A run keeps the contract it was admitted with, and the check runs at the base head before the merge starts, so
@@ -178,13 +179,14 @@ def edit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             return {**update, "work": work.model_copy(update={"owned": owned})}
         if run.dispatch("implement", state, "").fingerprint() != owned:
             return finish(stopped(Halt.dirty_worktree, "The worktree changed after the builder returned. It is preserved.", "implement"))
-        work = work.model_copy(update={"built": True, "candidate": None, "owned": owned})
+        work = work.model_copy(update={"built": True, "candidate": None, "owned": owned, "head_sha": None})
         checks = checks.model_copy(update={"verify": "", "failure_output": "", "check_exit_code": None, "checked_tree": ""})
     try:
         candidate = work.candidate
         if candidate is None:
             candidate = workspace.reconcile(work.attempt_head, work.branch, work.base,
                                             base=work.base_merge.head if work.base_merge else None)
+            candidate = {"tree": workspace.tree(work.head_sha)} if work.head_sha else candidate
             if candidate is None:
                 # The builder returned edits that are gone, so a resumed edit asks the builder again.
                 work = work.model_copy(update={"built": False})
@@ -265,12 +267,12 @@ def commit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         if observed.branch != work.branch:
             return stopped(Halt.dirty_worktree, f"The checkout left the delivery branch {work.branch}. It is preserved.", "commit")
         dispatch = run.dispatch("implement", state, "")
-        if observed.head == work.attempt_head:
+        if observed.head == work.attempt_head and observed.head != work.head_sha:
             if observed.clean or workspace.tree(None) != checks.checked_tree:
                 return stopped(Halt.dirty_worktree, "The edits differ from the checked tree. They are preserved.", "commit")
             workspace.commit(message)
             observed = workspace.inspect()
-        else:
+        elif observed.head != work.head_sha:
             parents = (work.attempt_head,)
             if work.base_merge and not workspace.contains_commit(work.attempt_head, work.base_merge.head):
                 parents += (work.base_merge.head,)

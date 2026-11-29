@@ -73,7 +73,7 @@ def inspect(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         try:
             answered, _ = run.consult(DISPATCH, "review", current, bound, answered=settle)
         except ReviewMoved as exc:
-            return {**update, **review_head_moved(current, exc.head)}
+            return {**update, **review_head_moved(current, exc.head or current["checks"].verified_head)}
         # The round enters the path once, as the stage it is, however many sessions it took.
         attempts, path = [*update.get("attempts", []), *answered.pop("attempts", [])], update.get("path") or answered.pop("path", [])
         answered.pop("path", None)
@@ -109,8 +109,11 @@ def demonstrate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return finding.model_copy(update={"demonstration_exit": None if isinstance(result, TimedOut) else result})
 
     try:
-        if run.workspace.inspect().head != head:
+        worktree = run.workspace.inspect()
+        if worktree.head != head:
             return review_head_moved(state)
+        if not worktree.clean or worktree.branch is None:
+            raise WorktreeInspectionFailed("The worktree changed after verification.")
         findings = [demonstrated(finding) for finding in report.findings if finding.id != OUTSIDE_PLAN]
         context = run.workspace.review_context(report.base, report.reviewed_head)
     except ContainerUnavailable as exc:
@@ -172,7 +175,7 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         # The forge rechecks the PR, head and base, and adopts the report that carries this marker before it writes another.
         receipt = run.forge.post_review(repo, target, "\n\n".join(body), comments, marker=marker)
     except ReviewMoved as exc:
-        return review_head_moved(state, exc.head)
+        return review_head_moved(state, exc.head or report.reviewed_head)
     except CommandTimedOut as exc:
         return stopped(Halt.publication_unreconciled, f"The review may have posted ({exc}). Foreman reconciles it by its marker.", "review")
     except ForgeError as exc:
