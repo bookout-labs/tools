@@ -14,7 +14,7 @@ from foreman.spec_check import SpecHistory, accept as accept_checked
 from foreman.stage_output import (
     Assumption, StageOutput, TriageOutput, ResearchOutput, SpecOutput, SpecCheckOutput, SpecCandidate, SpecCitation, SpecRejection, PlanState,
     AcceptanceTestsOutput, ImplementOutput, ReviewOutput, UpdateContext, StoredSlice, SliceRecord, WorkKind,
-    InvalidSlicePlan as InvalidSlicePlan, AttemptRecord, ReviewSelection, VerifyOutput, VerifyState,
+    InvalidSlicePlan as InvalidSlicePlan, AttemptRecord, ReviewSelection, ReviewState, VerifyOutput, VerifyState,
 )
 
 from foreman.check_output import canonical_test_id
@@ -324,13 +324,13 @@ def review_preparation(state: "DeliveryState", workspace: Workspace, forge: Forg
     review_state, checks = state["review"], state["checks"]
     run_state = state["run"]
     repo, head, issue = run_state.repo, checks.verified_head, run_state.issue
-    worktree = workspace.inspect()
-    if not (repo and issue is not None and head and worktree.clean and worktree.branch and worktree.head == head):
-        raise WorktreeInspectionFailed("Review requires a clean branch at the verified HEAD.")
-    branch = worktree.branch
-    target = reread(lambda: forge.review_target(repo, issue, branch, head))
+    assert issue is not None and "work" in state  # Review.inspect checked the local revision.
+    past = history({"rounds": review_state.review_findings})
+    pinned = (state.get("dispatch_plan") or {}).get("target")
+    target = (PullRequest.model_validate(pinned) if pinned and past.open_round(head, pinned["baseRefOid"])
+              else reread(lambda: forge.review_target(repo, issue, state["work"].branch, head)))
     diff = reread(lambda: workspace.review_scope(target.baseRefOid, head))
-    review_pass = history({"rounds": review_state.review_findings}).next_pass(target.headRefOid, target.baseRefOid)
+    review_pass = past.next_pass(target.headRefOid, target.baseRefOid)
     instruction = f"\n\n{QUESTIONS[review_pass]}"
     if review_pass == "a" and (parent := reread(lambda: forge.parent_issue(repo, issue))) is not None and parent.in_repo(repo):
         # Foreman wrote a child issue's text from the plan, so pass (a) also reads the parent issue's text (review's invariants).
@@ -352,14 +352,30 @@ def review_projection(state: "DeliveryState", workspace: Workspace) -> tuple["De
     if history({"rounds": review_state.review_findings}).next_pass(target["headRefOid"], target["baseRefOid"]) == "a":
         # Pass (a) reads the issue text the run carries, not the plan's account of itself. Only the worker's prompt reads this state.
         worker_state = cast("DeliveryState", {key: value for key, value in worker_state.items() if key != "plan"})
-    worker_state["review"] = review_state.model_copy(update={
-        "review_findings": [], "settled_rulings": [], "findings": [], "detail": "",
-        "review": "", "reviewed_head": "", "review_receipt": None,
-    })
-    context = workspace.review_context(target["baseRefOid"], target["headRefOid"])
+    worker_state["review"] = ReviewState(review_run_id=review_state.review_run_id)
+    base, head = target["baseRefOid"], target["headRefOid"]
+    # A restored dispatch may have a saved plan before this process has observed the trees.
+    reread(lambda: workspace.review_scope(base, head))
+    context = workspace.review_context(base, head)
     if not (context.base.changed or context.head.changed):
         raise WorktreeInspectionFailed("Review requires changed paths.")
     return worker_state, context
+
+
+HEAD_MOVED = "head_moved"
+
+
+def review_head_moved(state: "DeliveryState", head: str | None = None) -> "DeliveryUpdate":
+    review = state["review"]
+    rounds = review.review_findings[:-1] if review.reviewed_head and not review.review_receipt else review.review_findings
+    update: DeliveryUpdate = {
+        "stop": HEAD_MOVED, "checks": state["checks"].for_attempt(),
+        "review": ReviewState(review_findings=rounds, settled_rulings=review.settled_rulings, review_run_id=review.review_run_id),
+    }
+    if head is not None:
+        assert "work" in state
+        update["work"] = state["work"].moved_to(head)
+    return update
 
 
 @dataclass(frozen=True)

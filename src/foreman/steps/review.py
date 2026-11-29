@@ -9,11 +9,12 @@ from pydantic import TypeAdapter
 from foreman.contracts import InvalidOutput
 from foreman.dispatch import DISPATCH
 from foreman.finding import Weight, blocks, describe_weight
-from foreman.github import CommandTimedOut, ForgeError, PullRequest, ReviewComment
+from foreman.github import CommandTimedOut, ForgeError, PullRequest, ReviewComment, ReviewMoved
 from foreman.outcomes import Halt, stopped
 from foreman.proof import is_test_file
 from foreman.review_round import history
 from foreman.stage_output import Finding, names_mutation
+from foreman.stages import HEAD_MOVED, review_head_moved
 from foreman.state import DeliveryState, DeliveryUpdate
 from foreman.steps import StageInput, StageRun, human_stop
 from foreman.workspace import ContainerUnavailable, ReviewScope, TimedOut, WorkspaceError, WorktreeInspectionFailed
@@ -21,8 +22,6 @@ from foreman.workspace import ContainerUnavailable, ReviewScope, TimedOut, Works
 HALTS = [Halt.review_cap, Halt.review_not_posted, Halt.env_unavailable, Halt.git_failed, Halt.publication_unreconciled]
 # Foreman's own advisory finding, which names each changed file outside the plan's file list and the tests.
 OUTSIDE_PLAN = "foreman-outside-plan"
-# The checked evidence no longer names the reviewed head, so Implement re-establishes it.
-HEAD_MOVED = "head_moved"
 
 
 def inspect(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
@@ -45,7 +44,7 @@ def inspect(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             raise WorktreeInspectionFailed("The run did not record a verified HEAD.")
         worktree = run.workspace.inspect()
         if worktree.head != head:
-            return {"stop": HEAD_MOVED, "checks": state["checks"].for_attempt()}
+            return review_head_moved(state)
         if not worktree.clean or worktree.branch is None:
             raise WorktreeInspectionFailed("The worktree changed after verification.")
         # The reviewer runs its commands in the run's container, built again when the run has none, as Verify does.
@@ -71,7 +70,10 @@ def inspect(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     update: DeliveryUpdate = {}
     current: DeliveryState = state
     while True:
-        answered, _ = run.consult(DISPATCH, "review", current, bound, answered=settle)
+        try:
+            answered, _ = run.consult(DISPATCH, "review", current, bound, answered=settle)
+        except ReviewMoved as exc:
+            return {**update, **review_head_moved(current, exc.head)}
         # The round enters the path once, as the stage it is, however many sessions it took.
         attempts, path = [*update.get("attempts", []), *answered.pop("attempts", [])], update.get("path") or answered.pop("path", [])
         answered.pop("path", None)
@@ -108,7 +110,7 @@ def demonstrate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
 
     try:
         if run.workspace.inspect().head != head:
-            return {"stop": HEAD_MOVED, "checks": state["checks"].for_attempt()}
+            return review_head_moved(state)
         findings = [demonstrated(finding) for finding in report.findings if finding.id != OUTSIDE_PLAN]
         context = run.workspace.review_context(report.base, report.reviewed_head)
     except ContainerUnavailable as exc:
@@ -144,7 +146,7 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     rounds = history({"rounds": review.review_findings}).rounds
     report, target, repo = rounds[-1], PullRequest.model_validate(plan["target"]), state["run"].repo
     if report.reviewed_head != state["checks"].verified_head or (report.reviewed_head, report.base) != (target.headRefOid, target.baseRefOid):
-        return {"stop": HEAD_MOVED, "checks": state["checks"].for_attempt()}
+        return review_head_moved(state)
     scope = TypeAdapter(ReviewScope).validate_python(plan["scope"])
     route = "blocking" if report.blockers else "none"
     body = [f"Review route: {route}. Head: {report.reviewed_head}. Base ref: {report.base}."]
@@ -169,6 +171,8 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     try:
         # The forge rechecks the PR, head and base, and adopts the report that carries this marker before it writes another.
         receipt = run.forge.post_review(repo, target, "\n\n".join(body), comments, marker=marker)
+    except ReviewMoved as exc:
+        return review_head_moved(state, exc.head)
     except CommandTimedOut as exc:
         return stopped(Halt.publication_unreconciled, f"The review may have posted ({exc}). Foreman reconciles it by its marker.", "review")
     except ForgeError as exc:

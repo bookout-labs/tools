@@ -984,10 +984,10 @@ class Finding(RecordContract[FindingRecord]):
     def blocking(self) -> bool:
         if self.ruling_id is not None or not blocks(self.weight):
             return False
-        if self.review_pass == "c" or (self.review_pass == "b" and self.cites is not None):
-            return self.cites is not None
+        if self.review_pass == "c":
+            return self.cites is not None and self.cites["line"] is not None
         if self.review_pass in ("a", "b"):
-            return bool(self.demonstration_exit)
+            return (self.review_pass == "b" and self.cites is not None) or bool(self.demonstration_exit)
         return True
 
 

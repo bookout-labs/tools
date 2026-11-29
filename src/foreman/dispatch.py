@@ -11,7 +11,6 @@ from uuid import uuid4
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
-from pydantic_core import to_jsonable_python
 from typing_extensions import TypedDict
 
 from foreman._raw import is_dict, is_list
@@ -20,7 +19,7 @@ from foreman.budget import Remaining, budget_stop, cut_off, dollar_admission, do
 from foreman.config import ModelDependencyMissing, ModelSpec
 from foreman.contracts import InvalidOutput as InvalidOutput
 from foreman.finding import apply_weights, reported_findings, weighing_prompt
-from foreman.github import ForgeError
+from foreman.github import ForgeError, ReviewMoved
 from foreman.outcomes import Halt
 from foreman.redaction import redact
 from foreman.stage_output import Attempt, AttemptRecord, AttemptUsage, DispatchPlanRecord, Reservation, spec_digest
@@ -84,10 +83,6 @@ class DispatchRun:
         tree = tree or self.workspace.inspect()
         return spec_digest([tree.branch, tree.head, self.workspace.fingerprint()])
 
-    def moved(self, plan: DispatchPlanRecord) -> bool:
-        """Compare this process's preparation with the saved plan as JSON, since checkpoints return tuples as lists."""
-        return to_jsonable_python((self.plan["target"], self.plan["scope"])) != to_jsonable_python((plan["target"], plan["scope"]))
-
     @staticmethod
     def clean(outcome: Outcome) -> Outcome:
         def scrub(value: object) -> object:
@@ -118,14 +113,17 @@ class DispatchRun:
         stage, plan = state["stage"], state.get("plan")
         assert plan is not None
         try:
-            if self.moved(plan):
-                return {"halt": Halt.git_failed, "detail": "The pull request or its diff changed during dispatch."}
+            if (saved := plan["target"]) and (current := self.plan["target"]) and (
+                    saved["number"], saved["headRefOid"], saved["baseRefOid"]) != (current["number"], current["headRefOid"], current["baseRefOid"]):
+                raise ReviewMoved()
             worker_plan: DispatchPlanRecord = {**self.resume(state, reservation, model), "budget_usd": reservation["dollar_allowance"]}
             worker_state, _ = STAGES[stage].project({**state["caller"], "dispatch_plan": worker_plan}, self.workspace)
             if reservation["fingerprint"] != self.fingerprint():
                 return {"halt": Halt.dirty_worktree, "detail": dirty_report(self.workspace.root, "The checkout differs from the tree saved on the reservation of a call never sent. Restore it to that tree, then add Ready.", ())}
         except InvalidOutput as exc:
             return {"halt": Halt.invalid_output, "detail": str(exc)}
+        except ReviewMoved:
+            raise
         except (ForgeError, WorkspaceError) as exc:
             return {"halt": Halt.git_failed, "detail": str(exc)}
         if self.journal is not None:
@@ -190,6 +188,8 @@ def reserve(state: DispatchState, runtime: Runtime[DispatchRun]) -> dict[str, ob
         return {"halt": Halt.model_dependency_missing, "detail": str(exc)}
     except InvalidOutput as exc:
         return {"halt": Halt.invalid_output, "detail": str(exc)}
+    except ReviewMoved:
+        raise
     except (ForgeError, WorkspaceError) as exc:
         return {"halt": Halt.git_failed, "detail": str(exc)}
     assert (work := work_tokens(attempts)) is not None

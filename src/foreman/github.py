@@ -86,6 +86,12 @@ class HandoffChanged(MergeNotArmed):
     pass
 
 
+class ReviewMoved(ForgeError):
+    def __init__(self, head: str | None = None):
+        super().__init__("The pull request changed during review.")
+        self.head = head
+
+
 class QueueRejected(MergeNotArmed):
     pass
 
@@ -970,9 +976,10 @@ class LiveForge:
 
     def post_review(self, repo: str, target: PullRequest, body: str, comments: list[ReviewComment], *, marker: str) -> ReviewReceipt:
         current = reread(lambda: self._view_pr(repo, str(target.number)))
-        if (current.state != "OPEN" or current.baseRefName != target.baseRefName
-                or current.baseRefOid != target.baseRefOid or current.headRefOid != target.headRefOid):
+        if current.state != "OPEN" or current.baseRefName != target.baseRefName:
             raise ForgeError("The pull request changed during review.")
+        if current.headRefOid != target.headRefOid or current.baseRefOid != target.baseRefOid:
+            raise ReviewMoved(current.headRefOid if current.headRefOid != target.headRefOid else None)
         endpoint = f"repos/{redact(repo)}/pulls/{target.number}/reviews"
         tag = f"<!-- foreman-review:{marker} -->"
         def observe() -> ReviewReceipt | None:
@@ -1136,12 +1143,12 @@ class LiveForge:
         pr = self._view_pr(repo, branch)
         if pr.state != "OPEN":
             raise ForgeError("The pull request is not open.")
-        if pr.headRefOid.lower() != sha.lower():
-            raise ForgeError("The pull request head differs from the verified SHA.")
         if not pr.headRefName.startswith(f"{issue}-"):
             raise ForgeError(f"The pull request head branch must start with {issue}-.")
         if pr.baseRefName != self.default_branch(repo) or pr.isCrossRepository:
             raise ForgeError("The pull request must target the repository default branch.")
+        if pr.headRefOid.lower() != sha.lower():
+            raise ReviewMoved(pr.headRefOid)
         return pr
 
     def _queue_snapshot(self, repo: str, number: int) -> QueueSnapshot:
