@@ -94,6 +94,8 @@ If the merge command times out, Foreman checks the same pull request at the veri
 
 The merge stage waits on GitHub, not on a worker. Pending checks pause the run as `merge_pending`; rerunning the same command restarts the merge stage, reads readiness once and repeats no worker call. Red checks, a conflict or a merge-queue rejection send GitHub's evidence back to implement as a repair, which is reviewed again before it is armed. A base that moved before arming gets a fresh review. A head that moved after arming is repaired when it descends from the checked head, and otherwise a person is asked. Only GitHub's confirmed merge of the reviewed head ends the run as `merged`. A merge of any other head ends as `merged_unreviewed`, with no credit or release. The run then names each open issue this one blocked, in any repository, as a `start` line, and admission decides each one. A pull request closed without merge ends as `closed`.
 
+Queue receipt reconciliation also uses the 30-second GitHub re-read from #500. If the PR is still open and its queue entry has disappeared, Foreman waits and reads the receipt once more before deciding whether to repair.
+
 Stage prompts live in `src/foreman/stages/`. The graph selects worker methods from the rule table and validated delivery state.
 
 Before live dispatch, Foreman exports the pstack skills from the repository and commit pinned in `src/foreman/config.py`. It records that pin in the checkpoint and reuses it on resume. A failed fetch or export stops with `skill_missing` and reports `pin unavailable` with the commit. A missing method in a successful export reports `method missing at pin` with the path and commit. Dry runs print `pstack pin not checked (dry run)`.
