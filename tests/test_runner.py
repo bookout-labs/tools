@@ -35,7 +35,7 @@ import httpx
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.pregel import Pregel
 
-from publication_fixture import (BRANCH, EMPTY_SLICE, PROOF_LAUNCHER, PROOF_SCRIPT, SLICE, SUBSCRIBED, VERIFY_SKILL_PATH,
+from publication_fixture import (BRANCH, EMPTY_SLICE, MUTATION, PROOF_LAUNCHER, PROOF_SCRIPT, SLICE, SUBSCRIBED, VERIFY_SKILL_PATH,
                                  contract_text, proof_command, slice_body, write_proof_launcher)
 from test_delivery import (DRAFT_STEPS, IMPLEMENT_STEPS, MERGED_STEPS, REVIEW_STEPS,
                            SUPPLIED_SLICE_STEPS, TRIAGE_STEPS, VERIFY_STEPS)
@@ -2530,7 +2530,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                 if adapter == "codex":
                     setting, = (arg for arg in review_args if arg.startswith("mcp_servers.foreman.args="))
                     self.assertEqual(json.loads(setting.partition("=")[2])[5:],
-                                     [command for command in commands if command and not command.startswith("#")] + ["exit 0"])
+                                     [command for command in commands if command and not command.startswith("#")] + [proof_command("exit 0")])
                 for name, content in files.items():
                     path = read_root / name
                     self.assertEqual(path.stat().st_mode & 0o222, 0)
@@ -4481,9 +4481,14 @@ class MergeStageTest(WakeTest):
     def test_studio_release_completion_resumes_observe_without_running_the_check_early(self):
         original = FakeWorkspace.tracked_file
         production = json.dumps({"command": PRODUCTION_COMMAND, "not_deployed_exit": 3, "timeout_seconds": 60})
+        script = shlex.split(PRODUCTION_COMMAND)[1]
+        terms = contract_text(proof_command("exit 0"), mutation=proof_command(MUTATION), production=production, wrapped=False)
 
         def files(workspace, base, path):
-            return contract_text(production=production) if path == CONTRACT_PATH else original(workspace, base, path)
+            if path == CONTRACT_PATH:
+                workspace.base_files[script] = b""
+                return terms
+            return original(workspace, base, path)
 
         with (patch.object(FakeWorkspace, "tracked_file", files),
               patch("foreman.studio.production.TOOLS", "example/engine"),
