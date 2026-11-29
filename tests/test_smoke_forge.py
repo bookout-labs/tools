@@ -186,7 +186,8 @@ class SmokeForgeTest(unittest.TestCase):
             for output in ({'state': 'open'}, {}, []):
                 with self.transport([*prefix, output]), self.assertRaises(ForgeError):
                     getattr(LiveForge(), method)(REPO, *args)
-            with self.transport([*prefix, *([subprocess.TimeoutExpired('gh', 30), {'state': 'open'}] * 5)]), self.assertRaises(CommandTimedOut):
+            unanswered_close = [subprocess.TimeoutExpired('gh', 30), *[{'state': 'open'}] * 5]
+            with self.transport([*prefix, *unanswered_close * 5]), self.assertRaises(CommandTimedOut):
                 getattr(LiveForge(), method)(REPO, *args)
 
     def test_transport_failures_surface_for_every_operation(self):
@@ -206,7 +207,7 @@ class SmokeForgeTest(unittest.TestCase):
                     transient = isinstance(error, (OSError, subprocess.TimeoutExpired)) or error.stderr.endswith("500)")
                     outputs = [error] * 5 if transient else [error]
                     if transient and method == "close_issue":
-                        outputs = [entry for attempt in outputs for entry in (attempt, {"state": "open"})]
+                        outputs = [error, *[{"state": "open"}] * 5] * 5
                     with self.subTest(method=method, error=error, env=env), \
                          patch('foreman.github.credentials.token', return_value=env['GH_TOKEN'] if env else None), \
                          patch('foreman.github.credentials.invalidate') as invalidate, self.transport(outputs) as run:

@@ -110,7 +110,7 @@ class MergeReceiptTest(unittest.TestCase):
                     self.assertEqual(self.arm(after=(snapshot,), error=error).status, status)
                     self.assertEqual(len(self.writes()), 1)
             with self.assertRaises(MergeNotArmed) as halted:
-                self.arm(after=(SNAPSHOT,) * 5, error=error)
+                self.arm(after=(SNAPSHOT,) * 25, error=error)
             self.assertIn(str(error), str(halted.exception))
             self.assertEqual(len(self.writes()), 5)
 
