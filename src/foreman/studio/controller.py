@@ -3,6 +3,7 @@
 import http.client
 import json
 import subprocess
+from uuid import uuid4
 
 from pydantic import ValidationError
 
@@ -56,7 +57,7 @@ class Controller:
 
     def settle(self, deployment: Deployment) -> None:
         body = json.dumps({"repository": {"full_name": TOOLS}}).encode()
-        completion = Envelope(f"studio:{deployment.sha}:{deployment.phase}", "status", signature_for(body, self.secret), body, TOOLS)
+        completion = Envelope(f"studio:{uuid4().hex}", "status", signature_for(body, self.secret), body, TOOLS)
         self.journal.save(deployment, completion)
         self.intake.replay(ACTIVE_PORT)
 

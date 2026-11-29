@@ -176,7 +176,7 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(self.host.pin.read_text().strip(), NEW)
         self.assertEqual(self.controller.production(NEW), ("deployed", NEW))
         self.assertFalse(self.intake.held)
-        self.assertEqual([entry.id for entry in self.journal.waiting()], [f"studio:{NEW}:active"])
+        self.assertEqual([entry.event for entry in self.journal.waiting()], ["status"])
 
     def test_failed_smoke_keeps_receiving_and_duplicate_wake_reports_once(self):
         def smoke(sha):
@@ -208,6 +208,16 @@ class ControllerTest(unittest.TestCase):
                 self.assertEqual(self.journal.deployments()[-1].phase, expected)
                 self.assertEqual(self.host.pin.read_text().strip(), OLD if phase == "smoking" else NEW)
                 self.assertFalse(intake.held)
+
+    def test_operator_retry_can_settle_the_same_sha_again(self):
+        self.smoke.return_value = (1, "smoke contract failed")
+        self.controller.update()
+        self.assertTrue(self.journal.retry(NEW))
+        self.controller.update()
+        self.assertEqual(self.smoke.call_count, 2)
+        completions = self.journal.waiting()
+        self.assertEqual(len(completions), 2)
+        self.assertNotEqual(completions[0].id, completions[1].id)
 
     def test_failed_restore_reports_recovery_and_keeps_inbox_held(self):
         self.journal.save(Deployment(sha=NEW, previous=OLD, phase="switching", schema_version=48))

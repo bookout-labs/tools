@@ -47,7 +47,7 @@ studio_release:
   smoke: Run T1 from a clean checkout of the candidate SHA. Route the two smoke repositories to that receiver and other deliveries to the active release. Serialize the release and daily smokes.
   switch: After a passing smoke hold new deliveries and drain admitted starts, wakes, lock waiters and dependents. Read main and the queue again. Switch only if the smoked SHA remains the tip and the queue is empty. Verify the installed SHA and schema.
   publish: Use the Studio App to create the next annotated delivery-N with the SHA, SCHEMA_VERSION and smoke evidence. Adopt only an exact matching tag on write readback. Record the tag, SHA and schema on issue 26.
-  recover: Reconcile the inbox, journal, tag and live pin at startup. Restore the previous release after a failure and verify it before reopening. Leave production intake open during a failed smoke. Report once per failed SHA on issue 516.
+  recover: Reconcile the inbox, journal, tag and live pin at startup. Restore the previous release after a failure and verify it before reopening. Leave production intake open during a failed smoke. Report once per failed SHA on issue 516. A newer main SHA or an explicit operator retry can start another attempt.
   completion: Record the settled release and its wake together. Replay held deliveries through accept in arrival order. The local production receipt confirms a merge when the verified live SHA contains it in Git history.
   source: https://docs.warp.dev/factories/factory-as-code/#validate-a-definition
 overview:

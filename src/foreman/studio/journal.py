@@ -22,7 +22,7 @@ class Envelope:
 class Deployment(BaseModel):
     sha: str
     previous: str
-    phase: Literal["smoking", "passed", "switching", "rolling_back", "failed", "active"]
+    phase: Literal["smoking", "passed", "switching", "rolling_back", "failed", "retry", "active"]
     schema_version: int = 0
     evidence: str = ""
     tag: str = ""
@@ -81,3 +81,10 @@ class Journal:
             )
             if completion is not None:
                 self.insert(db, completion)
+
+    def retry(self, sha: str) -> bool:
+        failed = next((item for item in self.deployments() if item.sha == sha and item.phase == "failed"), None)
+        if failed is None:
+            return False
+        self.save(failed.model_copy(update={"phase": "retry"}))
+        return True

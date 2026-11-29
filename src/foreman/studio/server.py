@@ -95,6 +95,7 @@ def main() -> int:
     parser.add_argument("--initial-sha", required=True, help="The initial smoke-verified receiver commit")
     parser.add_argument("--initial-tag", required=True, help="The initial verified delivery-N tag")
     parser.add_argument("--initial-schema", type=int, required=True)
+    parser.add_argument("--retry-sha", help="Record an explicit retry of a failed release and exit")
     args = parser.parse_args()
     if not commit_sha(args.initial_sha) or args.initial_schema < 1 or not TAG.fullmatch(f"refs/tags/{args.initial_tag}"):
         parser.error("Supply an initial delivery-N tag, its full commit SHA and its schema version.")
@@ -104,6 +105,10 @@ def main() -> int:
     with (state / "controller.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         journal = Journal(state / "release.sqlite3")
+        if args.retry_sha is not None:
+            if not commit_sha(args.retry_sha) or not journal.retry(args.retry_sha):
+                parser.error("Supply the full SHA of a failed release in the journal.")
+            return 0
         if not journal.deployments():
             host.verify_initial(args.initial_tag, args.initial_sha)
             journal.save(Deployment(sha=args.initial_sha, tag=args.initial_tag, schema_version=args.initial_schema,
