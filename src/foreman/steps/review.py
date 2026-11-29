@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from langgraph.graph import END, START, StateGraph
+from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from pydantic import TypeAdapter
 
@@ -166,7 +166,7 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         # The forge rechecks the PR, head and base, and adopts the report that carries this marker before it writes another.
         receipt = run.forge.post_review(repo, target, "\n\n".join(body), comments, marker=marker)
     except CommandTimedOut as exc:
-        return stopped(Halt.publication_unreconciled, f"The review may have posted ({exc}). Rerun to adopt it by its marker.", "review")
+        return stopped(Halt.publication_unreconciled, f"The review may have posted ({exc}). Foreman reconciles it by its marker.", "review")
     except ForgeError as exc:
         return stopped(Halt.review_not_posted, str(exc), "review")
     if receipt["state"] != "COMMENTED" or receipt["commit_id"] != report.reviewed_head:
@@ -192,12 +192,11 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
 
     declarations: dict[str, object] = {"halts": [halt.value for halt in HALTS],
                                        "retries": {"blocking_rounds": "src/foreman/models.toml#max_review_rounds"}}
-    return (StateGraph[DeliveryState, None, StageInput, DeliveryState](DeliveryState, input_schema=StageInput, output_schema=DeliveryState)
+    graph = (StateGraph[DeliveryState, None, StageInput, DeliveryState](DeliveryState, input_schema=StageInput, output_schema=DeliveryState)
             .add_node("inspect", run.bind(inspect))
             .add_node("demonstrate", run.bind(demonstrate))
             .add_node("post", run.bind(post))
             .add_node("route", run.bind(route))
-            .add_edge(START, "inspect")
             .add_conditional_edges("inspect", lambda state: ended(state) or "assessed",
                                    {"assessed": "demonstrate", HEAD_MOVED: END, "cancelled": END, "halted": END})
             .add_conditional_edges("demonstrate", lambda state: ended(state) or "demonstrated",
@@ -205,4 +204,5 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
             .add_conditional_edges("post", lambda state: ended(state) or "posted", {"posted": "route", HEAD_MOVED: END, "halted": END})
             .add_conditional_edges("route", lambda state: "halted" if state.get("halt") else state.get("stop", ""),
                                    {"P0": END, "P1": END, "none": END, "halted": END})
-            .compile().with_config({"metadata": {"contract_id": "review", "stage_declarations": declarations}}))
+            )
+    return run.compile("review", graph, declarations)

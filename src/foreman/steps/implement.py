@@ -4,13 +4,12 @@ from collections.abc import Callable
 import re
 import textwrap
 
-from langgraph.graph import END, START, StateGraph
+from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from foreman.check_output import CheckOutput, ReportUnreadable
 from foreman.config import family
 from foreman.contract import CONTRACT_PATH
-from foreman.budget import cut_off
 from foreman.dispatch import DISPATCH
 from foreman.github import ForgeError, PublishedPullRequest
 from foreman.outcomes import Halt, stopped
@@ -42,18 +41,7 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     workspace = run.workspace
     try:
         if work.attempt_head and not (work.head_sha and work.published_head == work.head_sha):
-            if work.built and work.candidate is None:
-                # After a rejected reconciliation the operator curates the checkout, and edit reconciles it again.
-                return {"path": ["prepare"]}
-            # A resumed attempt keeps the edits it owns, and those of its call that was cut off, which dispatch tests and makes again.
-            if cut_off(state.get("attempts", []), "implement"):
-                return {"path": ["prepare"]}
-            worktree = workspace.inspect()
-            owned = worktree.clean or run.dispatch("implement", state, work.owned).fingerprint() == work.owned
-            descends = worktree.head == work.attempt_head or workspace.contains_commit(worktree.head, work.attempt_head)
-            if worktree.branch != work.branch or not descends or not owned:
-                return stopped(Halt.dirty_worktree, f"The checkout differs from the saved attempt on {work.branch}. It is preserved.", "prepare")
-            return {"path": ["prepare"]}
+            return run.reconcile_attempt(state) or {"path": ["prepare"]}
         if work.base_merge is not None and not work.base_merge.head and not work.attempt_head:
             # A conflict repair whose merge is unsaved: a prepare that stopped inside its base merge left it, so the re-entry
             # abandons it and merges again from the fetch (D10). Merge confirms a conflict only at the last reviewed head,
@@ -197,7 +185,7 @@ def edit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                 # The builder returned edits that are gone, so a resumed edit asks the builder again.
                 work = work.model_copy(update={"built": False})
                 return finish(stopped(Halt.implementation_rejected, "The checkout has none of the edits the builder returned. "
-                                      "Restore them, or rerun to build again.", "implement"))
+                                      "Restore the edits if they are still available.", "implement"))
             work = work.model_copy(update={"candidate": candidate, "owned": run.dispatch("implement", state, "").fingerprint()})
         tree = workspace.tree(None)
         if tree != candidate["tree"]:
@@ -394,14 +382,13 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
         return route
 
     declarations = {"halts": [halt.value for halt in HALTS], "retries": {"failed_checks": "src/foreman/models.toml#max_review_rounds"}}
-    return (StateGraph[DeliveryState, None, StageInput, DeliveryState](DeliveryState, input_schema=StageInput, output_schema=DeliveryState)
+    graph = (StateGraph[DeliveryState, None, StageInput, DeliveryState](DeliveryState, input_schema=StageInput, output_schema=DeliveryState)
             .add_node("prepare", run.bind(prepare))
-            .add_node("tests", run.bind(tests))
-            .add_node("edit", run.bind(edit))
+            .add_node("tests", run.bind(tests, reconcile=run.reconcile_attempt))
+            .add_node("edit", run.bind(edit, reconcile=run.reconcile_attempt))
             .add_node("mutate", run.bind(mutate))
             .add_node("commit", run.bind(commit))
             .add_node("publish", run.bind(publish))
-            .add_edge(START, "prepare")
             .add_conditional_edges("prepare", after("prepare"), {"needs_tests": "tests", "prepared": "edit", "cancelled": END, "halted": END})
             .add_conditional_edges("tests", after("tests"), {"tests_accepted": "edit", "tests_rejected": "tests", "halted": END})
             .add_conditional_edges("edit", after("edit"), {"checked": "mutate", "check_failed": "edit", "checks_weakened": "edit",
@@ -409,4 +396,5 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
             .add_conditional_edges("mutate", after("mutate"), {"mutation_survived": "edit", "mutations_caught": "commit", "halted": END})
             .add_conditional_edges("commit", after("commit"), {"committed": "publish", "halted": END})
             .add_conditional_edges("publish", after("publish"), {"published": END, "owned_head_moved": "prepare", "halted": END})
-            .compile().with_config({"metadata": {"contract_id": "implement", "stage_declarations": declarations}}))
+            )
+    return run.compile("implement", graph, declarations)

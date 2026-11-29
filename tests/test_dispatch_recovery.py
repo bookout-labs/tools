@@ -643,9 +643,8 @@ class BuilderSessionTests(PublicationFixture):
                     self.assertEqual(result["stop"], "merged", result.get("halt_detail"))
                     self.assertEqual(self.git("show", f"{self.remote_head()}:items.txt"), "one")
 
-    def test_a_resume_that_calls_no_builder_is_refused_at_prepare_for_a_checkout_moved_off_the_attempt(self):
-        # IM1: publish fails after the check passed, so the resume calls no builder. The same tree on another branch,
-        # or at a head that does not descend from the attempt's, is refused at prepare before any later step runs.
+    def test_resumed_publish_refuses_a_checkout_moved_off_the_attempt(self):
+        # IM1: Publish refuses a moved branch or head even when the tree is identical to the checked tree.
         for moved in ("branch", "head"):
             with self.subTest(moved=moved):
                 self.reset_fixture()
@@ -661,7 +660,7 @@ class BuilderSessionTests(PublicationFixture):
                 before = LiveWorkspace(self.checkout).inspect()
                 result = self.walk(model_edit=edit)
                 self.assertEqual(result["halt"], "dirty_worktree", result.get("halt_detail"))
-                self.assertEqual(result["path"][result["path"].index("prepare"):], ["prepare"])
+                self.assertEqual(result["path"], halted["path"])
                 self.assertEqual(len(seen), 1)
                 self.assertEqual(LiveWorkspace(self.checkout).inspect(), before)
                 self.assertEqual(self.created, [])
@@ -877,7 +876,7 @@ class WorkerUnavailableTests(unittest.TestCase):
             self.assertEqual((halted["halt"], github.edited[8][-1:]), ("worker_unavailable", ["Stopped"]))
             status = github.status["Example/Engine", 8]
             self.assertIn("worker_unavailable", status)
-            self.assertIn("Adding Ready makes the interrupted call again", status)
+            self.assertIn("Remove and add Ready to resume at the halted step.", status)
             for name in models:
                 self.assertIn(f"{name}: quota.", status)
 

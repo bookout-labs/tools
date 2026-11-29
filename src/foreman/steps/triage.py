@@ -1,6 +1,6 @@
 """Triage: admit one issue against its pinned repository and route it to research or planning."""
 
-from langgraph.graph import END, START, StateGraph
+from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from foreman.contracts import InvalidOutput
@@ -53,15 +53,13 @@ def admit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                 plan = plan.model_copy(update={"spec_history": {"settled": item.settled_rulings}})
                 review = review.model_copy(update={"settled_rulings": [ruling.record() for ruling in item.settled_rulings]})
         workspace.validate_origin(issue["repo"])
-        if detail := unmet_prerequisites(forge, repo, forge.blockers(repo, number), item, run.batch_confirmation):
+        if detail := unmet_prerequisites(forge, repo, forge.blockers(repo, number), item, run.production_confirmation):
             # A later recheck can admit the issue once its prerequisites are satisfied.
             return {"stop": "blocked", "halt_detail": detail, "path": ["admit"]}
         base = forge.default_branch(repo)
         pinned = workspace.pin_base(base)
         assert run.greens is not None
-        pinned_contract = admitted(workspace, forge, repo, pinned, run.greens, run.check_log)
-        related = [workspace.check_out_related(entry.repository, forge.default_branch(entry.repository))
-                   for entry in pinned_contract.related_repositories]
+        pinned_contract, related = admitted(workspace, forge, repo, pinned, run.greens, run.check_log)
     except NotReady as exc:
         return stopped(Halt.not_ready, exc.halt_detail(), "admit")
     except (ForgeError, WorkspaceError) as exc:
@@ -100,11 +98,11 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
         return "cancelled" if state.get("stop") == "cancelled" else state["plan"].triage
 
     declarations: dict[str, object] = {"halts": [halt.value for halt in HALTS], "retries": {}}
-    return (StateGraph[DeliveryState, None, StageInput, DeliveryState](DeliveryState, input_schema=StageInput, output_schema=DeliveryState)
+    graph = (StateGraph[DeliveryState, None, StageInput, DeliveryState](DeliveryState, input_schema=StageInput, output_schema=DeliveryState)
             .add_node("admit", run.bind(admit))
             .add_node("route", run.bind(route))
-            .add_edge(START, "admit")
             .add_conditional_edges("admit", lambda state: ended if (ended := outcome(state)) in ("not_ready", "cancelled", "halted") else "admitted",
                                    {"admitted": "route", "not_ready": END, "cancelled": END, "halted": END})
             .add_conditional_edges("route", outcome, dict.fromkeys(ROUTES, END))
-            .compile().with_config({"metadata": {"contract_id": "triage", "stage_declarations": declarations}}))
+            )
+    return run.compile("triage", graph, declarations)

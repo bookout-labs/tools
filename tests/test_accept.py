@@ -29,7 +29,7 @@ from foreman.status import shows
 from foreman.steps import CANCELLATION
 from foreman.workspace import WorkspaceError
 from publication_fixture import BRANCH
-from test_runner import APPROVE, FINDING, MERGE_COMMIT, FakeGitHub, FakeWorkspace, WakeTest, comment, priced_quota, refusal
+from test_runner import APPROVE, EMPTY_SLICE, FINDING, MERGE_COMMIT, FakeGitHub, FakeWorkspace, WakeTest, comment, priced_quota, refusal, slice_body
 
 
 def delivery(label="Ready", action="labeled", **issue):
@@ -206,6 +206,8 @@ class ClosedPrerequisiteTest(WakeTest):
         dependent = self.github.create_issue("Example/Engine", "Dependent", "Body", ["slice", "Ready"], marker="")
         done = self.github.create_issue("Example/Engine", "Done", "Body", ["slice", "Ready"], marker="")
         self.github.closed.update({prerequisite, done})
+        self.github.bodies[("Example/Engine", 8)] = slice_body({**EMPTY_SLICE, "depends_on": ["Prerequisite"],
+                                                              "blocker_numbers": [prerequisite]})
         self.github.dependencies = {8: [prerequisite], dependent: [prerequisite], done: [prerequisite]}
         closed = {**delivery(action="closed", number=prerequisite), "sender": {"login": "someone-else"}}
         self.assertEqual(self.deliver("issues", closed), f"recheck Example/Engine#{prerequisite}")
