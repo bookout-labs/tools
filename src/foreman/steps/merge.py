@@ -59,9 +59,13 @@ class Reviewed:
         repo, issue, branch, head = self.target
         assert issue is not None
         deadline = time.monotonic() + MERGEABILITY_SECONDS
-        while (observation := self.run.forge.readiness(repo, issue, branch, head)).outcome == "uncomputed" and (
-                left := deadline - time.monotonic()) > 0:
+        forge, number = self.run.forge, self.run.merged_pr
+        observation = (forge.readiness(repo, issue, branch, head, merged_pr=number)
+                       if number is not None and number == pull_request_number(self.state)
+                       else forge.readiness(repo, issue, branch, head))
+        while observation.outcome == "uncomputed" and (left := deadline - time.monotonic()) > 0:
             time.sleep(min(REREAD_SECONDS, left))
+            observation = forge.readiness(repo, issue, branch, head)
         return observation, merge.model_copy(update={"observation": observation.model_dump(mode="json")})
 
     @staticmethod

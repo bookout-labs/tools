@@ -58,6 +58,7 @@ class LiveRun:
     # The reverts that the host's saved runs recorded, which admission reads. A run outside the run store sees none.
     reverts: Reverts = no_reverts
     production_confirmation: ProductionConfirmation = no_production_confirmation
+    merged_pr: int | None = None
 
 
 def run_tokens(attempts: list[AttemptRecord]) -> int:
@@ -184,7 +185,8 @@ def compile_delivery(
     stage = StageRun(
         workspace=run.workspace, forge=run.forge, check_log=run.check_log, max_rounds=config.max_review_rounds,
         dispatch=dispatch_run, apply=lambda name, state, result: apply(name, with_run_id(state), result), rewrite=run.rewrite,
-        start=run.start, greens=run.greens, reverts=run.reverts, production_confirmation=run.production_confirmation, resumed_step=resumed_step)
+        start=run.start, greens=run.greens, reverts=run.reverts, production_confirmation=run.production_confirmation,
+        resumed_step=resumed_step, merged_pr=run.merged_pr)
 
     def outcome(state: DeliveryState, success: str) -> str:
         """The typed result a stage carries to the top router."""

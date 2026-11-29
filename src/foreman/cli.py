@@ -212,6 +212,7 @@ def main(
     wake = commands.add_parser("wake", help="wake an issue's open run: it reads the issue for a stop, then continues a run that waits")
     wake.add_argument("--repo", required=True)
     wake.add_argument("--issue", type=int, required=True)
+    wake.add_argument("--merged-pr", type=int, help=argparse.SUPPRESS)
 
     accept = commands.add_parser("accept", help="decide whether a GitHub delivery starts or wakes a run")
     accept.add_argument("--event", required=True, help="the delivery's X-GitHub-Event header")
@@ -311,7 +312,7 @@ def main(
     presentation = RunPresentation()
 
     def live(repo: str, issue: int, workspace: LiveWorkspace, *, answer: str | None = None, request: str | None = None,
-             wake: bool = False) -> int:
+             wake: bool = False, merged_pr: int | None = None) -> int:
         target = replace(live_run or LiveRun(LiveForge(), workspace), check_log=_write_check_log)
 
         def reported(result: DeliveryResult) -> None:
@@ -336,6 +337,7 @@ def main(
                         presentation=presentation,
                         score=dispatcher.ask,
                         wake=wake,
+                        merged_pr=merged_pr,
                         report=reported,
                         log=lambda message: _write_run_log(message, file=sys.stderr),
                     )
@@ -392,7 +394,9 @@ def main(
                 saved = saved_workspace(store, thread)
                 # Ready added again resumes a halted or interrupted run in its saved checkout. The runner reads the repository's settings.
                 workspace = LiveWorkspace.for_run(state_home(), args.repo, args.issue, saved=saved)
-                return live(args.repo, args.issue, workspace, wake=args.command == "wake")
+                if args.command == "wake":
+                    return live(args.repo, args.issue, workspace, wake=True, merged_pr=args.merged_pr)
+                return live(args.repo, args.issue, workspace)
         except (CredentialFailure, ForgeError, OSError, ValueError) as exc:
             _write_run_log(str(exc), file=sys.stderr)
             return 1
