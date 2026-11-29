@@ -8,6 +8,7 @@ commands are the only ones it runs, as for a reviewer granted its diff command a
 from collections.abc import Sequence
 from pathlib import Path
 import sys
+from threading import Lock, Thread
 
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
@@ -76,12 +77,26 @@ def answer(request: Request, host: ContainerHost, container: str, workdir: Path,
 
 
 def main(argv: Sequence[str] = sys.argv[1:], host: ContainerHost | None = None) -> None:
-    container, workdir, seconds, *only = argv
+    container, directory, limit, *only = argv
     docker = host or DockerHost()
+    workdir, seconds = Path(directory), float(limit)
+    stdout_lock = Lock()
+
+    def reply(request: Request) -> None:
+        if (response := answer(request, docker, container, workdir, seconds, only)) is not None:
+            message = ANSWER.dump_json(response).decode() + "\n"
+            with stdout_lock:
+                sys.stdout.write(message)
+                sys.stdout.flush()
+
     for line in sys.stdin:
-        if line.strip() and (response := answer(Request.model_validate_json(line), docker, container, Path(workdir), float(seconds), only)):
-            sys.stdout.write(ANSWER.dump_json(response).decode() + "\n")
-            sys.stdout.flush()
+        if not line.strip():
+            continue
+        request = Request.model_validate_json(line)
+        if request.method == "tools/call" and request.id is not None:
+            Thread(target=reply, args=(request,)).start()
+        else:
+            reply(request)
 
 
 if __name__ == "__main__":
