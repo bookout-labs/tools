@@ -16,6 +16,16 @@ MATT_SKILLS_REPO = os.environ.get("FOREMAN_PINNED_MATT_SKILLS")
 
 
 class BlueprintGenerationTest(unittest.TestCase):
+    def test_builder_and_review_require_both_examples_in_the_check_section(self):
+        examples = "both a visible success example and a visible failure example"
+        builder = (BLUEPRINT / "prompts" / "implement.md").read_text(encoding="utf-8")
+        review = (BLUEPRINT / "prompts" / "review.md").read_text(encoding="utf-8")
+        self.assertIn(
+            f"Under `### How you can check it`, give {examples}, each with its exact command and observed result.",
+            " ".join(builder.split()),
+        )
+        self.assertIn(f"The check section must give {examples}, each with evidence.", " ".join(review.split()))
+
     def test_spec_draft_statechart_is_always_in_the_drawing_runtime_and_review_index(self):
         target = projection.load_target()["stages"]["spec"]
         runtime = projection.project()["procedures"]["spec"]
