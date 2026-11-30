@@ -264,7 +264,7 @@ def _run_smoke(directory: Path, deadline: float, repo: str) -> tuple[int, int | 
 
 
 def smoke_command() -> int:
-    """Own the scratch directory and the smoke's own process group across every exit. The run's processes are the receiver's."""
+    """Run under Studio's process group or own a group for a standalone smoke."""
     if os.environ.get("FOREMAN_STUDIO_RELEASE_SMOKE") == "1":
         return _launch_smoke()
     try:
@@ -277,14 +277,19 @@ def smoke_command() -> int:
 
 def _launch_smoke() -> int:
     deadline = time.monotonic() + len(SMOKE_TARGETS) * SMOKE_SECONDS + GRACE_SECONDS
-    with (tempfile.TemporaryDirectory(prefix="foreman-smoke-") as directory, signals_end_foreman(),
-          owned_group([sys.executable, "-m", "foreman.smoke_command", directory, str(SMOKE_SECONDS)], grace=1) as process):
+    with tempfile.TemporaryDirectory(prefix="foreman-smoke-") as directory:
+        command = [sys.executable, "-m", "foreman.smoke_command", directory, str(SMOKE_SECONDS)]
         try:
-            code = process.wait(timeout=max(0, deadline - time.monotonic()))
-            return code if code >= 0 else 1
+            if os.environ.get("FOREMAN_STUDIO_RELEASE_SMOKE") == "1":
+                # Stay in Studio's group so its deadline also ends the smoke runner.
+                code = subprocess.run(command, timeout=max(0, deadline - time.monotonic()), check=False).returncode
+            else:
+                with signals_end_foreman(), owned_group(command, grace=1) as process:
+                    code = process.wait(timeout=max(0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
             print("smoke exit 1 wall_clock_deadline attempt live run", flush=True)
             return 1
+        return code if code >= 0 else 1
 
 
 if __name__ == "__main__":

@@ -162,6 +162,7 @@ class DryRun:
     # A target checkout whose HEAD stands in for the pinned base, so the stages read its tracked skills.
     checkout: Path | None = None
     scratch: Path | None = None
+    skill_mounts: tuple[Path, ...] = ()
 
     def prepare_container(self, *, base: str, log: CheckLog | None) -> None:
         pass

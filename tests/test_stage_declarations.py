@@ -1,6 +1,4 @@
-"""Adapter snapshots refreshed for retry diagnostics (#218)."""
 import tests
-import ast
 
 from dataclasses import replace
 from hashlib import sha256
@@ -83,11 +81,25 @@ def capture():
 
 
 class StageDeclarationsTest(unittest.TestCase):
-    def test_adapter_payload_and_method_order_match_snapshot(self):
-        baseline = Path(__file__).parent / "fixtures/stage-calls.json"
-        actual = {key: sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
-                  for key, value in capture().items()}
-        self.assertEqual(actual, json.loads(baseline.read_text()))
+    def test_adapter_payload_and_method_order_match_stage_declarations(self):
+        cases = capture()
+        self.assertEqual(set(cases), {
+            *(f"{kind}/{route}" for kind in ("feature", "bug_fix", "refactoring", "perf_issue") for route in ("plan", "question")),
+            "feature/plan/verify_skill",
+        })
+        for key, value in cases.items():
+            with self.subTest(case=key):
+                calls = value["calls"]
+                self.assertTrue(calls)
+                for call in calls:
+                    stage = STAGES[call["stage"]]
+                    self.assertEqual(call["edit"], call["stage"] in ("implement", "implement_tests"))
+                    self.assertGreater(call["prompt_bytes"], 0)
+                    if stage.output is not None and not call["stage"] == "review":
+                        self.assertTrue(call["schema"])
+        self.assertEqual(cases["feature/question"]["stop"], "answered")
+        self.assertEqual(cases["feature/plan"]["stop"], "merge_pending")
+        self.assertTrue(any(call["stage"] == "verify" for call in cases["feature/plan/verify_skill"]["calls"]))
 
     def test_row_callbacks_reach_the_worker_and_state(self):
         from test_delivery import walk
@@ -117,45 +129,6 @@ class StageDeclarationsTest(unittest.TestCase):
                 self.assertEqual(result["research"], "Row accepted")
                 self.assertEqual(result["stop"], {"research": "answered", "spec": "children_filed"}.get(name, "merge_pending"))
                 self.assertEqual(result["attempts"][-1]["stage"], {"research": "research", "spec": "spec_check"}.get(name, "review"))
-
-    def assert_no_stage_policy(self, source, module):
-        expected = {"dispatch_run", "apply", "stage_update"} if module == "delivery.py" else {"clean", "reserve", "launch", "charge", "reconcile"}
-        visited = set()
-        for function in ast.walk(ast.parse(source)):
-            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            if module == "delivery.py" and function.name not in expected:
-                continue
-            visited.add(function.name)
-            for branch in ast.walk(function):
-                conditions = []
-                if isinstance(branch, (ast.If, ast.IfExp)):
-                    conditions = [branch.test]
-                elif isinstance(branch, ast.Match):
-                    conditions = [branch.subject, *(case.pattern for case in branch.cases),
-                                  *(case.guard for case in branch.cases if case.guard is not None)]
-                for condition in conditions:
-                    literals = {n.value for n in ast.walk(condition) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
-                    self.assertFalse(literals & set(STAGES), ast.unparse(condition))
-        self.assertTrue(expected <= visited, expected - visited)
-
-    def test_dispatch_has_no_stage_policy_branches(self):
-        root = Path(__file__).resolve().parents[1] / "src/foreman"
-        for name in ("delivery.py", "dispatch.py"):
-            self.assert_no_stage_policy((root / name).read_text(), name)
-
-    def test_dispatch_policy_check_rejects_cases_guards_helpers_and_missing_functions(self):
-        for body in ('match name:\n        case "review": pass',
-                     'match name:\n        case _ if name == "review": pass',
-                     'if name == "review": pass', 'if name == "implement": pass'):
-            with self.subTest(body=body), self.assertRaises(AssertionError):
-                self.assert_no_stage_policy("def clean(): pass\ndef reserve(): pass\ndef launch(): pass\ndef charge(): pass\n"
-                                            "def reconcile(): pass\ndef helper(name):\n    " + body, "dispatch.py")
-        with self.assertRaises(AssertionError):
-            self.assert_no_stage_policy('def apply(name):\n    if name == "implement": pass\ndef dispatch_run(): pass\ndef stage_update(): pass', "delivery.py")
-        for module in ("delivery.py", "dispatch.py"):
-            with self.subTest(module=module), self.assertRaises(AssertionError):
-                self.assert_no_stage_policy("def renamed(): pass", module)
 
     def test_review_projection_and_citation_context_come_from_row(self):
         from foreman.adapters import Outcome

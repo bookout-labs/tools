@@ -107,6 +107,7 @@ class LaneWorkspace(LiveWorkspace):
         root = parent.root.with_name(f"lane-{key}")
         super().__init__(root, parent.repo, clone=parent.clone, clones=parent.clones, related=parent.related,
                          scratch=root.with_suffix(".scratch"), containers=parent.containers)
+        self.skill_mounts = parent.skill_mounts
 
     def _registered(self) -> bool:
         listed = self._git("worktree", "list", "--porcelain", "-z", cwd=self.clone).split(b"\0")

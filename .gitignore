@@ -7,3 +7,4 @@ dist/
 .promptfoo/
 evidence/
 .scratch.*
+.tmp/

@@ -3,6 +3,7 @@
 import atexit
 import ipaddress
 import os
+from pathlib import Path
 import shutil
 import socket
 import sys
@@ -23,6 +24,10 @@ _RUNTIME_PREFIX = "foreman-test-runtime-"
 if not os.path.basename(os.environ.get("XDG_RUNTIME_DIR", "")).startswith(_RUNTIME_PREFIX):
     os.environ["XDG_RUNTIME_DIR"] = tempfile.mkdtemp(prefix=_RUNTIME_PREFIX)
     atexit.register(shutil.rmtree, os.environ["XDG_RUNTIME_DIR"], True)
+
+# Codex doubles keep session rollouts across Ready, including when another process handles it.
+CODEX_HOME = Path(os.environ["XDG_RUNTIME_DIR"]) / "codex"
+patch("foreman.adapters.codex.CodexAdapter.env", {"CODEX_HOME": str(CODEX_HOME)}).start()
 
 
 def _loopback(host):

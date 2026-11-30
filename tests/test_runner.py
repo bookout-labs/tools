@@ -30,6 +30,7 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from uuid import uuid4
 
 import httpx
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -44,6 +45,7 @@ from foreman.readiness import Escape, MergeState, ProductionCheckRun
 from foreman.adapters import Outcome, Usage
 from foreman.adapters.claude import ClaudeAdapter
 from foreman.adapters.codex import CodexAdapter
+from foreman.budget import work_tokens
 from foreman.credentials import AppCredentials, CredentialFailure, TOKEN_MARGIN, command_environment
 from foreman.cli import _print_run, _write_check_log, main, run_exit_code, started_by
 from foreman.contract import CONTRACT_PATH, parse_contract
@@ -70,7 +72,7 @@ from foreman.stage_output import GateReply, HumanPrompt, ImplementOutput, Review
 from foreman.worker import AttemptJournal, CliWorker, run_worker_command
 from foreman.workspace import ContainerUnavailable, WorkState, LiveWorkspace, DetachedContainer, RelatedCheckout, ReviewDiff, Workspace, WorkspaceError, WorktreeInspectionFailed, WorktreeState
 from skill_fixture import FixtureSkills, fixture_pin, fixture_skills, skill_fixture, checker_reply as spec_check_reply
-from test_adapters import codex_events, fixture_process, worker_process
+from test_adapters import STARTED, codex_events, fixture_process, worker_process
 from test_spec_candidate import CandidateTests
 from owner_contract import assert_channels
 from container_double import container_route
@@ -253,12 +255,30 @@ class RelatedWorkspace(FakeWorkspace):
         return RelatedCheckout(repository=repo, commit=self.related_head, checkout=str(self.related_checkout))
 
 
+def codex_reply(args, events, exit_code=0):
+    resumed = args[:3] == ["codex", "exec", "resume"]
+    session = args[-2] if resumed else str(uuid4())
+    events[0]["thread_id"] = session
+    day = tests.CODEX_HOME / "sessions" / "2026" / "11" / "30"
+    day.mkdir(parents=True, exist_ok=True)
+    rollout = day / f"rollout-2026-11-30T00-00-00-{session}.jsonl"
+    counts = events[-1]["usage"]
+    if resumed:
+        last = json.loads(rollout.read_text().splitlines()[-1])
+        previous = last["payload"]["info"]["total_token_usage"]
+        counts = events[-1]["usage"] = {field: value + previous[field] for field, value in counts.items()}
+    count = {"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": counts}}}
+    with rollout.open("a") as stream:
+        for row in (STARTED, count):
+            stream.write(json.dumps(row) + "\n")
+    return subprocess.CompletedProcess(args, exit_code, "\n".join(map(json.dumps, events)), "")
+
+
 def quota_with_usage(args):
     process = fixture_process(args, "quota", 1)
     if args[0] == "codex":
-        events = fixture_process(args, "success", 0).stdout.splitlines()
-        receipt = next(line for line in events if '"turn.completed"' in line)
-        return subprocess.CompletedProcess(args, 1, process.stdout + "\n" + receipt, "")
+        events = [json.loads(line) for line in process.stdout.splitlines()]
+        return codex_reply(args, [*events, codex_events()[-1]], exit_code=1)
     return process
 
 
@@ -313,7 +333,7 @@ def worker_reply(args, reply):
     if args[0] == "codex":
         events = codex_events()
         events[-2]["item"]["text"] = json.dumps(reply) if isinstance(reply, dict) else reply
-        return subprocess.CompletedProcess(args, 0, "\n".join(map(json.dumps, events)), "")
+        return codex_reply(args, events)
     recorded = fixture_process(args, "success", 0)
     envelope = json.loads(recorded.stdout)
     field = "structured_output" if args[0] == "claude" else "structuredOutput"
@@ -1151,6 +1171,9 @@ class LiveRunnerTest(unittest.TestCase):
                 with patch.object(self.github, "readiness", side_effect=observe):
                     result = self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE, {"implementation": "built"}, APPROVE])
                 self.assertEqual(result["stop"], "merged")
+                builders = [a for a in result["attempts"] if a["stage"] == "implement"]
+                self.assertEqual([work_tokens([a]) for a in builders], [28008, 28008])
+                self.assertEqual([a["native_usage"]["entries"]["turn"]["input_tokens"] for a in builders], [27979, 55958])
                 # The repair Implement prompt comes before the new head's Verify and three Review passes.
                 repair = json.loads(self.prompts[-5].split("Delivery state:\n")[1])
                 self.assertTrue(repair["checks"]["failure_output"].startswith(f"GitHub: PR #12 head={HEAD}"))
@@ -1989,6 +2012,12 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         state = json.loads(self.prompts[-5].split("Delivery state:\n")[1])
         self.assertEqual(ReviewState.model_validate(state["review"]).findings, [{**FINDING, "review_pass": "a", "demonstration_exit": 1}])
 
+    def test_implement_prompt_keeps_comment_review_in_the_builder_call(self):
+        self.walk([{"triage": "plan"}, {"implementation": "Built."}, APPROVE])
+        prompt, = [prompt for prompt in self.prompts if prompt.startswith("# Implement the slice\n")]
+        self.assertIn("When applying `no-comments`, review the comments in your diff within this call.\n"
+                      "Skip the `comment-sicko` subagent.", prompt)
+
     def test_review_posts_only_changed_lines_inline(self):
         findings = [
             FINDING,
@@ -2108,15 +2137,18 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         worker.assert_not_called()
 
     def test_empty_method_halts_before_dispatch(self):
-        for method, content, detail in (
-            ("architect/SKILL.md", "", "method is empty"),
-            ("why/SKILL.md", "", "method is empty"),
+        for method in (
+            "architect/SKILL.md",
+            "why/SKILL.md",
+            "no-comments/SKILL.md",
+            "unslop/SKILL.md",
+            "technical-writing/SKILL.md",
         ):
-            with self.subTest(method=method, detail=detail), TemporaryDirectory(dir=self.cwd.parent) as directory:
+            with self.subTest(method=method), TemporaryDirectory(dir=self.cwd.parent) as directory:
                 self.checkpoint = Path(directory) / "runs.sqlite3"
                 pin = fixture_pin(Path(directory) / "fixture")
                 source = Path(pin.repository)
-                (source / "pstack" / "skills" / method).write_text(content, encoding="utf-8")
+                (source / "pstack" / "skills" / method).write_text("", encoding="utf-8")
                 git(source, "add", "--", "pstack")
                 git(source, "-c", "user.name=Foreman", "-c", "user.email=foreman@example.invalid",
                     "-c", "commit.gpgSign=false", "commit", "--quiet", "-m", "Synthetic invalid method")
@@ -2129,7 +2161,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                 self.assertEqual(result.get("skill_reason", ""), "method_missing")
                 self.assertIn(method, result.get("halt_detail", ""))
                 self.assertIn(commit, result.get("halt_detail", ""))
-                self.assertIn(detail, result.get("halt_detail", ""))
+                self.assertIn("method is empty", result.get("halt_detail", ""))
                 self.assertEqual(self.calls, [])
                 # Only the status mirror reads the issue, after the halt.
                 load_issue.assert_called_once_with("Example/Engine", 8)
@@ -3016,7 +3048,15 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                     ]}
                     reviewed = self.walk([{"implementation": "First slice."}, {"implementation": "Built."}, evidence, APPROVE], workspace=workspace, wake=True)
                     self.assertEqual(reviewed["stop"], "needs_human", reviewed.get("halt_detail"))
-                    review_args = next(args for args in self.argvs if args[-1].startswith(stage_text("review") + "\n"))
+                    reviews = [args for args in self.argvs if args[-1].startswith(stage_text("review") + "\n")]
+                    verify_args = next(args for args in self.argvs if args[-1].startswith(stage_text("verify") + "\n"))
+                    self.assertIn("replay the pinned synthetic fixture in isolation", verify_args[-1])
+                    self.assertIn(LARGE_PLAN_TRACE, verify_args[-1])
+                    self.assertEqual(len(reviews), 3)
+                    for args in reviews:
+                        self.assertIn("Use the approved drawing and checked trace", args[-1])
+                        self.assertIn("Fixture completed unaided.", args[-1])
+                    review_args = reviews[0]
 
                 read_root = workspace.scratch.resolve() / "large-plan" / drawing
                 adapter = "claude" if model_name.startswith("claude-") else "codex"
@@ -3033,8 +3073,13 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                 commands = reviewed["dispatch_plan"]["scope"]["command"].splitlines()
                 if adapter == "codex":
                     setting, = (arg for arg in review_args if arg.startswith("mcp_servers.foreman.args="))
+                    package, export, *_ = map(Path, reviewed["dispatch_plan"]["read_roots"])
+                    skill_reads = [shlex.join(("cat", str(path))) for path in (
+                        package / "review-quality.md", export / "blast-radius/SKILL.md",
+                    )]
                     self.assertEqual(json.loads(setting.partition("=")[2])[5:],
-                                     [command for command in commands if command and not command.startswith("#")] + [proof_command("exit 0")])
+                                     [command for command in commands if command and not command.startswith("#")]
+                                     + [proof_command("exit 0")] + skill_reads)
                 for name, content in files.items():
                     path = read_root / name
                     self.assertEqual(path.stat().st_mode & 0o222, 0)
@@ -4995,6 +5040,77 @@ class MergeStageTest(WakeTest):
 
     REPLIES = [{"triage": "plan"}, {"implementation": "built"}, APPROVE]
 
+    def test_ready_finishes_a_merge_saved_during_wake_shutdown(self):
+        self.github.queue_merges = False
+        self.assertEqual(self.walk(self.REPLIES)["stop"], "merge_pending")
+        script = r"""
+import json, os, signal, sys
+from contextlib import contextmanager
+from pathlib import Path
+from threading import Event
+from unittest.mock import patch
+from foreman.cli import main
+from foreman.delivery import LiveRun
+from foreman.process_group import signals_end_foreman
+from test_runner import FakeGitHub, FakeWorkspace
+
+terminated = Event()
+
+@contextmanager
+def observe_sigterm():
+    with signals_end_foreman():
+        stop = signal.getsignal(signal.SIGTERM)
+        def received(signum, frame):
+            terminated.set()
+            stop(signum, frame)
+        signal.signal(signal.SIGTERM, received)
+        yield
+
+class Forge(FakeGitHub):
+    def readiness(self, *args):
+        result = super().readiness(*args)
+        os.kill(os.getpid(), signal.SIGTERM)
+        assert terminated.wait(10), "Foreman did not receive SIGTERM"
+        return result
+
+    def arm_auto_merge(self, *args, **kwargs):
+        raise AssertionError("re-armed during wake")
+
+forge = Forge()
+forge.merge_calls = json.loads(sys.argv[2])
+with patch("foreman.cli.signals_end_foreman", observe_sigterm):
+    sys.exit(main(["wake", "--repo", "Example/Engine", "--issue", "8"],
+                  checkpoint=Path(sys.argv[1]), live_run=LiveRun(forge, FakeWorkspace(Path.cwd()))))
+"""
+        bootstrap = f"import sys; sys.path[:0] = {[str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]!r}\n"
+        wake = subprocess.run([sys.executable, "-c", bootstrap + script, str(self.checkpoint), json.dumps(self.github.merge_calls)],
+                              cwd=self.cwd, capture_output=True, text=True, timeout=30)
+        self.assertEqual(wake.returncode, 128 + signal.SIGTERM, wake.stderr)
+        config = {"configurable": {"thread_id": issue_thread("Example/Engine", 8)}}
+        with SqliteSaver.from_conn_string(str(self.checkpoint)) as saver:
+            saver.serde = checkpoint_serializer()
+            record = saver.get_tuple(config)
+            self.assertEqual(record.checkpoint["channel_values"]["stop"], "none")
+            self.assertIn(("stop", "merged"), [(channel, value) for _, channel, value in record.pending_writes])
+
+        self.assertEqual(self.deliver("pull_request", pull_delivery(12, "closed")), "ignored")
+        self.github.ready_again(8)
+        ready = {"action": "labeled", "label": {"name": "Ready"}, "issue": {"number": 8, "labels": [{"name": "Ready"}]},
+                 "repository": {"full_name": "Example/Engine"}}
+        self.assertEqual(self.deliver("issues", ready), "start Example/Engine#8")
+        code, output, result = self.command(["start", "--repo", "Example/Engine", "--issue", "8"],
+                                            replies=[{"score": 1, "evidence": "Confirmed merge"}] * 2)
+        self.assertEqual(code, 0, output)
+        self.assertIn("done merged", output)
+        self.assertTrue(shows(self.github, "Example/Engine", 8, "Done"))
+        self.assertEqual(self.github.merge_calls, [("Example/Engine", 8, BRANCH, HEAD)])
+        merge = result["merge"]
+        self.assertEqual(Observation.model_validate(merge.observation).pr.head.sha, result["checks"].verified_head)
+        self.assertEqual((merge.merge_commit_sha, merge.production_check.exit_code), (MERGE_COMMIT, 0))
+        with SqliteSaver.from_conn_string(str(self.checkpoint)) as saver:
+            saver.serde = checkpoint_serializer()
+            self.assertEqual(saver.get_tuple(config).checkpoint["channel_values"]["stop"], "merged")
+
     def test_studio_release_completion_resumes_observe_without_running_the_check_early(self):
         original = FakeWorkspace.tracked_file
         production = json.dumps({"command": PRODUCTION_COMMAND, "not_deployed_exit": 3, "timeout_seconds": 60})
@@ -5666,7 +5782,8 @@ class FirstSaveTest(WakeTest):
     def history(self, thread):
         """The thread's records apart from ids, the skills' scratch directory and the production check's time, which
         differ between any two starts."""
-        return re.sub(r"foreman-skills-[\w-]+|[0-9a-f]{32,64}|\d{4}-\d\d-\d\dT[\d:+]+", "<id>", repr(self.records(thread)))
+        return re.sub(r"foreman-skills-[\w-]+|[0-9a-f]{32,64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|\d{4}-\d\d-\d\dT[\d:+]+",
+                      "<id>", repr(self.records(thread)))
 
     def where(self, thread):
         """The saved run's next steps and its stage."""

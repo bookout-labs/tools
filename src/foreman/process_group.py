@@ -33,17 +33,24 @@ def owned_group(command: Sequence[str], grace: float = 0, **popen: Any) -> Gener
     try:
         yield process
     finally:
-        if grace:
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGTERM)
-            with suppress(subprocess.TimeoutExpired):
-                process.wait(timeout=grace)
-        with suppress(ProcessLookupError):
-            # Processes can ignore TERM even after their parent exits.
-            os.killpg(process.pid, signal.SIGKILL)
-        process.wait()
+        stop_group(process, grace=grace)
         # Orphans are reaped by init shortly after the signal. macOS answers EPERM while only zombies remain.
         with suppress(ProcessLookupError, PermissionError):
             while True:
                 os.killpg(process.pid, 0)
                 time.sleep(0.01)
+
+
+def stop_group(process: subprocess.Popen[Any], *, grace: float, kill_timeout: float | None = None) -> None:
+    """Stop an isolated group, giving surviving members time to handle TERM."""
+    # macOS can return EPERM for a process group containing only zombies.
+    with suppress(ProcessLookupError, PermissionError):
+        if grace:
+            os.killpg(process.pid, signal.SIGTERM)
+            deadline = time.monotonic() + grace
+            while (remaining := deadline - time.monotonic()) > 0:
+                process.poll()
+                os.killpg(process.pid, 0)
+                time.sleep(min(remaining, 0.01))
+        os.killpg(process.pid, signal.SIGKILL)
+    process.wait(timeout=kill_timeout)

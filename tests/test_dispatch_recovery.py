@@ -32,7 +32,7 @@ from foreman.worker import CliWorker, assignment, run_worker_command
 from foreman.workspace import LiveWorkspace, WorkspaceError, WorktreeState
 from tests.skill_fixture import skill_fixture, verify_checkout
 from test_delivery import EMPTY_SLICE, walk
-from test_adapters import codex_events, codex_process, fixture_process
+from test_adapters import STARTED, codex_events, codex_process, fixture_process, rollout_count
 from publication_fixture import REPO, TOTALS, PublicationFixture, resume_id
 from test_runner import APPROVE, FakeGitHub, FakeWorkspace, refusal
 
@@ -130,6 +130,43 @@ class IssueLockTests(unittest.TestCase):
 
 
 class CodexQuotaResumeTests(PublicationFixture):
+    def test_ready_after_a_zero_work_codex_quota_charges_only_the_successful_call(self):
+        home = Path(self.fixture.enter_context(TemporaryDirectory()))
+        self.fixture.enter_context(patch.object(CodexAdapter, "env", {"CODEX_HOME": str(home)}))
+        quota = fixture_process(["codex"], "quota", 1)
+        session = json.loads(quota.stdout.splitlines()[0])["thread_id"]
+        day = home / "sessions" / "2026" / "11" / "30"
+        day.mkdir(parents=True)
+        rollout = day / f"rollout-2026-11-30T00-00-00-{session}.jsonl"
+        rollout.write_text(json.dumps(STARTED) + "\n")
+        sol = load_config().nodes["implement"].models[0]
+
+        def stop(model, state, instruction):
+            return (CodexAdapter(sol).read(quota, Call("prompt", "{}", True, home))
+                    if model == sol else Outcome("quota", usage=SCRIPTED_USAGE))
+
+        def answer(args, cwd, env):
+            self.assertEqual((args[:3], args[-2]), (["codex", "exec", "resume"], session))
+            self.edit()
+            events = codex_events()
+            events[-2]["item"]["text"] = json.dumps({
+                "implementation": "built", "human_question": None, "no_change": None, "equivalent_mutations": [],
+            })
+            with rollout.open("a") as stream:
+                for row in (STARTED, rollout_count(27979, 0, 29)):
+                    stream.write(json.dumps(row) + "\n")
+            return codex_process(events)
+
+        paused = self.walk(model_edit=stop)
+        self.assertEqual(paused["stop"], "worker_unavailable")
+        self.assertEqual(work_tokens([next(a for a in paused["attempts"] if a["stage"] == "implement")]), 0)
+        worker = CliWorker(self.checkout, run=answer, scratch_root=home, containers=lambda base: ("container-1", 1800))
+        resumed = self.walk(model_edit=lambda model, state, instruction: worker("implement", model, state, instruction))
+        self.assertEqual(resumed["stop"], "merged", resumed.get("halt_detail"))
+        accepted, = [a for a in resumed["attempts"] if a["stage"] == "implement" and a["outcome"] == "ran"]
+        self.assertEqual(work_tokens([accepted]), 28008)
+        self.assertNotIn("work_charge", accepted)
+
     def test_codex_quota_after_partial_edits_is_charged_its_rollout_and_resumes_its_session(self):
         # DP3 and D10: a Codex quota stop after edits is charged what its rollout logged and the next models run. The run
         # halts worker_unavailable, keeping that session as the builder's, and the call Ready makes resumes it on the

@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
@@ -348,6 +349,7 @@ class LargePlan:
 class Workspace(Protocol):
     root: Path
     scratch: Path | None
+    skill_mounts: tuple[Path, ...]
 
     def prepare_container(self, *, base: str, log: CheckLog | None) -> None: ...
     def container_route(self, base: str) -> tuple[str, float]: ...
@@ -442,6 +444,31 @@ def subcommand(args: Sequence[str]) -> str:
     return ""
 
 
+def _remove_scratch(path: Path | str, *, parent_fd: int | None = None) -> None:
+    # Open only real directories and keep child operations relative to the open
+    # parent so a symlink cannot redirect traversal or chmod outside scratch.
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+    except FileNotFoundError:
+        if parent_fd is None:
+            return
+        raise
+    try:
+        with os.scandir(fd) as scan:
+            entries = list(scan)
+        if entries and not os.access(".", os.W_OK | os.X_OK, dir_fd=fd):
+            mode = stat.S_IMODE(os.fstat(fd).st_mode)
+            os.fchmod(fd, mode | stat.S_IWUSR | stat.S_IXUSR)
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                _remove_scratch(entry.name, parent_fd=fd)
+            else:
+                os.unlink(entry.name, dir_fd=fd)
+    finally:
+        os.close(fd)
+    os.rmdir(path, dir_fd=parent_fd)
+
+
 class LiveWorkspace:
     def __init__(self, root: Path, repo: str = "", *, clone: Path | None = None, clones: Path | None = None,
                  related: Path | None = None, scratch: Path | None = None, containers: ContainerHost | None = None):
@@ -453,6 +480,7 @@ class LiveWorkspace:
         self.clones = clones
         self.related = related
         self.scratch = scratch
+        self.skill_mounts: tuple[Path, ...] = ()
         self.containers: ContainerHost = containers or DockerHost()
         # The run's attempt container, built at its first use in this process.
         self._container: str | None = None
@@ -526,10 +554,12 @@ class LiveWorkspace:
         if self.scratch:
             self.scratch.mkdir(parents=True, exist_ok=True)
             mounts.append(Mount(self.scratch))
-            if checkout == self.root:
+        if checkout == self.root:
+            if self.scratch:
                 skill_root = self.scratch / VERIFY_SKILL_MOUNT
                 skill_root.mkdir(exist_ok=True)
                 mounts.append(Mount(skill_root, read_only=True))
+            mounts.extend(Mount(root, read_only=True) for root in self.skill_mounts)
         mounts.extend(mount for _, root in related for mount in (Mount(root, read_only=True), Mount(self._common_dir(root), read_only=True)))
         if self.scratch and (drawings := self.scratch / "large-plan").is_dir():
             mounts.append(Mount(drawings, read_only=True))
@@ -841,11 +871,11 @@ class LiveWorkspace:
             return False
         with self._shared():
             self._git("worktree", "remove", str(self.root), cwd=self.clone)
-        if self.scratch is not None and self.scratch.exists():
-            for directory in (self.scratch / VERIFY_SKILL_MOUNT).rglob("*"):
-                if directory.is_dir() and not directory.is_symlink():
-                    directory.chmod(0o755)
-            shutil.rmtree(self.scratch)
+        if self.scratch is not None:
+            try:
+                _remove_scratch(self.scratch)
+            except OSError as exc:
+                raise WorkspaceError(f"could not remove scratch {self.scratch}: {exc}") from exc
         return True
 
     def create_branch(self, branch: str, base: str, *, pinned: str = "") -> None:

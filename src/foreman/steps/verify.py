@@ -6,6 +6,7 @@ from langgraph.graph.state import CompiledStateGraph
 from foreman.dispatch import DISPATCH
 from foreman.github import ForgeError
 from foreman.outcomes import Halt, stopped
+from foreman.redaction import register_public_shas
 from foreman.verify_evidence import checked_trace, pinned_rig, post_evidence, replay_mode, replay_summary
 from foreman.stage_output import LARGE_PLAN_TRACE, SyntheticReceipt, VerifyCriterionRecord, VerifyState
 from foreman.state import DeliveryState, DeliveryUpdate
@@ -14,7 +15,6 @@ from foreman.workspace import LargePlan, ContainerUnavailable, WorkState, Worksp
 
 HALTS = [Halt.dirty_worktree, Halt.env_unavailable, Halt.git_failed, Halt.publish_failed, Halt.publication_unreconciled,
          Halt.criterion_unverified]
-# The evidence no longer names the PR head, so Implement fetches the moved head and re-establishes it.
 HEAD_MOVED = "head_moved"
 
 
@@ -99,6 +99,7 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return stopped(Halt.git_failed, str(exc))
     if pr is None or pr.state != "OPEN":
         return stopped(Halt.publish_failed, "The pull request is closed or missing, so the evidence was not posted.")
+    register_public_shas((pr.headRefOid, pr.baseRefOid, verify.tested_head))
     posted = post_evidence(state, run, pr, verify)
     if not isinstance(posted, VerifyState):
         return posted

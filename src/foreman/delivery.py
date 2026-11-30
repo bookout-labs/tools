@@ -21,7 +21,7 @@ from foreman.report import Rewrite, no_rewrite
 from foreman.lane_workspace import LaneWorkspace
 from foreman.doctor import DEFAULT_BUDGET_USD, DEFAULT_TOKEN_CAP, GreenChecks
 from foreman.github import ProductionConfirmation, Forge
-from foreman.skill_rules import SkillMissing, SkillSource, export_skills, stage_methods
+from foreman.skill_rules import PACKAGE_SKILLS, SkillMissing, SkillSource, export_skills, stage_methods
 from foreman.stage_output import (
     PlanState, DispatchStage, DispatchPlan, DispatchPlanRecord, AttemptRecord, StageOutput, StoredSlice, parse_output, spec_digest,
 )
@@ -116,6 +116,8 @@ def compile_delivery(
     if missing:
         raise ValueError(f"delivery config is missing {', '.join(missing)}")
     methods_root = run.skills(config.pstack, config.matt_skills, scratch) if scratch is not None else None
+    if methods_root is not None:
+        run.workspace.skill_mounts = (methods_root, PACKAGE_SKILLS)
     prompts = {name: stage_text(name) for name in (*MODEL_STAGES, "spec_check", "implement_tests")}
 
     def with_run_id(state: DeliveryState) -> DeliveryState:

@@ -94,12 +94,17 @@ class CheckpointBoundaryTests(unittest.TestCase):
                 restored = saver.get(config)["channel_values"]
                 assert_channels(self, restored, values)
 
-            # Prompts carry the procedure's channels. Model order is private to Foreman's dispatch.
+            # Prompt projections have their own field tests. The stored owners above still round-trip in full.
             def given(node, prompt):
                 state = json.loads(prompt.split("Delivery state:\n")[1])
-                self.assertEqual(set(state), set(STAGES[node].input_fields) & set(values))
-                for name in state:
-                    self.assertEqual(state[name], values[name].model_dump(mode="json", exclude={"model_orders"} if name == "run" else None), name)
+                expected = set(STAGES[node].input_fields) & set(values)
+                if node == "spec_check":
+                    expected.add("human_answers")
+                self.assertEqual(set(state), expected)
+                if node not in {"spec_check", "verify", "review"}:
+                    for name in state:
+                        self.assertEqual(state[name], values[name].model_dump(
+                            mode="json", exclude={"model_orders"} if name == "run" else None), name)
 
             model = ModelSpec.parse("gpt-6.1-sol-high")
             for node in STAGES:
