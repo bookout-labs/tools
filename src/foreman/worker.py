@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -28,6 +29,7 @@ from foreman.config import ConfigError, ModelSpec
 from foreman.credentials import command_environment
 from foreman.finding import WeighedFindings
 from foreman.process_group import owned_group
+from foreman.skill_rules import review_skill_files
 from foreman.state import ChecksState, RunState
 from foreman.stage_output import DispatchPlan
 from foreman.stages import STAGES
@@ -209,9 +211,7 @@ class CliWorker:
         schema = json.dumps(contract.model_json_schema())
         followup = (plan.weigh or plan.repair) if plan else None
         prompt = followup or assignment(node, state, instruction, kept)
-        # Counts only the prompt, excluding the separate output schema,
-        # CLI system prompts, tool definitions/results and hidden model work.
-        prompt_bytes = len(prompt.encode("utf-8"))
+        read_roots = tuple(Path(root) for root in plan.read_roots) if plan else ()
 
         budget = plan.budget_usd if plan else None
         checks: tuple[str, ...] = ()
@@ -222,6 +222,15 @@ class CliWorker:
             # The reviewer reads through its diff command and may run the contract's check (item 16).
             check = ChecksState.model_validate(state.get("checks") or {}).check
             checks = (*TypeAdapter(ReviewScope).validate_python(plan.scope).commands, *((check,) if check else ()))
+            if model.family == "gpt" and checks:
+                reads = tuple(shlex.join(("cat", str(path))) for path in review_skill_files(plan.methods, read_roots))
+                if reads:
+                    checks += reads
+                    prompt += "\n\nGranted skill read commands:\n" + "\n".join(reads)
+        # Counts only the prompt, excluding the separate output schema,
+        # CLI system prompts, tool definitions/results and hidden model work.
+        prompt_bytes = len(prompt.encode("utf-8"))
+
         adapter = ADAPTERS[model.family](model)
         launched = False
         with ExitStack() as stack:
@@ -232,8 +241,8 @@ class CliWorker:
             directory = kept or Path(stack.enter_context(TemporaryDirectory(prefix="foreman-worker-", dir=self.scratch_root)))
             try:
                 call = Call(prompt, schema, edit=edit, checks=checks, drive=drive,
-                            read_roots=tuple(Path(root) for root in plan.read_roots) if plan else (),
-                            temp_dir=directory, budget_usd=BudgetUsd(Decimal(budget)) if budget else None, resume=plan.resume if plan else None)
+                            read_roots=read_roots, temp_dir=directory, budget_usd=BudgetUsd(Decimal(budget)) if budget else None,
+                            resume=plan.resume if plan else None)
                 if call.shell:
                     if self.containers is None:
                         raise CapabilityUnavailable(f"{node} runs commands, and this worker has no attempt container")
