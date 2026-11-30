@@ -71,6 +71,9 @@ docs/graph/blueprint/prompts/implement.md:
 
       change.
 
+      Write the explanation as it will appear on the published pull request, treating
+      publication and the checks you ran as complete.
+
       Rewrite the explanation for the whole PR after a repair, and describe the combined
       change in
 

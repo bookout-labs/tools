@@ -21,6 +21,7 @@ and a visible failure example, each with its exact command and observed result. 
 outcome is expected. Use the accepted red/green evidence or link to it when available. Keep the
 targeted command distinct from the full check command. Give a specific way to stop or reverse the
 change.
+Write the explanation as it will appear on the published pull request, treating publication and the checks you ran as complete.
 Rewrite the explanation for the whole PR after a repair, and describe the combined change in
 the final answer for a parent batch or large plan. Foreman verifies the final tree, commits and publishes. Foreman adds the drawings.
 

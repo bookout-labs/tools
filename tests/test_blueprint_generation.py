@@ -25,6 +25,14 @@ class BlueprintGenerationTest(unittest.TestCase):
             " ".join(builder.split()),
         )
 
+    def test_builder_writes_the_explanation_for_the_published_pull_request(self):
+        builder = (BLUEPRINT / "prompts" / "implement.md").read_text(encoding="utf-8")
+        self.assertEqual(builder, (ROOT / "src/foreman/stages/implement.md").read_text(encoding="utf-8"))
+        self.assertIn(
+            "Write the explanation as it will appear on the published pull request, treating publication and the checks you ran as complete.",
+            builder,
+        )
+
     def test_spec_requires_pre_merge_proof_at_the_candidate_revision(self):
         spec = (BLUEPRINT / "prompts" / "spec.md").read_text(encoding="utf-8")
         self.assertEqual(spec, (ROOT / "src/foreman/stages/spec.md").read_text(encoding="utf-8"))
