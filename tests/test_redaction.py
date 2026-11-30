@@ -288,7 +288,6 @@ class RedactionTest(unittest.TestCase):
             ("publication.py", "publish_pr"): 2,
             ("steps/implement.py", "prepare"): 1,
             ("steps/implement.py", "commit"): 2,
-            ("steps/implement.py", "publish"): 1,
             ("workspace.py", "branch_command"): 1,
             ("workspace.py", "commit_commands"): 1,
             ("workspace.py", "push_command"): 1,
