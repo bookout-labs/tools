@@ -19,11 +19,12 @@ from foreman.dry_run import DryRun, ScriptHandler
 from foreman.dispatch import InvalidOutput
 from foreman.github import BOT_LOGIN, CommandTimedOut, ForgeError, IssueComment, LiveForge, PublishedPullRequest, status_body
 from foreman.readiness import Escape
-from foreman.stage_output import HumanAnswer, VerifyOutput
+from foreman.stage_output import LARGE_PLAN_TRACE, HumanAnswer, ReviewOutput, VerifyOutput, spec_digest
 from foreman.stages import STAGES, Acceptance
 from foreman.skill_rules import TargetSkillUnreadable, stage_methods, target_skills
-from foreman.state import ChecksState, PlanState, ReviewState, RunState, StartSettings, VerifyState
+from foreman.state import ChecksState, LaneBuild, PlanState, ReviewState, RunState, StartSettings, VerifyState
 from foreman.steps import CANCELLATION, StageRun, verify
+from foreman.synthetic_replay import Observation, ReplayIdentity, ReplayReport, SealedReplay
 from foreman.worker import assignment
 from foreman.workspace import BaseMerge, ContainerUnavailable, LiveWorkspace, RelatedCheckout, WorkState, WorkspaceError, WorktreeState
 from pydantic import TypeAdapter, ValidationError
@@ -607,9 +608,49 @@ if __name__ == "__main__":
 
 
 class LargePlanVerifyTest(unittest.TestCase):
-    def test_diagnostic_trace_is_posted_and_cannot_replace_a_criterion(self):
-        from foreman.stage_output import LARGE_PLAN_TRACE
+    def test_multi_lane_posts_sealed_report_before_failed_criterion_or_moved_head(self):
+        report = ReplayReport(
+            identity=ReplayIdentity(admission="run-1", head=HEAD, trace="trace", fixture="fixture",
+                                    starting_state="start", mode="diagnostic"),
+            observations=[Observation(row=("implement", "prepare", 1), inputs={"large_input": "z" * 100_000},
+                                      result="observed", saved_fields={}, effects={}, next_step=None, causes={})],
+            failures=[], stand_ins=[], unexercised=[("implement", "lane_wave", 1)],
+            final_result="stopped early", expected_final_result="complete",
+        )
+        sealed = SealedReplay(digest=spec_digest(report.model_dump(mode="json")), report=report)
+        audit = {"criterion": LARGE_PLAN_TRACE, "result": "unverified", "observation": "stopped early", "evidence": "fixture"}
+        saved = VerifyState(outcome="driven", tested_head=HEAD,
+                            criteria=[{**CRITERION, "evidence": "long evidence " * 6000}, audit],
+                            synthetic={"report": sealed.report.identity.filename, "digest": sealed.digest})
+        for observed, expected in ((HEAD, "failed"), (MOVED, verify.HEAD_MOVED)):
+            with self.subTest(observed=observed):
+                forge = Forge(heads=[pr(head=observed)])
+                with patch("foreman.verify_evidence.saved_replay", return_value=sealed):
+                    posted = verify.post(state(lane_build=LaneBuild(), verify=saved), stage(forge=forge))
+                self.assertEqual(posted["stop"], expected)
+                self.assertEqual(posted["verify"].stale, observed == MOVED)
+                self.assertEqual(posted["checks"].verify_failures, int(observed == HEAD))
+                self.assertIn("stopped early", forge.posted[0])
+                self.assertIn("Sealed replay report", forge.posted[0])
+                self.assertLess(len(forge.posted[0].encode()), 65_536)
+                self.assertTrue(sealed.digest in forge.posted[0], "The posted receipt lost its seal.")
+                self.assertTrue(sealed.report.identity.filename in forge.posted[0], "The posted receipt lost its filename.")
+                self.assertFalse("large_input" in forge.posted[0], "The durable report was copied into the comment.")
 
+    def test_review_requires_dispositions_for_unexercised_rows_and_terminal_mismatch(self):
+        report = ReplayReport(
+            identity=ReplayIdentity(admission="run-1", head=HEAD, trace="trace", fixture="fixture",
+                                    starting_state="start", mode="diagnostic"),
+            observations=[], failures=[], stand_ins=[], unexercised=[("implement", "lane_wave", 1)],
+            final_result="stopped early", expected_final_result="complete",
+        )
+        sealed = SealedReplay(digest=spec_digest(report.model_dump(mode="json")), report=report)
+        current = state(lane_build=LaneBuild(), dispatch_plan={"target": pr().model_dump()})
+        with patch("foreman.stages.saved_replay", return_value=sealed, create=True):
+            with self.assertRaisesRegex(InvalidOutput, "Missing: replay-1, replay-2"):
+                STAGES["review"].accept(ReviewOutput(findings=[], human_question=None), Acceptance(current, workspace=Workspace()))
+
+    def test_diagnostic_trace_is_posted_and_cannot_replace_a_criterion(self):
         target = state()
         target["run"] = target["run"].model_copy(update={"request": f"Batch\n\nlarge plan {'d' * 40} plan.yaml"})
         trace = {"criterion": LARGE_PLAN_TRACE, "result": "unverified", "observation": "First: injected fault",

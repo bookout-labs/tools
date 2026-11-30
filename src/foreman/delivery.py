@@ -36,8 +36,8 @@ from foreman.workspace import WorkspaceError, CheckLog, LiveWorkspace, Workspace
 
 GRAPH_NAME = "delivery"
 PACKAGE = Path(__file__).parent
-# The checker and the acceptance test writer take their models from the spec and verify policies.
-MODEL_STAGES = tuple(name for name, stage in STAGES.items() if stage.kind == "model" and name not in ("spec_check", "implement_tests"))
+# Procedures with a selector reuse another node's model policy.
+MODEL_STAGES = tuple(name for name, stage in STAGES.items() if stage.kind == "model" and not hasattr(stage, "model_selector"))
 
 
 # GitHub's reserved login for deleted accounts never posts, so a dry run or smoke fixture reads no human comments.
@@ -130,9 +130,9 @@ def compile_delivery(
             models = STAGES[name].models(name, state, config)
             prepared = STAGES[name].prepare(state, workspace, run.forge)
             methods_text, methods, read_roots = stage_methods(name, state, methods_root, workspace) if methods_root is not None else ("", [], [])
-            # Every worker reads the related checkouts and none writes them.
+            # Related checkouts are read-only. The trace dispatch narrows the plan to its pinned inputs.
             read_roots += [*(str(root) for root in prepared.read_roots), *(related.checkout for related in state.get("related", []))]
-            instruction = prompts[name]
+            instruction = prompts.get(name) or stage_text(name)
             if methods_text:
                 instruction += f"\n\nApply the methods listed below. Do not start subagents.\n\n{methods_text}"
             return DispatchPlan(models=[model.name for model in models], instruction=instruction + prepared.instruction,

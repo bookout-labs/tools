@@ -144,7 +144,7 @@ def arm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         pull.wait(MergeWait(step="arm", detail=observation.detail()))
     if pull.large_plan:
         try:
-            gate = merge_authorization(state, forge, observation, report)
+            gate = merge_authorization(state, run, observation, report)
         except ForgeError as exc:
             return pull.halt(merge, Halt.readiness_unavailable, f"GitHub could not confirm repository approval: {exc}")
         if isinstance(gate, str):

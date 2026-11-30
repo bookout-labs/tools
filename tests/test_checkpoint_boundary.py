@@ -153,15 +153,20 @@ with SqliteSaver.from_conn_string(path) as saver:
     if phase == "write":
         values = json.loads(state_json)
         for owner in OWNERS:
-            values[owner.name] = type(owner.value).model_validate(values[owner.name])
+            if owner.name in values:
+                values[owner.name] = type(owner.value).model_validate(values[owner.name])
         graph.update_state(config, values, as_node=predecessor)
         if predecessor != "merge":
             graph.invoke(None, config, durability="sync")
     saved = graph.get_state(config, subgraphs=True)
     assert checkpoint_state(saved.values) is not None
+    expected = json.loads(state_json)
     for owner in OWNERS:
-        assert isinstance(saved.values[owner.name], type(owner.value))
-        assert saved.values[owner.name].model_dump(mode="json") == json.loads(state_json)[owner.name], owner.name
+        if owner.name in expected:
+            assert isinstance(saved.values[owner.name], type(owner.value))
+            assert saved.values[owner.name].model_dump(mode="json") == expected[owner.name], owner.name
+        else:
+            assert owner.name not in saved.values
     print(json.dumps({"values": saved.values, "next": saved.next,
                       "interrupts": [item.value for item in saved.interrupts],
                       "result": snapshot_result(saved)}, sort_keys=True, default=lambda value: value.model_dump(mode="json")))
@@ -190,6 +195,7 @@ with SqliteSaver.from_conn_string(path) as saver:
                     elif name == "review":
                         # The checked head has no review yet, so the reviewer runs and asks.
                         state["review"] = ReviewState()
+                        state.pop("lane_build")
                         state["models_used"] = {"implement": "gpt-6.1-sol-high"}
                     state["plan"] = plan
                     checkpoint = str(Path(directory) / f"{name}.sqlite")

@@ -640,7 +640,7 @@ class WorkerInputTests(unittest.TestCase):
             self.assertIn(result["stop"], {"merged", "children_filed", "answered"}, result.get("halt_detail"))
             self.assertEqual((result["start"].human_login, result["start"].max_tokens, result["start"].max_budget_usd),
                              ("fixture-owner", 987654, "43.21"))
-        self.assertEqual(set(STAGES), {node for node, _, _ in calls})
+        self.assertEqual(set(STAGES) - {"trace_write", "trace_check"}, {node for node, _, _ in calls})
         # The second builder call is sent after the first one's session was saved and attempts were recorded. No step holds the
         # start, whose login and caps every reader takes from the run context.
         second = [channels for node, channels, _ in calls if node == "implement"][1]

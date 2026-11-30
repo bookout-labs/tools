@@ -3,8 +3,12 @@
 import tests
 
 from dataclasses import replace
+from contextlib import contextmanager
+import hmac
+import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import sys
@@ -15,9 +19,9 @@ from unittest.mock import Mock, patch
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
-from langgraph.types import Command
 
 import test_lane_workspace
+from foreman.accept import Accepted
 from foreman.adapters import Outcome
 from foreman.budget import budget_stop, reservation_with_known_charges
 from foreman.delivery import LiveRun, compile_delivery
@@ -28,16 +32,18 @@ from foreman.lane_wave import LaneSteps, prepare_wave, resume_lane_build, run_wa
 from foreman.lane_workspace import LaneWorkspace, NoChangeProof
 from foreman.lanes import BuildLane, Integration, LanePlan, LaneSlice
 from foreman.outcomes import Halt
+from foreman.receiver import receive
+from foreman.replay_rig import ReplayRig
 from foreman.report import run_report
-from foreman.runner import IssueLocked, _reported_heads, calls_under_way, issue_lock, run_live_delivery, saved_run
-from foreman.stage_output import HumanPrompt, ImplementOutput
+from foreman.runner import CheckpointRuns, IssueLocked, _reported_heads, calls_under_way, issue_lock, run_live_delivery, saved_run
+from foreman.stage_output import ImplementOutput, LARGE_PLAN_TRACE, spec_digest
 from foreman.state import (SCHEMA_VERSION, ChecksState, DeliveryState, LaneBuild, LaneCursor, LaneHalt, LaneNext, PlanState, ReviewState, RunState,
-                           StartSettings, WorkState, checkpoint_serializer)
+                           StartSettings, TraceCursor, WorkState, checkpoint_serializer)
 from foreman.steps import StageRun
 from foreman.worker import AttemptJournal, WorkerResult, worker_lock
-from foreman.workspace import LiveWorkspace, WorkspaceError
+from foreman.workspace import ContainerUnavailable, LiveWorkspace, WorkspaceError
 from publication_fixture import VERIFY_SKILL_PATH
-from test_runner import FakeGitHub
+from test_runner import FakeGitHub, comment
 from tests.skill_fixture import skill_fixture
 
 
@@ -46,6 +52,31 @@ PLAN = LanePlan(tuple(BuildLane(name, (LaneSlice(name, (f"{name}.txt",), number)
                 Integration(None, (), None))
 CLAUDE = "claude-opus-5-5-high"
 GPT = "gpt-6.2-sol-high"
+
+
+FIXTURE = {"issue": "bookout-labs/tools#7", "events": [{"label": "Ready"}], "image": "scripted-replay",
+           "timeout_seconds": 60, "observations": ["implement.lane_wave"],
+           "replay": str(Path(VERIFY_SKILL_PATH).with_name("replay.py"))}
+TRACE_ROW = {"stage": "implement", "step": "lane_wave", "occurrence": 1,
+             "citation": "proof.md:1", "inputs": "{}", "result": "lanes_advanced",
+             "saved_fields": "{}", "effects": "{}", "next_step": "prepare",
+             "stand_in": {"result": "lanes_advanced", "saved_fields": '{"lane_build":{"wave":[]}}', "effects": "{}"},
+             "gap": None}
+LAST_ROW = {**TRACE_ROW, "occurrence": 2, "next_step": None,
+            "stand_in": {"result": "lanes_advanced", "saved_fields": "{}", "effects": "{}"}}
+TRACE_DRAFT = {"final_result": "The parent combines the lane tips.", "rows": [TRACE_ROW, LAST_ROW], "human_question": None}
+CHECKED_TRACE = {"final_result": TRACE_DRAFT["final_result"],
+                 "rows": [{**TRACE_ROW, "saved_fields": '{"lane_build":{"wave":[]}}'}, LAST_ROW]}
+TRACE_CHECK = {"checked_trace": CHECKED_TRACE, "corrections": [{
+    "stage": "implement", "step": "lane_wave", "occurrence": 1,
+    "expectation": "The saved wave is empty.", "citation": "proof.md:1",
+}, {"stage": "implement", "step": "lane_wave", "occurrence": 2, "expectation": None, "citation": "proof.md:1"}],
+    "human_question": None}
+
+
+def scripted_trace(stage):
+    return Outcome("ran", TRACE_DRAFT if stage == "trace_write" else TRACE_CHECK, usage=SCRIPTED_USAGE)
+
 
 
 def state_for(lanes=PLAN, *, base="a" * 40):
@@ -273,6 +304,31 @@ class WaveTest(TestCase):
         self.assertIsNone(resume_lane_build(result["lane_build"], raised_both).cursors["alpha"].halt)
         self.assertEqual(len(self.execute(result)["attempts"]), 2)
 
+    def test_durable_checker_receipt_survives_a_lost_result_at_the_cap(self):
+        start = self.start.model_copy(update={"max_tokens": 1})
+        state = self.state()
+        state["lane_build"] = state["lane_build"].model_copy(update={"trace": TraceCursor(writer_receipt="draft")})
+        self.run = replace(self.run, start=start, dispatch=lambda stage, caller, owned: DispatchRun(
+            Mock(side_effect=AssertionError("durable trace must not relaunch")), self.dry, self.journal, "skills", False,
+            lambda: {"models": [GPT], "target": None, "instruction": "", "methods": [], "scope": None},
+            lambda plan, model, output: None, start))
+        # The receipt is already durable when Ready resumes the saved wave.
+        with patch("foreman.lane_wave.trace_dispatch", side_effect=lambda dispatch, state, stage: dispatch):
+            ready = self.prepare(state)
+            turn, = ready["lane_build"].wave
+            self.assertEqual(turn.kind, "trace")
+            receipt = turn.call.reservation["id"]
+            self.journal.send(receipt)
+            self.journal.finish(receipt, WorkerResult(scripted_trace("trace_check"), ""))
+            replayed = self.execute(ready)
+            halted = self.prepare(replayed)
+        self.assertEqual(self.calls, [])
+        self.assertEqual([row["attempt_id"] for row in halted["attempts"]], [receipt])
+        self.assertEqual(halted["lane_build"].trace.digest, spec_digest(CHECKED_TRACE))
+        self.assertEqual(halted["halt"], Halt.budget_exceeded)
+        self.assertTrue(reservation_with_known_charges(start.max_tokens, start.max_budget_usd,
+                                                      halted["attempts"], halted["halt_detail"]))
+
     def test_interrupted_reservation_accepts_caps_raised_before_replay(self):
         ready = self.prepare(self.state())
         alpha, beta = [turn.call for turn in ready["lane_build"].wave]
@@ -352,30 +408,15 @@ class WaveTest(TestCase):
         self.assertIsNone(raised.cursors["alpha"].halt)
         self.assertEqual(len(self.calls), 2)
 
-    def test_pending_questions_pause_one_at_a_time_without_another_launch(self):
+    def test_a_question_does_not_mask_a_budget_halt_for_eligible_work(self):
         self.worker = lambda lane, caller: Outcome("ran", {"question": f"Question for {lane}?"}, usage=SCRIPTED_USAGE)
         state = self.execute(self.prepare(self.state()))
         self.assertEqual([row["slice_issue"] for row in state["attempts"]], [11, 12])
-        self.assertFalse(self.prepare(state)["lane_build"].wave)
-        with SqliteSaver.from_conn_string(str(self.root / "question.sqlite")) as saver:
-            saver.serde = checkpoint_serializer()
-            graph = StateGraph(DeliveryState).add_node("lane_wave", lambda state: run_wave(state, self.run, PLAN, self.steps))
-            graph.add_edge(START, "lane_wave").add_conditional_edges("lane_wave",
-                lambda updated: "lane_wave" if any(cursor.question for cursor in updated["lane_build"].cursors.values()) else END)
-            compiled = graph.compile(checkpointer=saver)
-            config = {"configurable": {"thread_id": "question"}}
-            compiled.invoke(state, config)
-            first = HumanPrompt.model_validate(compiled.get_state(config).interrupts[0].value)
-            compiled.invoke(None, config)
-            pending = compiled.get_state(config).interrupts[0]
-            self.assertEqual(first, HumanPrompt.model_validate(pending.value))
-            self.assertEqual(first.question, "Question for alpha?")
-            self.assertIsNone(first.answer_in("a reply without its marker"))
-            compiled.invoke(Command(resume={"answer": "alpha answer", "interrupt": pending.id}), config)
-            second = HumanPrompt.model_validate(compiled.get_state(config).interrupts[0].value)
-            self.assertEqual(second.question, "Question for beta?")
-            self.assertIsNone(second.answer_in(f"{first.reply} alpha answer"))
-            self.assertEqual(len(self.calls), 2)
+        self.assertEqual([turn.lane for turn in self.prepare(state)["lane_build"].wave], ["gamma"])
+        self.run = replace(self.run, start=self.start.model_copy(update={"max_tokens": 1}))
+        halted = self.prepare(state)
+        self.assertEqual(halted["halt"], Halt.budget_exceeded)
+        self.assertEqual(halted["lane_build"].cursors["alpha"].question, "Question for alpha?")
 
     def test_terminal_check_cap_preserves_active_sibling(self):
         def fail(lane, state, cursor, result):
@@ -456,6 +497,7 @@ class IntegrationTest(TestCase):
             (self.root / name).write_text(contents)
         skill = self.root / VERIFY_SKILL_PATH
         skill.parent.mkdir(parents=True)
+        skill.with_name("replay.py").write_text("# Pinned replay entry.\n")
         skill.write_text("# Verify the fixture\n")
         self.git("add", "--all")
         self.git("commit", "-m", "Pin integration launchers")
@@ -638,27 +680,16 @@ class IntegrationTest(TestCase):
         differences = projection.check(projection.compare(target, actual), {})
         self.assertTrue(any("lane_wave -> prepare" in difference for difference in differences), differences)
 
-    def test_compiled_graph_replays_lanes_and_authorizes_the_fixed_parent_head(self):
-        import hmac
-        import json
-        import re
-
-        from foreman.accept import Accepted
-        from foreman.receiver import receive
-        from foreman.runner import CheckpointRuns
-        from foreman.stage_output import LARGE_PLAN_TRACE
-        from test_runner import comment
-
-        repo = self.parent.repo
-        repository = self.parent
-        git = self.git
+    def draw_lane_fixture(self):
         slices = [{**ScriptHandler().slice, "title": item.title, "files": list(item.files),
                    "depends_on": [self.items[0].title, self.items[2].title] if item == self.items[3] else []}
                   for item in self.items]
-        paths = dict.fromkeys(("brief", "drawing", "glossary", "decisions", "projection", "keep_or_drop",
-                               "trace", "fixture", "starting_state"), "proof.md")
+        paths = dict.fromkeys(("brief", "drawing", "glossary", "decisions", "projection", "keep_or_drop"), "proof.md")
+        paths.update(fixture="fixture.json", starting_state="starting-state.json")
         self.git("switch", "-c", "fixture-drawing")
         (self.root / "proof.md").write_text("Verify the plan on the pinned fixture.\n")
+        (self.root / "fixture.json").write_text(json.dumps(FIXTURE))
+        (self.root / "starting-state.json").write_text('{"wave": []}')
         (self.root / "slices.json").write_text(json.dumps(slices))
         (self.root / "plan.yaml").write_text(json.dumps({
             "base": self.base, **paths, "slices": "slices.json",
@@ -671,6 +702,240 @@ class IntegrationTest(TestCase):
         drawing = self.git("rev-parse", "HEAD")
         self.git("push", str(self.origin), "HEAD:refs/heads/fixture-drawing")
         self.git("switch", test_lane_workspace.PARENT_BRANCH)
+        return drawing, slices
+
+    def question_fixture(self, builder, *, cap, trace=scripted_trace):
+        drawing, slices = self.draw_lane_fixture()
+        repo = self.parent.repo
+
+        class Forge(FakeGitHub):
+            def load_issue(self, repo, number):
+                issue = super().load_issue(repo, number)
+                return {**issue, "author": "fixture-owner"} if number == 7 else issue
+
+        forge = Forge(["Ready"])
+        forge.base = self.base
+        forge.body = f"large plan {drawing} plan.yaml\n\nBuild the parallel fixture."
+        forge.settings["FOREMAN_MAX_TOKENS"] = "1000"
+        script = ScriptHandler(slices=slices)
+        checkpoint = self.root.parent / "lane-questions.sqlite"
+        pin, _ = self.enterContext(skill_fixture())
+        self.enterContext(patch("foreman.runner.load_config", return_value=pin))
+        self.enterContext(patch.dict(os.environ, {"FOREMAN_MAX_ACTIVE_LANES": str(cap)}))
+
+        def lane_handler(workspace):
+            def run(stage, model, state, prompt):
+                title = PlanState.model_validate(state["plan"]).slices[0]["title"]
+                item = next(item for item in self.items if item.title == title)
+                question = builder(item, workspace, state, prompt)
+                if question is not None:
+                    return Outcome("ran", {"implementation": "Waiting for a drawing answer.", "human_question": question,
+                                           "equivalent_mutations": [], "no_change": None}, usage=SCRIPTED_USAGE)
+                if item.files:
+                    self.edit(item, workspace.root)
+                answer = script(stage, model, state, prompt)
+                if not item.files:
+                    return replace(answer, output={**answer.output, "no_change": "The acceptance already holds."})
+                return answer
+            return run
+
+        run = LiveRun(forge, self.parent, lane_handler=lane_handler)
+
+        def dispatch(stage, model, state, prompt):
+            if stage in {"trace_write", "trace_check"}:
+                return trace(stage)
+            return script(stage, model, state, prompt)
+
+        def walk(*, wake=False):
+            return run_live_delivery(repo=repo, issue=7, checkpoint=checkpoint, run=run, dispatcher=dispatch, wake=wake)
+
+        def deliver(body, *, login="fixture-owner", action="created", number=7, post=True):
+            if post:
+                forge.ruling(body, login)
+            event = comment(body, login=login, action=action, number=number)
+            event["repository"]["full_name"] = repo
+            payload = json.dumps(event).encode()
+            secret = b"fixture webhook"
+            signed = "sha256=" + hmac.digest(secret, payload, "sha256").hex()
+            return receive("issue_comment", signed, payload, secret, CheckpointRuns(checkpoint), lambda _: None)
+
+        admitted = walk()
+        self.assertEqual(admitted["stop"], "needs_human", admitted)
+        approval = re.search(r"approve [0-9a-f ]{146}", admitted["halt_detail"])[0]
+        marker = self.question_marker(admitted["halt_detail"])
+        self.assertEqual(deliver(f"{marker}\n{approval}"), [Accepted("wake", repo, 7)])
+        return forge, walk, deliver, drawing
+
+    @staticmethod
+    def question_marker(text):
+        return re.search(r"foreman answer [0-9a-f-]{71}", text)[0]
+
+    def test_tw3_and_tw5_answer_during_a_wave_and_reask_outside_the_drawing(self):
+        from foreman.github import DOING_LABEL
+
+        repo = self.parent.repo
+        early, _, other, consumer, _ = self.items
+        question = ("proof.md · current behavior leaves archived rows alone. Example: row 7 stays archived. "
+                    "Keep row 7 as-is (no migration) or restore it (requires a revised drawing). Recommend keeping it.")
+        proposed = "Restore archived row 7 too."
+        calls = []
+        markers = []
+
+        def builder(item, workspace, state, prompt):
+            answers = state.get("human_answers", [])
+            calls.append(item)
+            if item == early:
+                self.assertIn("build nothing and ask again", prompt)
+                if len(markers) == 0:
+                    return question
+                if len(markers) == 1:
+                    self.assertIn(proposed, answers)
+                    return f"{question}\nProposed ruling: {proposed}"
+                self.assertIn("Keep archived rows untouched.", answers)
+            elif item == other:
+                status = forge.status[repo, 7]
+                self.assertIn(DOING_LABEL, forge.load_issue(repo, 7)["labels"])
+                self.assertIn(question, status)
+                self.assertIn(f"Approved drawing `{drawing}`", status)
+                self.assertNotIn(proposed, answers)
+                self.assertNotIn(consumer, calls)
+                markers.append(self.question_marker(status))
+                self.assertEqual(deliver(f"{markers[0]}\n{proposed}"), [Accepted("wake", repo, 7)])
+            elif item == consumer:
+                self.assertNotIn(proposed, answers)
+                parent = workspace.inspect().head
+                self.assertIn(alpha, self.git("show", "-s", "--format=%P", parent).split())
+                self.assertIn(beta, self.git("show", "-s", "--format=%P", parent).split())
+                return question
+            return None
+
+        forge, walk, deliver, drawing = self.question_fixture(builder, cap=1)
+        gate = walk(wake=True)
+        self.assertEqual(gate["stop"], "needs_human", gate)
+        self.assertEqual(calls, [early, other, early])
+        build = gate["lane_build"]
+        beta = build.cursors["beta"].work.published_head
+        self.assertEqual(self.parent.remote_head(build.cursors["beta"].work.branch), beta)
+        self.assertIsNotNone(beta)
+        self.assertIsNone(build.cursors["alpha"].work.published_head)
+        self.assertEqual(build.cursors["consumer"].next, LaneNext())
+        self.assertEqual(len([row for row in gate["attempts"] if row.get("slice_issue")]), 3)
+        self.assertEqual([row["answer"] for row in gate["plan"].human_qa if row["stage"] == "implement"], [proposed])
+        status = forge.status[repo, 7]
+        self.assertIn(f"Ruling from the [parent issue](https://github.com/{repo}/issues/7) (`{markers[0]}`).", status)
+        self.assertIn(f"Proposed ruling: {proposed}", status)
+        marker, = re.findall(r"Start with (foreman answer [0-9a-f-]{71})", status)
+        self.assertNotEqual(marker, markers[0])
+        markers.append(marker)
+        self.assertEqual(deliver(f"{marker}\nKeep archived rows untouched."), [Accepted("wake", repo, 7)])
+
+        # The consumer sees the confirmed early commit, which is an ancestor of alpha's eventual tip.
+        push = LiveWorkspace.push
+        alpha = None
+
+        def confirmed(workspace, branch, target, **kwargs):
+            nonlocal alpha
+            push(workspace, branch, target, **kwargs)
+            if branch.endswith("/alpha") and alpha is None:
+                alpha = workspace.remote_head(branch)
+
+        with patch.object(LiveWorkspace, "push", confirmed):
+            ready = walk(wake=True)
+        self.assertEqual(ready["stop"], "needs_human", ready)
+        self.assertEqual(calls, [early, other, early, early, self.items[1], consumer])
+        self.assertIn("### Running drawing questions", forge.status[repo, 7])
+        marker, = re.findall(r"Start with (foreman answer [0-9a-f-]{71})", forge.status[repo, 7])
+        self.assertEqual(deliver(f"{marker}\ncancel"), [Accepted("wake", repo, 7)])
+        cancelled = walk(wake=True)
+        self.assertEqual(cancelled["stop"], "cancelled", cancelled)
+        self.assertEqual(cancelled["attempts"], ready["attempts"])
+        self.assertEqual(test_lane_workspace.git(self.origin, "rev-parse", f"refs/heads/{build.cursors['beta'].work.branch}"), beta)
+
+    def test_tw4_any_open_marker_can_resume_with_latest_reply_once(self):
+        repo = self.parent.repo
+        early, _, other, _, _ = self.items
+        calls = []
+        ruling = "Keep the approved behavior."
+
+        def builder(item, workspace, state, prompt):
+            calls.append(item)
+            answers = state.get("human_answers", [])
+            if item == other and ruling in answers:
+                self.assertNotIn("Older reply", answers)
+                return None
+            return f"Drawing in proof.md. Current behavior for {item.title}. Example 7. Options, costs and recommendation."
+
+        forge, walk, deliver, _ = self.question_fixture(builder, cap=2)
+        waiting = walk(wake=True)
+        self.assertEqual(waiting["stop"], "needs_human", waiting)
+        self.assertCountEqual(calls, [early, other])
+        alpha, beta = re.findall(r"Start with (foreman answer [0-9a-f-]{71})", forge.status[repo, 7])
+        self.assertEqual(deliver(f"{alpha}\nFuture answer", login="another-login"), [])
+        self.assertEqual(deliver(f"{alpha}\nFuture answer", action="edited", post=False), [])
+        self.assertEqual(deliver(f"{alpha}\nFuture answer", number=101, post=False), [])
+        self.assertEqual(deliver(f"{beta}\nOlder reply"), [Accepted("wake", repo, 7)])
+        self.assertEqual(deliver(f"{beta}\n{ruling}"), [Accepted("wake", repo, 7)])
+        still_waiting = walk(wake=True)
+        self.assertEqual(still_waiting["stop"], "needs_human", still_waiting)
+        self.assertCountEqual(calls, [early, other, other])
+        self.assertIn(f"Start with {alpha}", forge.status[repo, 7])
+        self.assertNotIn(f"Start with {beta}", forge.status[repo, 7])
+        self.assertEqual(deliver(f"{beta}\n{ruling}", post=False), [])
+        self.assertEqual(deliver(f"{beta}\nDifferent stale reply"), [])
+        self.assertEqual(still_waiting["start"], waiting["start"])
+        forge.ready_again(7)
+        unchanged = walk()
+        self.assertEqual(unchanged["lane_build"], still_waiting["lane_build"])
+        self.assertEqual(unchanged["attempts"], still_waiting["attempts"])
+        self.assertEqual(unchanged["start"], still_waiting["start"])
+
+        self.assertEqual(deliver("foreman stop"), [Accepted("wake", repo, 7)])
+        cancelled = walk(wake=True)
+        self.assertEqual(cancelled["stop"], "cancelled", cancelled)
+        self.assertEqual(cancelled["attempts"], still_waiting["attempts"])
+        self.assertEqual(cancelled["lane_build"], still_waiting["lane_build"])
+        self.assertFalse(forge.opened)
+
+    def test_trace_question_blocks_integration_while_builds_finish(self):
+        builds = []
+        checks = []
+
+        def builder(item, workspace, state, prompt):
+            builds.append(item)
+
+        def trace(stage):
+            if stage == "trace_check":
+                checks.append(stage)
+                return Outcome("ran", {"checked_trace": None, "corrections": [],
+                    "human_question": "proof.md:1. The wave clears. Example: wave 7. "
+                    "Keep the empty wave (no cost) or omit it (changes storage). Keep it."},
+                    usage=SCRIPTED_USAGE)
+            return scripted_trace(stage)
+
+        forge, walk, deliver, _ = self.question_fixture(builder, cap=1, trace=trace)
+        waiting = walk(wake=True)
+        self.assertEqual(waiting["stop"], "needs_human", waiting)
+        self.assertEqual(checks, ["trace_check"])
+        self.assertCountEqual(builds, self.items)
+        self.assertFalse(forge.opened)
+        self.assertFalse(waiting["lane_build"].trace.digest)
+        status = forge.status[self.parent.repo, 7]
+        self.assertIn("**Trace · Open**", status)
+        marker = self.question_marker(status)
+        self.assertEqual(deliver(f"{marker}\ncancel"), [Accepted("wake", self.parent.repo, 7)])
+        self.assertEqual(walk(wake=True)["stop"], "cancelled")
+
+    def test_compiled_graph_replays_lanes_and_authorizes_the_fixed_parent_head(self):
+        self.replay_parent(fail_fixed=False)
+
+    def test_tw9_failed_fixed_replay_cannot_request_merge_authorization(self):
+        self.replay_parent(fail_fixed=True)
+
+    def replay_parent(self, *, fail_fixed):
+        repo = self.parent.repo
+        repository = self.parent
+        git = self.git
+        drawing, slices = self.draw_lane_fixture()
 
         class Forge(FakeGitHub):
             def load_issue(self, repo, number):
@@ -691,14 +956,64 @@ class IntegrationTest(TestCase):
         forge.body = f"large plan {drawing} plan.yaml\n\nBuild the parallel fixture."
         forge.settings["FOREMAN_MAX_TOKENS"] = "1000"
         script = ScriptHandler(slices=slices, reviews=["changes", "approve"])
-        first_setup = Barrier(2, timeout=20)
-        first_calls = Barrier(2)
+        first_setup = Barrier(3, timeout=20)
+        first_calls = Barrier(3)
         prepared = set()
         prepare_container = LaneWorkspace.prepare_container
         completed = Event()
         invoked, verify_heads, opened, pushed = [], [], [], []
         attempts = {}
+        trace_calls = []
+        replay_heads, review_packets = [], []
+        disposition_seed = None
+        first_replay = True
+        first_post = True
         interrupted = self.items[2].title
+
+        @contextmanager
+        def replay_exchange(rig, inputs, head):
+            if head:
+                replay_heads.append(head)
+            integrated = head and len(git("show", "-s", "--format=%P", head).split()) > 1
+            broken = integrated or fail_fixed
+            observed = [{"row": ["implement", "lane_wave", index], "inputs": {}, "result": "wrong" if broken else "lanes_advanced",
+                         "saved_fields": {"lane_build": {"wave": []}} if index == 1 else {}, "effects": {},
+                         "next_step": "prepare" if index == 1 else None, "causes": {}} for index in (1, 2)]
+            if fail_fixed and not integrated:
+                observed = observed[:1]
+            results = iter([*observed, {"final_result": "stopped early" if fail_fixed and not integrated else TRACE_DRAFT["final_result"]}])
+
+            def exchange(operation, payload):
+                if operation == "preflight":
+                    return b"{}"
+                if operation == "replace":
+                    self.assertTrue(integrated)
+                    return json.dumps({"next_step": payload.next_step, "residual_effects": {}}).encode()
+                if integrated and not fail_fixed and replay_heads.count(head) == 1:
+                    raise RuntimeError("during replay")
+                return json.dumps(next(results)).encode()
+
+            yield exchange
+
+        replay = ReplayRig.replay
+
+        def seal_then_interrupt(rig, *args):
+            nonlocal first_replay
+            sealed = replay(rig, *args)
+            if first_replay:
+                first_replay = False
+                raise RuntimeError("after replay seal")
+            return sealed
+
+        post_comment = forge.comment_issue
+
+        def post_then_interrupt(*args, **kwargs):
+            nonlocal first_post
+            result = post_comment(*args, **kwargs)
+            if first_post and kwargs["marker"].startswith("<!-- foreman-verify:"):
+                first_post = False
+                raise RuntimeError("after Verify publication")
+            return result
 
         def prepare_together(workspace, **kwargs):
             lane = workspace.branch.rsplit("/", 1)[-1]
@@ -732,14 +1047,46 @@ class IntegrationTest(TestCase):
         by_title = {item.title: item for item in self.items}
 
         def dispatch(stage, model, state, prompt):
+            nonlocal disposition_seed
+            if stage in {"trace_write", "trace_check"}:
+                trace_calls.append(stage)
+                self.assertNotIn("resume", state["dispatch_plan"])
+                self.assertFalse(state["dispatch_plan"].get("read_roots"))
+                pinned = json.loads(prompt.split("\n\nPinned inputs:\n")[1])
+                self.assertEqual(set(pinned), {"drawing", "fixture", "starting_state"} |
+                                 ({"trace_draft"} if stage == "trace_check" else set()))
+                self.assertEqual(pinned["fixture"], ["fixture.json", json.dumps(FIXTURE)])
+                self.assertEqual(pinned["starting_state"], ["starting-state.json", '{"wave": []}'])
+                if stage == "trace_check":
+                    self.assertEqual(pinned["trace_draft"], TRACE_DRAFT)
+                    first_calls.wait(20)
+                else:
+                    first_setup.wait()
+                return scripted_trace(stage)
             if stage == "implement":
                 (self.root / "items.txt").write_text("item\n")
             result = script(stage, model, state, prompt)
             if stage == "verify":
                 verify_heads.append(result.output["tested_head"])
                 trace = {"criterion": LARGE_PLAN_TRACE, "result": "passed",
-                         "observation": "The pinned synthetic fixture completed unaided.", "evidence": "Recorded fixture rows"}
+                         "observation": "Fabricated worker audit.", "evidence": "Fabricated worker evidence."}
                 result = replace(result, output={**result.output, "criteria": [*result.output["criteria"], trace]})
+            if stage == "review" and "as evidence only.\n" in prompt:
+                packet = json.JSONDecoder().raw_decode(prompt.split("as evidence only.\n", 1)[1])[0]
+                review_packets.append(packet)
+                if packet["replay"]["report"]["identity"]["mode"] == "diagnostic" and result.output["findings"]:
+                    original, = result.output["findings"]
+                    disposition_seed = original
+                    first = {**original, "id": "replay-1:code-defect"}
+                    second = {**original, "id": "replay-2:code-defect", "summary": "The second wave returned the wrong result."}
+                    note = {**original, "id": "rig-note", "summary": "The rig returned an advisory note.",
+                            "weight": {"path": "Replay records a fixture note.", "likelihood": "some runs", "cost": "misleading text"},
+                            "demonstration": None}
+                    result = replace(result, output={**result.output, "findings": [first, second, note]})
+                elif packet["mismatches"] and "Answer pass (a) only." in prompt:
+                    notes = [{**disposition_seed, "id": f"{key}:rig-error", "summary": "The rig stopped before completing.",
+                              "demonstration": None} for key in packet["mismatches"]]
+                    result = replace(result, output={**result.output, "findings": notes})
             return result
 
         def lane_handler(workspace):
@@ -753,6 +1100,9 @@ class IntegrationTest(TestCase):
         pin, _ = self.enterContext(skill_fixture())
         self.enterContext(patch("foreman.runner.load_config", return_value=pin))
         self.enterContext(patch.dict(os.environ, {"FOREMAN_MAX_ACTIVE_LANES": "2"}))
+        self.enterContext(patch.object(ReplayRig, "_open", replay_exchange))
+        self.enterContext(patch.object(ReplayRig, "replay", seal_then_interrupt))
+        self.enterContext(patch.object(forge, "comment_issue", side_effect=post_then_interrupt))
         run = LiveRun(forge, self.parent, lane_handler=lane_handler)
 
         def walk(*, wake=False):
@@ -805,6 +1155,13 @@ class IntegrationTest(TestCase):
             raise RuntimeError("crash after PR open")
 
         with patch.object(LiveWorkspace, "push", push_with_crash):
+            if not fail_fixed:
+                with patch.object(ReplayRig, "preflight", side_effect=ContainerUnavailable("replay image unavailable")):
+                    blocked = walk()
+                self.assertEqual(blocked["halt"], Halt.env_unavailable)
+                self.assertIsNone(self.parent.remote_head(blocked["work"].branch))
+                self.assertFalse(opened)
+                forge.ready_again(7)
             with patch.object(self.parent, "fast_forward", side_effect=commit_with_crash):
                 with self.assertRaisesRegex(RuntimeError, "after integration commit"):
                     walk()
@@ -821,10 +1178,46 @@ class IntegrationTest(TestCase):
                     walk()
             forge.ready_again(7)
             with patch.object(forge, "open_pull_request", side_effect=AssertionError("a second PR was opened")):
+                if not fail_fixed:
+                    with self.assertRaisesRegex(RuntimeError, "during replay"):
+                        walk()
+                    forge.ready_again(7)
+                with self.assertRaisesRegex(RuntimeError, "after replay seal"):
+                    walk()
+                forge.ready_again(7)
+                with self.assertRaisesRegex(RuntimeError, "after Verify publication"):
+                    walk()
+                forge.ready_again(7)
                 gate = walk()
 
-        self.assertEqual(gate["stop"], "needs_human", gate)
         fixed = gate["work"].published_head
+        self.assertEqual(replay_heads, [integration, fixed] if fail_fixed else [integration, integration, fixed])
+        first_packet, fixed_packet = review_packets[0], review_packets[-1]
+        first_report, fixed_report = first_packet["replay"]["report"], fixed_packet["replay"]["report"]
+        self.assertEqual([row["kind"] for row in first_report["failures"]], ["first", "first"])
+        self.assertEqual(len(first_report["stand_ins"]), 2)
+        self.assertEqual(fixed_report["identity"]["mode"], "unaided")
+        self.assertEqual(fixed_report["stand_ins"], [])
+        for key in ("trace", "fixture", "starting_state"):
+            self.assertEqual(first_report["identity"][key], fixed_report["identity"][key])
+        self.assertEqual(gate["verify"].synthetic["digest"], fixed_packet["replay"]["digest"])
+        evidence = [body for body in forge.comments[repo, 12] if "<!-- foreman-verify:" in body]
+        self.assertEqual(len(evidence), 2)
+        self.assertIn("unverified: Large-plan synthetic trace", evidence[0])
+        self.assertIn("Sealed replay report", evidence[0])
+        self.assertIn(first_packet["replay"]["digest"], evidence[0])
+        posted_review = str(forge.reviews[0])
+        self.assertIn("Replay disposition replay-1, code defect. implement.lane_wave.1", posted_review)
+        self.assertIn("Replay disposition replay-2, code defect. implement.lane_wave.2", posted_review)
+        self.assertNotIn("Fabricated worker audit", "".join(evidence))
+        if fail_fixed:
+            self.assertEqual(gate["halt"], Halt.merge_not_armed, gate)
+            self.assertIn("implement.lane_wave.1", gate["halt_detail"])
+            self.assertIn("Unexercised rows: implement.lane_wave.2", gate["halt_detail"])
+            self.assertFalse(forge.merge_calls)
+            self.assertEqual(len(opened), 1)
+            return
+        self.assertEqual(gate["stop"], "needs_human", gate)
         self.assertNotEqual(fixed, integration)
         self.assertEqual(verify_heads, [integration, fixed])
         self.assertEqual([review[2] for review in forge.reviews], [integration, fixed])
@@ -837,6 +1230,15 @@ class IntegrationTest(TestCase):
         children = dict(zip((item["title"] for item in gate["plan"].build_slices),
                             gate["plan"].batch_issues, strict=True))
         lane_build = gate["lane_build"]
+        self.assertEqual(trace_calls, ["trace_write", "trace_check"])
+        trace = lane_build.trace
+        self.assertEqual(trace.digest, spec_digest(CHECKED_TRACE))
+        with sqlite3.connect(checkpoint) as connection:
+            evidence = AttemptJournal(connection).read(trace.checker_receipt)
+        self.assertEqual(evidence.outcome.output["checked_trace"], CHECKED_TRACE)
+        trace_attempts = [row for row in gate["attempts"] if row["stage"].startswith("trace_")]
+        self.assertEqual([row["attempt_id"] for row in trace_attempts], [trace.writer_receipt, trace.checker_receipt])
+        self.assertTrue(all("slice_issue" not in row for row in trace_attempts))
         heads = [lane_build.cursors[lane.id].work.published_head for lane in self.plan.lanes]
         self.assertEqual(git("show", "-s", "--format=%P", integration).split(), [self.base, *heads])
         trailers = git("log", "--format=%(trailers:key=Foreman-Slice,valueonly)", f"{self.base}..{integration}").split()
@@ -857,6 +1259,8 @@ class IntegrationTest(TestCase):
         self.assertEqual(len(charges), len(children) + 1)
         lane_models = {row["model"] for row in charges if row["outcome"] == "ran"}
         first_review = gate["review"].review_findings[0]
+        self.assertEqual({item["id"] for item in first_review["findings"]},
+                         {"replay-1:code-defect", "replay-2:code-defect", "rig-note"})
         self.assertEqual(set(first_review["provenance"]["a"]["contributors"]), lane_models)
         self.assertEqual(len({row["attempt_id"] for row in charges}), len(charges))
         for number in children.values():

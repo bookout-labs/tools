@@ -17,10 +17,11 @@ from foreman.outcomes import Halt, stopped
 from foreman.proof import digest, needs_tests, protected_drift, recorded_batch_tests, red_proof, survived, weakened, weakened_paths
 from foreman.publication import commit_message, publish_delivery
 from foreman.redaction import redact
+from foreman.verify_evidence import checked_trace, pinned_rig
 from foreman.slices import active, batch, only, through
 from foreman.review_round import history
 from foreman.stage_output import VerifyState
-from foreman.state import FAILED, DeliveryState, DeliveryUpdate
+from foreman.state import FAILED, DeliveryState, DeliveryUpdate, LaneBuild, TraceCursor
 from foreman.steps import StageInput, StageRun, follow, human_stop
 from foreman.workspace import (BaseMerge, ContainerUnavailable, ImplementationRejected, TimedOut, UnrecognizedCheckout, WorkState,
                                WorkspaceError, ended)
@@ -66,8 +67,15 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
 
             parent = WorkState(branch=branch, base=target.base_branch)
             state = {**state, "work": parent}
-            build = state.get("lane_build")
-            if build is not None and all(build.cursors[lane.id].next.slice == len(lane.slices) for lane in plan.lanes):
+            build = state.get("lane_build", LaneBuild())
+            trace = build.trace or TraceCursor()
+            state = {**state, "lane_build": build.model_copy(update={"trace": trace})}
+            if trace.digest and all(build.cursors[lane.id].next.slice == len(lane.slices) for lane in plan.lanes):
+                journal = run.dispatch("trace_check", state, "").journal
+                try:
+                    pinned_rig(state, workspace).preflight(checked_trace(journal, trace.checker_receipt, trace.digest))
+                except ValueError as exc:
+                    return stopped(Halt.env_unavailable, f"Could not validate the pinned replay inputs: {exc}")
                 return prepare_integration(state, run, plan)
             return {"work": parent, **prepare_wave(state, run, plan, lane_steps(run, plan, branch))}
         if work.repair_head:

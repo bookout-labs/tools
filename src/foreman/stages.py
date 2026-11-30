@@ -13,6 +13,8 @@ from foreman.contract import CONTRACT_PATH, parse_contract, protected
 from foreman.config import Config, ModelSpec, order_for, contributors_for, family
 from foreman.skill_rules import SkillMethod, SkillRule
 from foreman.outcomes import Halt, stopped
+from foreman.synthetic_trace import TraceCheck, TraceDraft
+from foreman.verify_evidence import bind_replay_dispositions, saved_replay
 from foreman.spec_check import SpecHistory, accept as accept_checked
 from foreman.slices import active, only
 from foreman.stage_output import (
@@ -299,6 +301,9 @@ def accept_verify(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
     head = context.state["work"].published_head
     if not head or output.tested_head != head:
         raise InvalidOutput(f"tested_head {output.tested_head} is not the published head {head}.")
+    if "lane_build" in context.state:
+        criteria = [item.record() for item in output.criteria if item.criterion != LARGE_PLAN_TRACE]
+        return {"verify": VerifyState(outcome="driven", tested_head=head, criteria=criteria)}
     if LargePlan.from_request(context.state["run"].request):
         trace = [item for item in output.criteria if item.criterion == LARGE_PLAN_TRACE]
         if len(trace) != 1 or trace[0].result not in ("passed", "unverified"):
@@ -315,6 +320,9 @@ def accept_review(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
     past = history({"rounds": review_state.review_findings, "settled": review_state.settled_rulings})
     head, base = target["headRefOid"], target["baseRefOid"]
     review_pass = past.next_pass(head, base)
+    if "lane_build" in state:
+        assert context.workspace is not None
+        output = bind_replay_dispositions(output, review_pass, saved_replay(state, context.workspace, head).report)
     accepted, replaces = accept(past, output, head, base)
     provenance: ReviewSelection | None = None
     if isinstance(model, ModelSpec) and config is not None:
@@ -349,6 +357,8 @@ def accept_review(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
 
 def implement_preparation(state: "DeliveryState", workspace: Workspace, forge: Forge) -> Preparation:
     """Render the drawn context's exact repository check, granted as written so a wrapped or split run is denied, and the related checkouts implement's scope names."""
+    from foreman.lane_workspace import LaneWorkspace
+
     check = state["checks"].check
     granted = (f"\n\nRepository check, granted exactly as written. Run it unchanged, with no wrapper, prefix, suffix or chained command, "
                f"and never run one segment of it alone:\n{check}") if check else ""
@@ -356,6 +366,10 @@ def implement_preparation(state: "DeliveryState", workspace: Workspace, forge: F
         granted += selection.instructions()
         if "work" in state and (child := active(workspace, state)):
             granted += f"\nBuild only filed child #{child} on attempt parent {state['work'].attempt_head}."
+    if isinstance(workspace, LaneWorkspace):
+        granted += ("\nFor an undrawn choice, cite the approved drawing, describe current behavior with a concrete example, "
+                    "and give options with their costs and a recommendation in human_question. If a saved answer calls for "
+                    "behavior outside the approved drawing, build nothing and ask again, citing that answer as the proposed ruling.")
     return Preparation(granted + related_checkouts(state))
 
 
@@ -386,7 +400,9 @@ def verify_preparation(state: "DeliveryState", workspace: Workspace, forge: Forg
                        + (f", started with: {start}" if (start := starts.get(item.repository.lower())) else "") for item in related)
     if services:
         context += "\n\nRelated services, each started from its checkout at the commit pinned at admission:" + services
-    if selection := LargePlan.from_request(state["run"].request):
+    if "lane_build" in state:
+        context += "\nForeman runs and reports the synthetic replay. Drive and report only the regular acceptance criteria."
+    elif selection := LargePlan.from_request(state["run"].request):
         context += selection.instructions()
         context += ("\nUse the target verify skill to replay the pinned synthetic fixture in isolation. "
                     "Report the row log against this head. Keep diagnostic stand-ins out of acceptance verdicts.")
@@ -547,6 +563,18 @@ class ImplementTestsStage(Stage):
     step = "implement.tests"
 
 
+class TraceWriteStage(Stage):
+    step = "implement.lane_wave"
+    model_selector = "verify"
+    model_dependency = None
+    worker = "verifier"
+
+
+class TraceCheckStage(TraceWriteStage):
+    model_selector = "spec"
+    worker = "checker"
+
+
 class VerifyStage(Stage):
     step = "verify.drive"
 
@@ -608,6 +636,10 @@ STAGES = {
                                            input_fields=("run", "plan", "work", "checks"),
                                            # It runs before any build, so no builder's family is there to avoid (workers.verifier).
                                            models=lambda name, state, config: list(config.nodes["verify"].models)),
+    "trace_write": TraceWriteStage("trace_write.md", TraceDraft, input_fields=("drawing", "fixture", "starting_state"),
+                                   models=lambda name, state, config: list(config.nodes["verify"].models)),
+    "trace_check": TraceCheckStage("trace_check.md", TraceCheck, input_fields=("drawing", "fixture", "starting_state", "trace_draft"),
+                                   models=lambda name, state, config: list(config.nodes["spec"].models)),
     "verify": VerifyStage("verify.md", VerifyOutput, (SkillRule(skill=VERIFY_SKILL),), prepare=verify_preparation,
                           accept=accept_verify, input_fields=("run", "plan", "work", "checks")),
     "review": ReviewStage("review.md", ReviewOutput, (

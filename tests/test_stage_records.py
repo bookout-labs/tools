@@ -152,7 +152,10 @@ class StageOwnershipTests(unittest.TestCase):
             with self.subTest(stage=stage):
                 # Verify drives the published head, and implement's answer check reads the builder's edits.
                 current = {**state, "work": WorkState(published_head="a" * 40 if stage == "verify" else None)}
-                payload = handler(stage, None, current, "").output
+                question = {"human_question": "Which outcome does the drawing intend?"}
+                payload = ({"final_result": None, "rows": [], **question} if stage == "trace_write" else
+                           {"checked_trace": None, "corrections": [], **question} if stage == "trace_check" else
+                           handler(stage, None, current, "").output)
                 output = parse_output(contract, payload, context=SCRIPTED_REVIEW_CONTEXT)
                 # The checker records its verdict on the candidate it checked.
                 checked = {**state, "plan": SpecCandidate(slices=[CandidateSlice.model_validate(handler.slices[0])], spec="Ship",
@@ -165,7 +168,7 @@ class StageOwnershipTests(unittest.TestCase):
                                       workspace=DryRun(clean=False) if stage == "implement" else DryRun(root=written)
                                       if stage == "implement_tests" else workspace, config=load_config())
                 key = {"implement": "implementation", "implement_tests": "checks", "review": "review", "triage": "plan", "spec": "plan",
-                       "spec_check": "plan"}.get(stage, stage)
+                       "spec_check": "plan", "trace_write": "human_question", "trace_check": "human_question"}.get(stage, stage)
                 self.assertIn(key, update)
                 self.assertEqual(update["models_used"][stage], "model")
 

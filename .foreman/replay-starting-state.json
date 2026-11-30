@@ -1,0 +1,108 @@
+{
+  "login": "fixture-owner",
+  "revision": "e4d698f401b5bea39eb58643caf96ba42564f85361a9a95ff1b4865a8400e391",
+  "cursors": {
+    "alpha": {
+      "question": "Does the approved behavior still apply?"
+    },
+    "beta": {
+      "question": ""
+    }
+  },
+  "human_qa": [],
+  "event": 0,
+  "waves": 0,
+  "next": null,
+  "effects": {},
+  "causes": {},
+  "delivery": {
+    "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "drawing": "dddddddddddddddddddddddddddddddddddddddd",
+    "admission": "replay-tools",
+    "plan": {
+      "batch_issues": [
+        8,
+        9
+      ],
+      "slices": [
+        {
+          "title": "Alpha",
+          "files": [],
+          "stateful": false,
+          "kind": "feature",
+          "criteria": [
+            {
+              "text": "The reply reaches its lane.",
+              "proof": {
+                "kind": "drive",
+                "not_drivable": null
+              }
+            }
+          ],
+          "removed_tests": [],
+          "depends_on": [],
+          "non_goals": []
+        },
+        {
+          "title": "Beta",
+          "files": [],
+          "stateful": false,
+          "kind": "feature",
+          "criteria": [
+            {
+              "text": "The reply reaches its lane.",
+              "proof": {
+                "kind": "drive",
+                "not_drivable": null
+              }
+            }
+          ],
+          "removed_tests": [],
+          "depends_on": [],
+          "non_goals": []
+        }
+      ]
+    },
+    "attempts": [
+      {
+        "stage": "implement",
+        "model": null,
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "methods": [],
+        "outcome": "ran",
+        "usage": null,
+        "attempt_id": "receipt-alpha",
+        "slice_issue": 8
+      }
+    ],
+    "index": {
+      "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "brief": "proof.json",
+      "drawing": "proof.json",
+      "glossary": "proof.json",
+      "decisions": "proof.json",
+      "projection": "proof.json",
+      "keep_or_drop": "proof.json",
+      "slices": "proof.json",
+      "fixture": "proof.json",
+      "starting_state": "proof.json",
+      "lanes": [
+        {
+          "id": "alpha",
+          "slices": [
+            "Alpha"
+          ]
+        },
+        {
+          "id": "beta",
+          "slices": [
+            "Beta"
+          ]
+        }
+      ],
+      "integration": {
+        "projection_check": "repository_check"
+      }
+    }
+  }
+}

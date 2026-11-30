@@ -1,0 +1,5 @@
+Derive the expected execution of the pinned fixture from the approved drawing and starting state. State the terminal result, visible artifacts and proof first. Work backward from that result, then return the rows in execution order. Cite the drawing for each row. Name its stage, step and occurrence, inputs, result, typed saved fields, observable effects and successor. Distinguish absent fields from null and empty values. Specify the exact result, saved-field delta and effect replacements the fixture supports as a stand-in, or name the gap.
+
+Encode each inputs, saved_fields and effects object as JSON text. Use exact JSON values for drawn literals, omit absent keys, and use {"$type":"string"} (or array, object, integer, number, boolean, null) when the drawing requires only a type. Use literal values in stand-ins.
+
+If a choice is undrawn, ask an Implement question with the drawing citation, current behavior, a concrete example, options with costs and a recommendation. If a clarification requires undrawn behavior, cite it as the proposed ruling and ask again.

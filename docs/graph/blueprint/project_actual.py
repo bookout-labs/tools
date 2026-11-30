@@ -5,7 +5,7 @@ import ast
 from collections import defaultdict
 from dataclasses import dataclass
 from hashlib import sha256
-from inspect import getsourcefile, unwrap
+from inspect import getsource, getsourcefile, unwrap
 import json
 from pathlib import Path
 import sys
@@ -17,6 +17,7 @@ from foreman import accept
 from foreman.config import family, load_config
 from foreman.delivery import LiveRun, compile_delivery
 from foreman.dry_run import DryRun
+from foreman.lane_wave import prepare_wave, run_wave
 from foreman.outcomes import HALTS, Halt
 from foreman.stages import STAGES
 
@@ -187,6 +188,11 @@ def project():
         "intake": [DRAWN_EVENTS.get(pair, ".".join(pair)) for pair in started],
         "graph": graph_snapshot(compiled),
         "procedures": procedures,
+        "wave_dispatch": all(
+            any(isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", None)) == name
+                for node in ast.walk(ast.parse(getsource(function))))
+            for function, name in ((prepare_wave, "reserve_share"), (run_wave, "prepare_launch"), (run_wave, "settle"))
+        ),
         "modules": module_inventory(ROOT),
         "policies": {f"nodes.{name}": [model.name for model in row.models] for name, row in config.nodes.items()},
         "pstack_revision": config.pstack.commit,
@@ -292,9 +298,12 @@ def compare(target, actual):
 
     dispatch = target["dispatch"]
     callers = set(dispatch["callers"])
-    for caller in sorted(callers | dispatches.keys()):
+    observed_callers = set(dispatches)
+    if actual["wave_dispatch"] and "lane_wave" in graph["subgraphs"].get("implement", {}).get("nodes", {}):
+        observed_callers.add("implement.lane_wave")
+    for caller in sorted(callers | observed_callers):
         record("steps", "dispatch", f"call from {caller}", True if caller in callers else None,
-               True if caller in dispatches else None)
+               True if caller in observed_callers else None)
     if not dispatches:
         compare_contract("dispatch", dispatch, {})
     for caller, snapshot in sorted(dispatches.items()):

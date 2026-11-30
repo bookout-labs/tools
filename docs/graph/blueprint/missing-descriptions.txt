@@ -2,6 +2,8 @@ bookout-labs/tools/.github/workflows/ci.yml
 bookout-labs/tools/src/foreman/adapters/claude.py
 bookout-labs/tools/src/foreman/adapters/grok.py
 bookout-labs/tools/src/foreman/stages/implement_tests.md
+bookout-labs/tools/src/foreman/stages/trace_check.md
+bookout-labs/tools/src/foreman/stages/trace_write.md
 bookout-labs/tools/src/foreman/stages/verify.md
 bookout-labs/tools/src/foreman/steps/implement.py
 bookout-labs/tools/src/foreman/steps/merge.py

@@ -376,6 +376,27 @@ class PermissionsTest(unittest.TestCase):
                     else:
                         self.assertNotIn("--mcp-config", args)
 
+    def test_trace_workers_use_fresh_read_only_working_directories(self):
+        from subprocess import CompletedProcess
+
+        with TemporaryDirectory() as checkout, TemporaryDirectory() as scratch:
+            roots = []
+
+            def invoke(args, cwd, env):
+                self.assertTrue(cwd.is_relative_to(Path(scratch)))
+                self.assertNotIn(checkout, " ".join(args))
+                self.assertNotIn("--add-dir", args)
+                self.assertNotIn("--resume", args)
+                self.assertNotIn("--mcp-config", args)
+                self.assertEqual(args[args.index("--tools") + 1], "Read,Glob,Grep")
+                roots.append(cwd)
+                return CompletedProcess(args, 1, "", "scripted exit")
+
+            worker = CliWorker(Path(checkout), invoke, scratch_root=Path(scratch))
+            for stage in ("trace_write", "trace_check"):
+                worker(stage, ModelSpec.parse("claude-opus-5-5-high"), {}, "Use the pinned inputs.")
+            self.assertEqual(len(set(roots)), 2)
+
     def test_the_container_holds_no_credential_and_the_cli_reaches_it_only_through_the_exec_tool(self):
         """docker run gets the checkout, Git's directory read-only and the run's scratch, and the names of the contract's test
         values only. The worker's CLI and its login stay on the host and start the exec tool, which runs docker exec."""
@@ -390,7 +411,10 @@ class PermissionsTest(unittest.TestCase):
                                       f"type=bind,source={root}/scratch,target={root}/scratch"])
             self.assertEqual([args[i + 1] for i, a in enumerate(args) if a == "--env"], ["API_KEY"])
             self.assertNotIn("test-value", args)
-            for credential in (str(Path.home()), ".codex", ".claude", ".gitconfig", "GH_TOKEN", "FOREMAN_APP", "SSH_AUTH_SOCK"):
+            mount_options = {option for mount in mounts for option in mount.split(",")}
+            self.assertNotIn(f"source={Path.home()}", mount_options)
+            self.assertNotIn(f"target={Path.home()}", mount_options)
+            for credential in (".codex", ".claude", ".gitconfig", "GH_TOKEN", "FOREMAN_APP", "SSH_AUTH_SOCK"):
                 self.assertFalse(any(credential in arg for arg in args), credential)
         claude = ClaudeAdapter(ModelSpec.parse("claude-opus-5-5-high"))
         with TemporaryDirectory() as directory:

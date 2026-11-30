@@ -188,9 +188,28 @@ class LaneTurn(BaseModel, frozen=True, extra="forbid"):
     call: LaneCall | None = None
 
 
+class TraceTurn(BaseModel, frozen=True, extra="forbid"):
+    kind: Literal["trace"] = "trace"
+    call: LaneCall
+
+    @property
+    def lane(self) -> str:
+        return ""
+
+
+class TraceCursor(BaseModel, frozen=True, extra="forbid"):
+    dispatch: DispatchContinuation = {}
+    question: str = ""
+    halt: LaneHalt | None = None
+    writer_receipt: str = ""
+    checker_receipt: str = ""
+    digest: str = ""
+
+
 class LaneBuild(BaseModel, frozen=True, extra="forbid"):
     cursors: dict[str, LaneCursor] = {}
-    wave: list[LaneTurn] = []
+    wave: list[LaneTurn | TraceTurn] = []
+    trace: TraceCursor | None = None
 
 
 class ScoreRecord(TypedDict):

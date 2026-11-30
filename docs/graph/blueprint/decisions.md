@@ -178,6 +178,30 @@ The parent integrates from confirmed Git trees. Each owned entry comes from its 
 
 Warp Blueprints keep a single work item and let one coordinator own a group’s internal handoffs. Warp’s parallel coding guidance uses isolated worktrees, and its platform fan-out pattern joins independent workers under one parent. Foreman performs that join inside Implement because it must reconcile local CLI reservations and checked Git refs before advancing the work item. [Warp Blueprints](https://docs.warp.dev/factories/blueprints/) · [Warp parallel coding guidance](https://docs.warp.dev/guides/agent-workflows/how-to-run-multiple-ai-coding-agents/) · [Warp fan-out and fan-in](https://docs.warp.dev/platform/orchestration/#fan-out--fan-in)
 
+#547 derives the expected trace during the build. The drawing and pinned
+synthetic inputs are the authority for both workers. A fresh checker settles
+drawing-backed corrections and binds the complete trace by digest. An undrawn
+choice uses the existing Implement question gate.
+
+#547 shows each drawing question on the parent issue as it arises. Foreman
+gates each continuation on its own question and pauses at Implement when
+the remaining work depends on answers. Warp Blueprints place gates beside
+the work they govern. Foreman keeps independent lanes moving within the
+same Implement stage. The owning worker applies clarifications within the
+approved drawing and re-asks when a ruling requires a drawing change.
+A different drawing requires approval at its new commit.
+[Warp Blueprint gates](https://docs.warp.dev/factories/blueprints/gates/) · [Issue #547](https://github.com/bookout-labs/tools/issues/547)
+
+#547 runs the pinned scenario in fresh disposable test state. Checked stand-ins
+keep reachable diagnostic rows running. Foreman seals the report for its exact
+replay inputs, including the head and mode.
+
+Verify gives Review the sealed diagnostic report for one combined fix. The
+fixed head needs an unaided replay before merge authorization. Independent
+acceptance criteria keep their existing Verify routes. Warp posts stage
+verification evidence on the PR. Foreman runs this scenario inline so Review
+can use the report in the combined fix. [Warp verification](https://docs.warp.dev/factories/use-cases/computer-use-verification/)
+
 ## D20. When should Spec ask about an unmet environment prerequisite?
 
 #529. Use the existing Spec gates for an unmet environment prerequisite. Triage checks linked blockers and the repository contract. Spec checks the environment required by the requested work against the issue, decisions and tracked configuration. Record slice-specific prerequisites in the issue or the target's tracked decisions, with the environment and the dependency or evidence that makes the work eligible. Keep shared test setup and test secret names in `.foreman/contract.yaml` using its existing fields.

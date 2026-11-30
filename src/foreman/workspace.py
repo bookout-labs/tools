@@ -259,7 +259,7 @@ class LargePlanIndex(TypedDict):
     projection: str
     keep_or_drop: str
     slices: str
-    trace: str
+    trace: NotRequired[str]
     fixture: str
     starting_state: str
     lanes: NotRequired[Annotated[list[LaneAssignment], Field(min_length=1)]]
@@ -298,15 +298,28 @@ class LargePlan:
             raise InvalidOutput(f"Correct the large-plan index at {self.drawing}:{self.index}: {exc}") from exc
         if index["base"] != base:
             raise InvalidOutput(f"Reconcile the drawing against the admitted base {base} and submit a corrected index.")
+        multiple = len(index.get("lanes", [])) > 1
+        if not multiple and "trace" not in index:
+            raise InvalidOutput(f"Add the trace path to {self.index}.")
         files = {self.index: data}
         for key, path in index.items():
-            if key in {"base", "lanes", "integration"} or not isinstance(path, str) or path in files:
+            if (key in {"base", "lanes", "integration"} or (multiple and key == "trace")
+                    or not isinstance(path, str) or path in files):
                 continue
             content = workspace.tracked_file(self.drawing, path)
             if content is None:
                 raise InvalidOutput(f"Correct {key} in {self.index}: {path} must be a tracked file at {self.drawing}.")
             files[path] = content
         return index, files
+
+    def trace_inputs(self, workspace: "Workspace", base: str) -> dict[str, list[str]]:
+        index, files = self._read(workspace, base)
+        try:
+            return {key: [path, files[path].decode("utf-8")]
+                    for key, path in (("drawing", index["drawing"]), ("fixture", index["fixture"]),
+                                      ("starting_state", index["starting_state"]))}
+        except UnicodeError as exc:
+            raise InvalidOutput(f"The trace inputs at {self.drawing} must be UTF-8: {exc}") from exc
 
     def export(self, workspace: "Workspace", base: str) -> tuple[Path, tuple[Path, ...]]:
         """Publish the exact indexed blobs together, without checking out any other files or running Git filters."""

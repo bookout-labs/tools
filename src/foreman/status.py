@@ -8,11 +8,14 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from foreman.budget import reservation_with_known_charges
+from foreman.lane_questions import lane_drawing, lane_questions
+from foreman.lanes import LanePlan
+from foreman.redaction import redact
 from foreman.slices import batch
 from foreman.github import DOING_LABEL, DONE_LABEL, NEEDS_ANSWER_LABEL, READY_LABEL, RUN_LABELS, STOPPED_LABEL, Forge, owned_comments, run_label
 from foreman.outcomes import HALTS, PAUSES, Halt
 from foreman.stage_output import HumanPrompt
-from foreman.state import DeliveryResult
+from foreman.state import DeliveryResult, DeliveryState
 
 STATUS_MARKER = "<!-- foreman status -->"
 # GitHub refuses a comment body over 65,536 characters. The run report is never cut, so the run's state above it is.
@@ -81,6 +84,23 @@ def status_of(result: DeliveryResult, stage: str | None, prompt: HumanPrompt | N
     if stop in PAUSES:
         return Status(DOING_LABEL, f"Foreman is running {stage} and waits for GitHub to merge the pull request.\n\n{detail}")
     return Status(DONE_LABEL, OUTCOMES[stop])
+
+
+def question_status(state: DeliveryState | DeliveryResult, plan: LanePlan) -> list[str]:
+    questions = lane_questions(state, plan)
+    if not questions:
+        return []
+    target = state["run"]
+    source = f"https://github.com/{target.repo}/issues/{target.issue}"
+    rows = ["### Running drawing questions", f"Approved drawing `{lane_drawing(state)}`."]
+    for lane, child, prompt, answer in questions:
+        owner = f"{lane} · #{child}" if child is not None else "Trace"
+        rows += [f"**{owner} · {'Open' if answer is None else 'Answered'}**", redact(prompt.question)]
+        if answer is None:
+            rows.append(prompt.reply)
+        else:
+            rows += [f"Ruling from the [parent issue]({source}) (`{prompt.answer_marker}`).", redact(answer)]
+    return rows
 
 
 def _run_labels(forge: Forge, repo: str, number: int) -> list[str] | None:

@@ -1,0 +1,5 @@
+Independently check the draft against the approved drawing, fixture and starting state. Check every row, the route and terminal result, and each stand-in or gap. Return the complete corrected trace with a drawing citation for every row. Give one disposition per draft row in corrections. For a row that stays as drawn, set expectation to null. For a correction, name the changed expectation and cite the controlling drawing. Resolve drawing-backed corrections in this turn.
+
+Encode each inputs, saved_fields and effects object as JSON text. Use exact JSON values for drawn literals, omit absent keys, and use {"$type":"string"} (or array, object, integer, number, boolean, null) when the drawing requires only a type. Use literal values in stand-ins.
+
+If intent remains unresolved, return a null checked_trace and ask an Implement question with the drawing citation, current behavior, a concrete example, options with costs and a recommendation. If a clarification requires undrawn behavior, cite it as the proposed ruling and ask again.

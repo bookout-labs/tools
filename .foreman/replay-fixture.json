@@ -1,0 +1,33 @@
+{
+  "issue": "bookout-labs/tools#7",
+  "replay": ".claude/skills/verify-foreman-tools/replay.py",
+  "image": "foreman-tools-replay:1",
+  "timeout_seconds": 60,
+  "observations": ["intake.issue_comment", "implement.lane_wave"],
+  "events": [
+    {
+      "name": "issue_comment",
+      "payload": {
+        "action": "created",
+        "repository": {"full_name": "bookout-labs/tools"},
+        "issue": {"number": 7},
+        "comment": {
+          "user": {"login": "fixture-owner"},
+          "body": "foreman answer e4d698f4-01b5bea3-9eb58643-caf96ba4-2564f853-61a9a95f-f1b4865a-8400e391\nKeep the approved behavior."
+        }
+      }
+    },
+    {
+      "name": "issue_comment",
+      "payload": {
+        "action": "created",
+        "repository": {"full_name": "bookout-labs/tools"},
+        "issue": {"number": 7},
+        "comment": {
+          "user": {"login": "fixture-owner"},
+          "body": "foreman answer e4d698f4-01b5bea3-9eb58643-caf96ba4-2564f853-61a9a95f-f1b4865a-8400e391\nDuplicate ruling."
+        }
+      }
+    }
+  ]
+}

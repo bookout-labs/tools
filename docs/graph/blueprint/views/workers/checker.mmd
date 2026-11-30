@@ -1,7 +1,9 @@
 flowchart LR
     n0(["Check the plan"]):::worker
     n1["Answer three fixed questions and check each proposed proof against the exact assertions, literals and fixtures."]:::step
+    n2["Run and reconcile a checkpointed batch of independent lane steps."]:::step
     n0 -->|"Assignment"| n1
+    n0 -->|"Assignment"| n2
     classDef stage fill:#dcebf8,stroke:#315675,color:#10283b
     classDef step fill:#edf3f8,stroke:#597187,color:#132638
     classDef worker fill:#d7f0e8,stroke:#357369,color:#133c36

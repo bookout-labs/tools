@@ -226,7 +226,8 @@ class StageDeclarationsTest(unittest.TestCase):
         fields = get_type_hints(DeliveryState)
         for name, row in STAGES.items():
             with self.subTest(stage=name):
-                self.assertFalse(set(row.input_fields) - fields.keys())
+                inputs = {"drawing", "fixture", "starting_state", "trace_draft"} if name in {"trace_write", "trace_check"} else fields.keys()
+                self.assertFalse(set(row.input_fields) - inputs)
 
     def test_spec_checker_uses_the_fixed_questions_without_loading_a_skill(self):
         with skill_fixture() as (config, scratch):

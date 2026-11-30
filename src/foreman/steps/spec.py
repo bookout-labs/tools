@@ -18,6 +18,7 @@ from foreman.github import (BATCH_CHILD, READY_LABEL, RUN_LABELS, ForgeError, Pu
 from foreman.github_http import observe_write
 from foreman.lanes import resolve_lanes
 from foreman.outcomes import Halt, stopped
+from foreman.replay_rig import read_replay_pins
 from foreman.spec_check import SpecHistory
 from foreman.stage_output import (
     Assumption, CandidateSlice, GateReply, HumanAnswer, HumanPrompt, InvalidSlicePlan, SettledRuling, SpecAuthor, SpecCandidate, StoredSlice, WorkKind, parse_output,
@@ -84,6 +85,8 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         check_assumptions(items, assumptions, state.get("related", []))
         if selection:
             index = selection.read(run.workspace, base)
+            if len(index.get("lanes", [])) > 1:
+                read_replay_pins(run.workspace, base, selection.drawing, verify_skill, index["fixture"], index["starting_state"])
         if supplied and plan.issue_kind == "slice":
             # A filed slice's files are checked in the pinned tree, and it keeps its stored record. Admit owns its blockers.
             check_files(items, run.workspace, base, verify_skill)

@@ -199,9 +199,20 @@ rules:
       first line is foreman stop (item 8). A stop counts only when its comment was created after Ready was last added to the issue. Adding Ready again asks for the run again, so an older stop no longer applies. Both times come from GitHub. An edit to an older comment does not make it a new stop. Each stage's first step reads the issue for a stop before it makes a paid call or a write,
       and a stop ends the run cancelled. At a start, doctor's GitHub requirements come before that read. On a new run they come before admit's read. On a resume they come before the read the resumed stage makes when it is re-entered. That read comes before the halted step runs again, whichever step of the stage it is, and before any paid call or write. A resume repeats nothing the run has saved: a paid call that returned is not made again, and a step the run passes on its way to the halted step keeps its saved result. The runner's not_ready or git_failed report is the only write that can come first. The App's issue comment webhook wakes a run when the human posts a stop, whatever the run is doing: running, in any of merge's waits, paused at a gate, or halted. A stop's wake that finds the run running waits for the run's lock and is handled when the run next stops running. A wake first looks at the saved run. One that finds the run ended with any result other than a halt reads nothing and writes nothing, whatever ended the run, so a stop never changes such a result. Every other wake, whatever caused it, reads the issue for a stop before any step or dispatch call resumes, and a stop that counts ends the run cancelled without making the paused call. Outside merge the runner makes that read. On a run paused at a gate the stop counts as the cancellation of the open question. A halted run ends cancelled where it halted, and resumes no step. So does an interrupted run (intake.policy). A wake that finds a run interrupted reads for a stop as every wake does, and when no stop counts it resumes nothing and writes nothing. Outside merge a stop ends the run cancelled whatever the state of its pull request, because Foreman did not merge it. If a read the runner makes on a wake does not get its result, whatever GitHub answered, nothing resumes and the run stays waiting, paused, halted or interrupted as it was. That covers its read of the issue for a stop or for an answer and, for a run paused at merge's gate, halted in merge or interrupted in merge, its read of the pull request. The runner makes the read once and reports git_failed in the issue's status comment, with no saved halt. The report goes above the run's state, which that write takes from the checkpoint, a halt's name and what Ready will do included, and the next rewrite of the status comment drops it. Its first line is "Foreman did not continue this run (git_failed)." It names the read and what GitHub answered. When GitHub refused the App, with one of the answers intake.policy lists as a refusal, it says to fix the App's access. Otherwise it says that no setting needs to change. What it says next follows from the run's saved state. For a halted or interrupted run it says that a stop posted before this report must be posted again. For a run paused at a gate it says that a stop or an answer posted before this report must be posted again. Foreman does not make the wake again. When the status comment cannot be written, the foreman command's error output and its non-zero exit are the only report. A read that a resumed step makes fails as that step's reads do, with that step's saved halt, which in merge is readiness_unavailable. When the run's saved step is in merge, the pull request is read before the stop, as merge's invariants say, and a stop after the merge is too late (ME9, ME13). It also wakes a run paused at a gate when a comment is created under the saved login whose first line is the open question's reply marker, whether the lines after it answer or cancel. An edit to a comment wakes nothing. The runner then reads the issue, takes the latest comment that matches as the answer, saves it, closes the question and continues the run at the gate's resume step. A second delivery of that comment, or a later matching comment, finds no open question and wakes nothing. A comment that does not match wakes nothing. Ready added to an issue whose run is paused at a gate starts nothing, as for any open run, so the question comment asks only for the reply. The read is built once in src/foreman/steps/__init__.py. A first step that calls a worker,
       as research.answer, spec.draft, verify.drive and review.inspect do, makes it before the call.
+      Parallel Implement uses the same identity, reply marker and answer
+      rules for running questions. Its parent interrupt is required only
+      when questions block every remaining continuation.
     checkpoint: Save the question, its exact issue or artifact identity, and the human's answer from the issue comment. Every gate, review's included, posts its reply marker on the issue (item 18). Explicit cancellation for that question emits cancelled.
   prompts: Load the target prompt as the complete worker instructions. Supply separately the inputs the procedure names, and nothing else from the run. The login and caps saved at the run's last start are in no procedure's inputs. Each procedure's context list describes what those inputs and the checkouts hold for that worker. It names nothing further that the worker is given. Deploy the prompt by replacing the runtime file.
   skills: Load each skill whole at its pinned commit (item 5). No skill is cut to a line range.
+    The parent status comment shows the running drawing questions above the
+    run report during active waves and at the Implement gate. Render open and
+    answered entries from the saved cursors and plan answers in pinned lane
+    order, followed by trace questions. Show the drawing citation, current behavior and example,
+    options and costs, recommendation, reply marker, and any ruling with its
+    source and approved revision. Attempt the rewrite after checkpoint
+    settlement and before launching the next wave. An open question leaves
+    the parent running while an independent continuation is eligible.
   publication_halt: publication_unreconciled
   github_read_before_halt: >-
     Foreman talks to GitHub's API through one HTTP client per process. It keeps its connections open and uses the
@@ -248,10 +259,10 @@ workers:
     conversation: Use a fresh assignment with saved questions and candidate evidence when revising.
   checker:
     title: Check the plan
-    steps: [spec.check]
-    method: Answer three fixed questions about issue fit, slice behavior and criterion proofs (#461).
-    permissions: Read the issue, pinned target_checkout, the related repository checkouts and the exact candidate. Return typed findings with citations where available.
-    conversation: Use a fresh independent session per candidate, with a qualified different family preferred.
+    steps: [spec.check, implement.lane_wave]
+    method: At spec.check, answer three fixed questions about issue fit, slice behavior and criterion proofs (#461). At implement.lane_wave, check every draft trace row against the approved drawing and synthetic inputs.
+    permissions: At spec.check, read the issue, pinned target_checkout, related repository checkouts and exact candidate. The trace checker receives the read-only drawing, fixture, starting state and writer draft.
+    conversation: Use a fresh independent session per candidate, with a qualified different family preferred at spec.check.
   builder:
     title: Build and check the change
     steps: [implement.edit]
@@ -270,8 +281,9 @@ workers:
       saved one and the chosen model is the one that holds the conversation. Otherwise start fresh from durable artifacts after reconciliation.
   verifier:
     title: Prove the change independently
-    steps: [implement.tests, verify.drive]
+    steps: [implement.tests, implement.lane_wave, verify.drive]
     method: >-
+      At implement.lane_wave, derive the expected trace from the read-only drawing, fixture and starting state.
       At implement.tests, write acceptance tests and fixtures from the plan and the base tree before any build, for each criterion proven by test or contract (item 9).
       At verify.drive, build and start the app at the exact published head with the target repository's own verify skill,
       drive the changed flow and report each acceptance criterion as passed, failed or unverified with evidence. A contract
@@ -505,7 +517,19 @@ stages:
       - Draft and check consult the verify skill at the pinned contract path when a proposed proof depends on that skill. Use an alternative covered by `rules.equivalent_proof` in the candidate. Ask through the existing Spec gate only when a concrete proof choice lies outside that rule. State the blocked proof, what the proposed method would establish, and what would remain unproved.
       - A finding blocks only if the finding table says blocking and Foreman verifies its cites value as a verbatim excerpt of the issue text or a tracked regular file in the target or a related repository at its pin. Findings without such a citation, and findings covered by settled rulings, stay with the checked candidate as advisory notes. Only a blocking finding returns the plan to draft. ready is the drafter's claim of completeness.
       - >-
-        An ordinary plan proceeds when validation and the independent check clear it. For a large plan, Spec reads the plan index and its referenced files at the exact drawing commit in `target_repository`. The index links the original brief and the whole drawing with stable step IDs, glossary and decisions. It names the starting base, the projection and keep-or-drop table, the slices and the checked synthetic trace. Spec confirms the reported base equals the admitted base. A missing index or a different base stops with `invalid_output` and names the required correction. An unsuccessful Git read uses `git_failed`.
+        An ordinary plan proceeds when validation and the independent check clear it. For a large plan, Spec reads the plan index and its referenced files at the exact drawing commit in `target_repository`. The index links the original brief and the whole drawing with stable step IDs, glossary and decisions. It names the starting base, the projection and keep-or-drop table, the slices and the pinned synthetic inputs. Spec confirms the reported base equals the admitted base. A missing index or a different base stops with `invalid_output` and names the required correction. An unsuccessful Git read uses `git_failed`.
+      - >-
+        The large-plan index pins `fixture` and `starting_state` as tracked
+        files at the approved drawing commit. The fixture names one synthetic
+        issue, its input events and observation boundaries, and the replay
+        entry point in the target's verify skill directory at the admitted
+        base. The starting-state file identifies the exact initial state and
+        any versioned fixture data needed to restore it. Spec checks the pins
+        and references before approval and filing. A plan with multiple lanes
+        derives its trace in Implement and may omit the index's `trace` path.
+        If supplied, that path carries no authority for the derived trace.
+        The existing index and Verify contract apply to a single-lane large
+        plan. An ordinary run enters no part of this workflow.
       - >-
         Before Ready, the designer prepares the drawing. The coordinator runs the projection on the named base, proves the projection detects a seeded difference, and checks source and history for differences it cannot see. The human sees every difference with its evidence, reason and keep-or-drop recommendation before building. The coordinator records the proposed dispositions in the index, folds keeps into the drawing and assigns removals to slices. The independent Spec check clears the whole candidate once. Each slice cites its drawn steps in its existing acceptance text and gives proofs, files, dependencies and non-goals. A large plan has at least two feature slices. Protected prerequisites are settled through the existing protected path before this plan is admitted.
       - >-
@@ -787,19 +811,81 @@ stages:
         existing publication halt. Confirmed heads release prerequisites
         inside this plan after the checkpoint records them.
       - >-
-        At a batch boundary, first honor a counted human stop, then a terminal
-        halt, then a retryable operational halt or a call requiring cap-raise
-        recovery, then the first pending Implement question in index order.
-        Preserve sibling receipts and progress in every case. Count all
-        settled failed checks once against the parent's existing cap.
-        `failed_check_cap` is terminal for the parent. A question pauses the
-        parent after settlement. Bind its existing reply marker to the
-        admission, lane, child and attempt parent. The matching reply resumes
-        that lane with the saved answer and allowance. Ready on an open
-        question starts no work. Pending sibling questions are presented one
-        at a time. When only an ordinary budget reservation is blocked, drain
-        eligible unpaid work before halting. A checked sibling can finish its
-        commit and push in that drain.
+        With multiple lanes, Prepare schedules one trace call alongside the
+        eligible build lanes. The writer starts fresh from a read-only export
+        of the approved drawing and synthetic inputs. It has no candidate
+        checkout, lane output, legacy trace or implementation history. It
+        states the terminal result, visible artifacts and proof first, works
+        backward from that result and returns the rows in execution order.
+        Each row identifies the stage, step and occurrence, cites the approved
+        drawing, and names the expected inputs, result, typed saved fields,
+        observable effects, next step and proposed stand-in. A stand-in states
+        the exact result, state delta and effect replacements the fixture
+        supports. A row with no drawn replacement identifies the gap.
+      - >-
+        After the writer's receipt settles, Prepare schedules a second worker
+        in a fresh session. The checker receives the same read-only inputs and
+        the writer's draft. It checks every row, the route and terminal result,
+        and each stand-in against the drawing and fixture. It returns the
+        complete checked trace. A correction names the row, the changed
+        expectation and the controlling citation. Foreman adopts only the
+        checker's full, schema-valid trace with a disposition for every draft
+        row and a citation for every final row. A disagreement the drawing
+        resolves is settled in that checker turn. An unresolved intent choice
+        becomes an Implement question. A partial check grants no authority to
+        replay. Save the accepted receipt and trace digest before preflight
+        and integration. Integration requires all confirmed lane tips, the
+        checked trace and a successful rig preflight.
+      - >-
+        One trace call may run in addition to the configured build-lane cap.
+        It uses the same parent allowance, Dispatch reservations and
+        AttemptJournal. Reserve a share for a ready trace call when allowance
+        can fund it, then admit eligible paid lane calls under the existing
+        split rule. Preserve lane order and settle the trace receipt after
+        the lane receipts. Dispatch uses its existing fallback, repair and
+        interrupted-call rules. Neither trace procedure owns a lane, a Git
+        ref or a builder session.
+      - >-
+        At a wave boundary, settle receipts and charges before scheduling.
+        Honor a counted stop, then a terminal halt, then an operational halt
+        or cap recovery that prevents further dispatch. Before the next wave,
+        reconcile replies under the parent issue lock. Drain eligible unpaid
+        work when only a reservation blocks. A question removes only its
+        owner from eligibility. A consumer stays ineligible while a required
+        slice SHA is unconfirmed. Slices with all their exact prerequisites
+        may continue. A trace question holds the trace and integration.
+      - >-
+        Use the existing Implement question channel for a lane's undrawn
+        choice. Require a drawing citation, current behavior and concrete
+        example, options with costs, and a recommendation. Foreman saves
+        the question on the lane cursor, including its owned worktree
+        fingerprint and interrupted continuation. The trace cursor uses the
+        same question contract. Bind the existing reply
+        marker to the parent admission, drawing commit, lane, child, attempt
+        parent and the receipt that raised the question. A later receipt
+        asking the same question has a different marker.
+      - >-
+        A newly created parent-issue comment under the saved human login
+        with any open marker can wake Implement. Under the issue lock,
+        Foreman rereads the parent comments and matches the existing reply
+        syntax against the open cursors. At each boundary take the latest
+        matching reply for each open marker. Save its ruling once in the
+        existing plan answer record, and deliver it only to the matching
+        continuation. If the answer needs behavior outside the approved
+        drawing, the resumed worker builds nothing and asks again, citing
+        the saved answer as the proposed ruling. The lane waits for a reply
+        to the new marker. A marker-bound `cancel` cancels the parent under
+        the existing rule so it can readmit a revised drawing. Preserve the
+        lane heads. Stale or duplicate replies change no cursor or budget.
+      - >-
+        When questions are the only barrier to progress, Prepare schedules
+        `lane_wave` with no worker reservations. The existing Implement
+        interrupt waits for a reply to any open marker. The runner resumes
+        the interrupt with the matched marker revision and its answer.
+        `lane_wave` saves the answer and returns `lanes_advanced` so Prepare
+        can select the next wave. Ready alone leaves this gate open. An
+        answer during active work is collected at the next wave boundary.
+        Siblings already in flight finish their wave.
       - >-
         After interruption, recover the saved batch under the issue lock.
         Reconcile durable worker results before dispatching further work.
@@ -939,17 +1025,68 @@ stages:
     gates: []
     effects: [Verifier builds, starts and drives the app in the attempt container at the published head., Foreman posts one evidence comment on the PR for each tested head.]
     invariants:
-      - >-
-        Verify drives the published integration head with all child criteria and the existing pinned synthetic fixture.
       - Drive the combined head once for a feature batch. Plain code requires a verdict for each drivable criterion of each child before Review. Test and Verify reports name batch criteria as "#<child issue number> criterion <1-based position>" so matching criterion text cannot stand in for another child's proof.
       - >-
-        For a large plan, the coordinator has a fresh agent derive the expected trace from the pinned drawing and synthetic issue, final result first and then backward. A second fresh agent checks each row against the same drawing. The coordinator resolves disagreements and preflights the isolated rig, fixture, commands, permissions, budget and time limits. The index pins the trace, fixture and starting state.
+        Verify drives the published checked head with all filed child
+        criteria. For multiple lanes, `drive` also runs the checked trace
+        through the pinned target verify skill's replay entry point. At
+        preflight, confirm fixture and starting-state identities, observation
+        and replacement support, test permissions, resource limits and
+        timeout. Before each replay, use a fresh disposable rig with its own
+        state and effect targets. Mount the candidate and approved inputs
+        read-only. Use local test adapters and fixture credentials. Deny
+        production endpoints and access to the delivery checkout, checkpoint,
+        App credentials, live refs and parent issue writer. A rig that cannot
+        establish these boundaries uses `env_unavailable` before running.
       - >-
-        At the first verified combined head, the target’s existing verify skill runs the synthetic issue once in the isolated rig and includes the log in the existing head-bound Verify evidence. Compare the typed inputs, result, saved state, effects and next step row by row. Record each failure and distinguish `first` from `after a stand-in`. Apply a checked stand-in only in the isolated rig, recording replaced and residual effects. With no valid stand-in, record the steps left unexercised. A diagnostic stand-in never proves a drivable acceptance criterion. Existing criterion verdicts still decide the route out of Verify.
+        Run the real candidate steps through the fixture's observation
+        boundaries. Compare the actual route, result, saved fields, observable
+        effects and next step with the checked rows. Compare field presence,
+        type and value or drawn predicate, distinguishing absent, null and
+        empty. Compare variable model output by structure and outcome. Require
+        exact text only where the drawing requires it. Log missing and
+        unexpected rows and compare the terminal result as well.
       - >-
-        At the fixed head, rerun the repository checks and projection, and run the same fixture from the same starting state. Report any remaining failure, stand-in or unexercised path. The merge handoff requires evidence that the final run completed unaided.
+        On the first combined head, record the mismatch and its evidence
+        before applying any stand-in. Compare the next row's actual inputs
+        with the expected ones, including consumed effects. Mark a failure
+        `after a stand-in` when a stand-in or its residual effects explain a
+        difference in inputs, and name that difference. Mark a failure
+        `first` when that dependency is absent, even if an earlier row used
+        a stand-in. Within the rig, replace only the failed row's drawn
+        result, saved fields and effects. Record the replacements and any
+        effects left behind. Continue through every reachable row. If a
+        checked replacement cannot establish the expected successor, record
+        the blocked rows as unexercised and continue any independently
+        reachable rows. A stand-in has no effect on the delivery graph or
+        acceptance evidence.
       - >-
-        Verify drives the combined PR head with all filed child criteria and the pinned synthetic trace. A slice check does not supply a combined Verify verdict. The existing failed-criterion route still applies before the head reaches Review.
+        Run the repository check and projection on the fixed candidate, and
+        restore the same pinned starting state for its Verify replay. After
+        Review records a blocking round, all later replays in this admission
+        are unaided. Continue only where the actual execution can proceed.
+        Report every mismatch and unexercised row. A clean first replay may
+        supply the unaided evidence for that head if the head needs no repair.
+      - >-
+        Foreman seals the typed replay report under the admission, tested
+        head, checked trace, fixture, starting-state identities and replay
+        mode. Recover a completed report for that exact identity on re-entry.
+        Restart an interrupted replay with no completed report in a fresh
+        rig from the pinned starting state. Bind the report receipt to
+        `VerifyState` and derive `Large-plan synthetic trace` in the existing
+        Verify evidence. Only Foreman sets that row to `passed`, when the
+        entire expected route and terminal result match with zero stand-ins
+        and zero unexercised required rows. Otherwise the audit row is
+        `unverified`. The existing stale-head and evidence publication rules
+        apply to this row and the regular criteria together.
+      - >-
+        Post the synthetic audit before routing. An unverified synthetic
+        audit goes to whole-design Review with the ordinary criterion
+        evidence when those criteria permit Review. An independently failed
+        criterion still uses `failed`. An independently unverified drivable
+        criterion still uses `criterion_unverified`. A synthetic row,
+        including a passing row, supplies no missing acceptance proof.
+        A single-lane large plan uses its existing synthetic evidence path.
       - The verifier never edits, commits, pushes, approves or merges. It writes captures and scratch files to its attempt scratch. Foreman checks after the drive that the tracked and untracked non-ignored files are unchanged at the published head.
       - Every criterion gets an observed result. Missing proof is unverified, never passed. A blocked app, harness or capture is reported with the criteria it leaves unverified.
       - The verdict routes (verify A, D11, item 14). A failed criterion goes to implement with its evidence and counts toward implement's failed-check cap. A drivable criterion that is unverified stops the run with criterion_unverified. A criterion the plan marked not drivable, with a reason, does not block. Review sees only a head whose drivable criteria all passed.
@@ -1032,6 +1169,18 @@ stages:
       - {answerer: Human, question: Decide a disputed scope or product rule for the reviewed head, accepted: scoped ruling or cancel, saved: "Ruling bound to finding and head. The question posts its reply marker on the issue, so the human's reply resumes review.", resume: inspect, bullets: [Resolve scope or rule, Decide or cancel, Resume review]}
     effects: [Foreman grants one diff command, runs each demonstration and posts one COMMENT review for each exact report., Foreman records the head and typed route.]
     invariants:
+      - >-
+        Give the fresh Review passes the checked trace, both trace worker
+        receipts, the exact-head replay report and the parent question
+        record. Account for every mismatch as a code defect, a trace error,
+        a rig error or a drawing question. Weigh and demonstrate code
+        findings under the existing Review rules. A failure after a stand-in
+        needs evidence that reproduces the code defect under the drawn inputs
+        before it can support a blocking finding. Carry all dispositions
+        into the review report. Send blocking code findings together through
+        the existing combined fix route. A correction to a pinned drawing or
+        fixture uses revised-drawing admission. A trace or rig finding cannot
+        authorize an implementation change outside the drawing.
       - >-
         Review weighs findings on the complete parent PR and sends blocking findings together through the existing combined fix route. That route reruns repository checks, projection and the pinned fixture on the fixed head.
       - A feature batch gets one review round of the full parent PR per reviewed head, with all the children's proof in the Verify report. Review can still return blocking findings to the parent build.
@@ -1141,6 +1290,14 @@ stages:
     effects: [Foreman arms the exact head through GitHub App., Foreman runs the read-only production check., Foreman files the revert and regression issues on a failed check., Foreman admits only eligible dependents after confirmation.]
     invariants:
       - >-
+        For a multi-lane plan, the posted Verify evidence must include
+        Foreman's replay receipt for the exact reviewed head and the current
+        checked trace and scenario pins. If the replay is missing, stale,
+        incomplete or used a stand-in, use the existing `merge_not_armed`
+        result before asking for authorization. The reason identifies the
+        failed or unexercised rows. The review base, required checks,
+        repository approval and exact-head answer retain their authority.
+      - >-
         The existing review cap and exact-head owner authorization apply. Required checks, repository approval, the review base and production confirmation keep their existing authority.
       - After production confirmation, release checks open dependents of the parent and every batch child, once per dependent issue. It does not start batch children.
       - Required CI is green and GitHub eligibility is fresh for the assessed head before arm. GitHub enforces approvals, rulesets and merge-group checks.
@@ -1194,7 +1351,7 @@ dispatch:
     Each calling step holds the shared compiled dispatch graph as a statically discoverable closure.
     Inherit the parent checkpointer. Use synchronous durability before CLI launch. Preparation before
     calling is read-only because an interrupt can re-enter the calling function.
-  callers: [triage.route, research.answer, spec.draft, spec.check, implement.tests, implement.edit, verify.drive, review.inspect]
+  callers: [triage.route, research.answer, spec.draft, spec.check, implement.tests, implement.edit, implement.lane_wave, verify.drive, review.inspect]
   warp: {equivalent: Worker invocation and conversation reuse, page: https://docs.warp.dev/factories/factory-agents/, divergence: "Local CLIs need crash recovery and token and dollar accounting at one shared boundary. Warp continues a worker's conversation for follow-ups and revisions. Foreman saves the builder's session on every accepted answer that reported its totals and resumes it when the checkout fingerprint matches. Warp's stage outputs are instructions, not typed schemas, so Foreman adds one repair turn for an answer that fails output validation."}
   implementation: {module: src/foreman/dispatch.py, entry: compile_dispatch, max_lines: 290, shared: [runner, worker, budget], never_does: [choose workflow routes, publish artifacts, guess usage]}
   steps:
@@ -1291,6 +1448,28 @@ procedures:
       context: [Slice acceptance criteria and their proofs, assumptions, pinned base tree, related repository checkouts, rejected test evidence]
     skills: []
     output: {schema: foreman.stage_output.AcceptanceTestsOutput, fields: [tests]}
+  trace_write:
+    step: implement.lane_wave
+    role: verifier
+    model_policy: nodes.verify
+    inputs: [drawing, fixture, starting_state]
+    instructions:
+      prompt: docs/graph/blueprint/prompts/trace_write.md
+      runtime_prompt: src/foreman/stages/trace_write.md
+      context: [Approved drawing, pinned fixture, pinned starting state]
+    skills: []
+    output: {schema: foreman.synthetic_trace.TraceDraft, fields: [final_result, rows, human_question]}
+  trace_check:
+    step: implement.lane_wave
+    role: checker
+    model_policy: nodes.spec
+    inputs: [drawing, fixture, starting_state, trace_draft]
+    instructions:
+      prompt: docs/graph/blueprint/prompts/trace_check.md
+      runtime_prompt: src/foreman/stages/trace_check.md
+      context: [Approved drawing, pinned fixture, pinned starting state, durable trace draft]
+    skills: []
+    output: {schema: foreman.synthetic_trace.TraceCheck, fields: [checked_trace, corrections, human_question]}
   implement: {step: implement.edit, role: builder, model_policy: nodes.implement, inputs: [run, plan, work, checks, review, verify, human_answers]}
   verify: {step: verify.drive, role: verifier, model_policy: nodes.verify, model_dependency: implement, inputs: [run, plan, work, checks]}
   review: {step: review.inspect, role: reviewer, model_policy: nodes.review, inputs: [run, plan, work, checks, verify, review]}

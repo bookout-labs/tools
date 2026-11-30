@@ -6,7 +6,7 @@ flowchart TD
     n4["Foreman · Mutate a capped sample of changed lines outside test files"]:::step
     n5["Foreman · Commit or adopt the checked tree"]:::step
     n6["Foreman · Publish the checked commit and explain the change to Joe"]:::step
-    n7["Foreman · Run and reconcile a checkpointed batch of independent lane steps."]:::step
+    n7(["Foreman · Run and reconcile a checkpointed batch of independent lane steps."]):::worker
     n8(["Cancelled<br/>Reported on the issue"]):::terminal
     n9(["Run stops<br/>Reported on the issue"]):::terminal
     n10(["No change<br/>Reported on the issue"]):::terminal

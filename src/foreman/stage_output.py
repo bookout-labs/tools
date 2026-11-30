@@ -636,7 +636,8 @@ class InvalidSlicePlan(InvalidOutput):
 
 GateStage = Literal["triage", "research", "spec", "spec_check", "implement", "review"]
 # Verify dispatches a worker but has no gates, so no human question or answer names it.
-DispatchStage = GateStage | Literal["verify", "implement_tests"]
+TraceProcedure = Literal["trace_write", "trace_check"]
+DispatchStage = GateStage | TraceProcedure | Literal["verify", "implement_tests"]
 
 
 @with_config(ConfigDict(extra="forbid"))
@@ -654,6 +655,7 @@ class GateReply(TypedDict):
     beside the new question, so only the name tells which question an answer closed."""
     interrupt: str
     answer: str
+    revision: NotRequired[str]
 
 
 class HumanPrompt(Contract):
@@ -812,6 +814,11 @@ class VerifyCriterionRecord(TypedDict):
     evidence: str
 
 
+class SyntheticReceipt(TypedDict):
+    report: str
+    digest: str
+
+
 class VerifyState(BaseModel, frozen=True, extra="forbid"):
     """What Verify found for one published head: the driven criteria and whether they posted."""
 
@@ -821,6 +828,7 @@ class VerifyState(BaseModel, frozen=True, extra="forbid"):
     stale: bool = False
     # The link to the evidence comment Foreman posted on the PR, which the final status comment carries.
     evidence_url: str = ""
+    synthetic: SyntheticReceipt | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class StageUpdate(TypedDict, total=False):

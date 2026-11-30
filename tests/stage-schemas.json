@@ -1175,5 +1175,395 @@
     ],
     "title": "ReviewOutput",
     "type": "object"
+  },
+  "trace_write": {
+    "$defs": {
+      "TraceOutcome": {
+        "additionalProperties": false,
+        "properties": {
+          "result": {
+            "pattern": "\\S",
+            "title": "Result",
+            "type": "string"
+          },
+          "saved_fields": {
+            "title": "Saved Fields",
+            "type": "string"
+          },
+          "effects": {
+            "title": "Effects",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result",
+          "saved_fields",
+          "effects"
+        ],
+        "title": "TraceOutcome",
+        "type": "object"
+      },
+      "TraceRow": {
+        "additionalProperties": false,
+        "properties": {
+          "result": {
+            "pattern": "\\S",
+            "title": "Result",
+            "type": "string"
+          },
+          "saved_fields": {
+            "title": "Saved Fields",
+            "type": "string"
+          },
+          "effects": {
+            "title": "Effects",
+            "type": "string"
+          },
+          "stage": {
+            "pattern": "\\S",
+            "title": "Stage",
+            "type": "string"
+          },
+          "step": {
+            "pattern": "\\S",
+            "title": "Step",
+            "type": "string"
+          },
+          "occurrence": {
+            "exclusiveMinimum": 0,
+            "title": "Occurrence",
+            "type": "integer"
+          },
+          "citation": {
+            "pattern": "\\S",
+            "title": "Citation",
+            "type": "string"
+          },
+          "inputs": {
+            "title": "Inputs",
+            "type": "string"
+          },
+          "next_step": {
+            "anyOf": [
+              {
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Step"
+          },
+          "stand_in": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TraceOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "gap": {
+            "anyOf": [
+              {
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap"
+          }
+        },
+        "required": [
+          "result",
+          "saved_fields",
+          "effects",
+          "stage",
+          "step",
+          "occurrence",
+          "citation",
+          "inputs",
+          "next_step",
+          "stand_in",
+          "gap"
+        ],
+        "title": "TraceRow",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "human_question": {
+        "anyOf": [
+          {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Human Question"
+      },
+      "final_result": {
+        "anyOf": [
+          {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Final Result"
+      },
+      "rows": {
+        "items": {
+          "$ref": "#/$defs/TraceRow"
+        },
+        "title": "Rows",
+        "type": "array"
+      }
+    },
+    "required": [
+      "human_question",
+      "final_result",
+      "rows"
+    ],
+    "title": "TraceDraft",
+    "type": "object"
+  },
+  "trace_check": {
+    "$defs": {
+      "CheckedTrace": {
+        "additionalProperties": false,
+        "properties": {
+          "final_result": {
+            "pattern": "\\S",
+            "title": "Final Result",
+            "type": "string"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/$defs/TraceRow"
+            },
+            "minItems": 1,
+            "title": "Rows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "final_result",
+          "rows"
+        ],
+        "title": "CheckedTrace",
+        "type": "object"
+      },
+      "TraceDisposition": {
+        "additionalProperties": false,
+        "properties": {
+          "stage": {
+            "pattern": "\\S",
+            "title": "Stage",
+            "type": "string"
+          },
+          "step": {
+            "pattern": "\\S",
+            "title": "Step",
+            "type": "string"
+          },
+          "occurrence": {
+            "exclusiveMinimum": 0,
+            "title": "Occurrence",
+            "type": "integer"
+          },
+          "expectation": {
+            "anyOf": [
+              {
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expectation"
+          },
+          "citation": {
+            "pattern": "\\S",
+            "title": "Citation",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage",
+          "step",
+          "occurrence",
+          "expectation",
+          "citation"
+        ],
+        "title": "TraceDisposition",
+        "type": "object"
+      },
+      "TraceOutcome": {
+        "additionalProperties": false,
+        "properties": {
+          "result": {
+            "pattern": "\\S",
+            "title": "Result",
+            "type": "string"
+          },
+          "saved_fields": {
+            "title": "Saved Fields",
+            "type": "string"
+          },
+          "effects": {
+            "title": "Effects",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result",
+          "saved_fields",
+          "effects"
+        ],
+        "title": "TraceOutcome",
+        "type": "object"
+      },
+      "TraceRow": {
+        "additionalProperties": false,
+        "properties": {
+          "result": {
+            "pattern": "\\S",
+            "title": "Result",
+            "type": "string"
+          },
+          "saved_fields": {
+            "title": "Saved Fields",
+            "type": "string"
+          },
+          "effects": {
+            "title": "Effects",
+            "type": "string"
+          },
+          "stage": {
+            "pattern": "\\S",
+            "title": "Stage",
+            "type": "string"
+          },
+          "step": {
+            "pattern": "\\S",
+            "title": "Step",
+            "type": "string"
+          },
+          "occurrence": {
+            "exclusiveMinimum": 0,
+            "title": "Occurrence",
+            "type": "integer"
+          },
+          "citation": {
+            "pattern": "\\S",
+            "title": "Citation",
+            "type": "string"
+          },
+          "inputs": {
+            "title": "Inputs",
+            "type": "string"
+          },
+          "next_step": {
+            "anyOf": [
+              {
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Step"
+          },
+          "stand_in": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TraceOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "gap": {
+            "anyOf": [
+              {
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap"
+          }
+        },
+        "required": [
+          "result",
+          "saved_fields",
+          "effects",
+          "stage",
+          "step",
+          "occurrence",
+          "citation",
+          "inputs",
+          "next_step",
+          "stand_in",
+          "gap"
+        ],
+        "title": "TraceRow",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "human_question": {
+        "anyOf": [
+          {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Human Question"
+      },
+      "checked_trace": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/CheckedTrace"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "corrections": {
+        "items": {
+          "$ref": "#/$defs/TraceDisposition"
+        },
+        "title": "Corrections",
+        "type": "array"
+      }
+    },
+    "required": [
+      "human_question",
+      "checked_trace",
+      "corrections"
+    ],
+    "title": "TraceCheck",
+    "type": "object"
   }
 }

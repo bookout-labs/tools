@@ -7,7 +7,7 @@ from pydantic import BaseModel
 
 from foreman.delivery import MODEL_STAGES
 from foreman.readiness import Escape, MergeState, ProductionCheckRun
-from foreman.state import ChecksState, LaneBuild, LaneCursor, LaneNext, LaneTurn, PlanState, RunState, ReviewState, StartSettings, VerifyState
+from foreman.state import ChecksState, LaneBuild, LaneCursor, LaneNext, LaneTurn, PlanState, RunState, ReviewState, StartSettings, TraceCursor, VerifyState
 from foreman.workspace import BaseMerge, WorkState
 from foreman.dry_run import CLEAR
 from foreman.spec_check import SpecHistory, accept
@@ -79,11 +79,12 @@ OWNERS = (
         cursors={"build": LaneCursor(next=LaneNext(slice=1, step="publish"),
                                      work=WorkState(branch="foreman-lanes/8-change/build", head_sha="b" * 40),
                                      accepted_receipts={101: "accepted-test-attempt"})},
-        wave=[LaneTurn(lane="build", step="publish")]),
+        wave=[LaneTurn(lane="build", step="publish")], trace=TraceCursor(writer_receipt="writer")),
         frozenset(LaneBuild.model_fields), 50, None),
     OwnerCase("verify", VerifyState(outcome="posted", tested_head="b" * 40, criteria=[{
         "criterion": "The page lists items.", "result": "failed", "observation": "The list was empty.",
-        "evidence": "captures/items.png"}], stale=True, evidence_url="https://github.com/a/b/pull/7#issuecomment-91"), frozenset(VerifyState.model_fields), 21, {}),
+        "evidence": "captures/items.png"}], stale=True, evidence_url="https://github.com/a/b/pull/7#issuecomment-91",
+        synthetic={"report": "fixture-report.json", "digest": "fixture-seal"}), frozenset(VerifyState.model_fields), 21, {}),
 )
 
 
