@@ -150,7 +150,8 @@ def publish_delivery(state: "DeliveryState", run: "StageRun") -> "DeliveryUpdate
         # A write from an interrupted attempt may have landed, so an unreadable observation stays unresolved.
         child = active(workspace, state)
         remote = reread_git(lambda: workspace.remote_head(branch))
-        if child and remote not in {head, work.published_head}:
+        integration = "lane_build" in state and not work.published_head
+        if (child or integration) and remote not in {head, work.published_head}:
             return stopped(Halt.publish_failed, f"The remote branch is at {remote}, outside the confirmed slice prefix. It is preserved.")
         # The attempt parent and its ancestors fast-forward. Any other remote head moved.
         moved = remote is not None and remote not in {work.attempt_head, head} and not workspace.contains_commit(head, remote)
@@ -171,7 +172,7 @@ def publish_delivery(state: "DeliveryState", run: "StageRun") -> "DeliveryUpdate
         return {"work": work.moved_to(remote), "checks": checks.for_attempt(), "merge": merge,
                 "review": ReviewState(review_findings=review.review_findings, settled_rulings=review.settled_rulings,
                                       review_run_id=review.review_run_id)}
-    if failure := push_branch(workspace, repo, branch, remote, head, confirm=child is not None):
+    if failure := push_branch(workspace, repo, branch, remote, head, confirm=child is not None or integration):
         return failure
     if child and child != state["plan"].batch_issues[-1]:
         return {"work": WorkState(branch=branch, base=base, published_head=head)}

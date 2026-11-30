@@ -7,7 +7,7 @@ from pydantic import BaseModel
 
 from foreman.delivery import MODEL_STAGES
 from foreman.readiness import Escape, MergeState, ProductionCheckRun
-from foreman.state import ChecksState, PlanState, RunState, ReviewState, StartSettings, VerifyState
+from foreman.state import ChecksState, LaneBuild, LaneCursor, LaneNext, LaneTurn, PlanState, RunState, ReviewState, StartSettings, VerifyState
 from foreman.workspace import BaseMerge, WorkState
 from foreman.dry_run import CLEAR
 from foreman.spec_check import SpecHistory, accept
@@ -20,7 +20,7 @@ class OwnerCase:
     value: BaseModel
     durable: frozenset[str]
     grouped_at: int
-    legacy_keys: dict[str, str]
+    legacy_keys: dict[str, str] | None
 
 
 FINDING = {
@@ -75,6 +75,12 @@ OWNERS = (
         findings=[FINDING], detail="Review complete",
         review_run_id="review-run", review_receipt={"id": 12, "commit_id": "b" * 40, "state": "COMMENTED"}),
         frozenset(ReviewState.model_fields), 8, {}),
+    OwnerCase("lane_build", LaneBuild(
+        cursors={"build": LaneCursor(next=LaneNext(slice=1, step="publish"),
+                                     work=WorkState(branch="foreman-lanes/8-change/build", head_sha="b" * 40),
+                                     accepted_receipts={101: "accepted-test-attempt"})},
+        wave=[LaneTurn(lane="build", step="publish")]),
+        frozenset(LaneBuild.model_fields), 50, None),
     OwnerCase("verify", VerifyState(outcome="posted", tested_head="b" * 40, criteria=[{
         "criterion": "The page lists items.", "result": "failed", "observation": "The list was empty.",
         "evidence": "captures/items.png"}], stale=True, evidence_url="https://github.com/a/b/pull/7#issuecomment-91"), frozenset(VerifyState.model_fields), 21, {}),
@@ -101,7 +107,7 @@ def historical_channels(version):
     for owner in OWNERS:
         if type(version) is int and version >= owner.grouped_at:
             values[owner.name] = owner.value
-        else:
+        elif owner.legacy_keys is not None:
             values.update({owner.legacy_keys.get(field, field): value
                            for field, value in owner.value.model_dump(mode="json").items()})
     if type(version) is not int or version < 9:

@@ -11,6 +11,7 @@ from foreman.dispatch import DISPATCH
 from foreman.finding import Weight, blocks, describe_weight
 from foreman.github import CommandTimedOut, ForgeError, PullRequest, ReviewComment, ReviewMoved
 from foreman.outcomes import Halt, stopped
+from foreman.lanes import pinned_lanes
 from foreman.proof import is_test_file
 from foreman.review_round import history
 from foreman.stage_output import Finding, names_mutation
@@ -106,7 +107,10 @@ def demonstrate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         # A demonstration that ran out of time did not fail, so its finding stays advisory.
         return finding.model_copy(update={"demonstration_exit": None if isinstance(result, TimedOut) else result})
 
+    listed = {path for item in state["plan"].build_slices for path in item["files"]}
     try:
+        if "lane_build" in state and (plan := pinned_lanes(run.workspace, state)):
+            listed.update(plan.integration.generated_files)
         worktree = run.workspace.inspect()
         if worktree.head != head:
             return review_head_moved(state)
@@ -118,7 +122,6 @@ def demonstrate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return stopped(Halt.env_unavailable, str(exc))
     except WorkspaceError as exc:
         return stopped(Halt.git_failed, str(exc))
-    listed = {path for item in state["plan"].build_slices for path in item["files"]}
     if outside := sorted(path for path in context.head.changed | context.base.changed if path not in listed and not is_test_file(path)):
         side: Literal["head", "base"] = "head" if outside[0] in context.head.files else "base"
         findings.append(Finding(id=OUTSIDE_PLAN, kind="scope", ruling_id=None,

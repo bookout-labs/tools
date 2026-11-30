@@ -70,10 +70,14 @@ def recorded_batch_tests(state: "DeliveryState", journal: "AttemptJournal | None
     labels = {label for label, criterion in plan.build_criteria()
               if criterion["proof"]["kind"] in {"test", "contract"} and not label.startswith(f"#{exclude} ")}
     declarations: dict[str, str] = {}
+    build = state.get("lane_build")
+    accepted = {receipt for cursor in build.cursors.values() for receipt in cursor.accepted_receipts.values()} if build else None
     for entry in reversed(state.get("attempts", [])):
         if not labels:
             break
         if entry["stage"] != "implement_tests" or entry["outcome"] != "ran" or (attempt_id := entry.get("attempt_id")) is None:
+            continue
+        if accepted is not None and attempt_id not in accepted:
             continue
         receipt = journal.read(attempt_id)
         if isinstance(receipt, bool):

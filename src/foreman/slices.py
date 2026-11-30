@@ -44,6 +44,8 @@ def active(workspace: "Workspace", state: "DeliveryState") -> int | None:
     if isinstance(workspace, LaneWorkspace):
         assert len(children) == 1
         return children[0]
+    if "lane_build" in state:
+        return None
     work = state.get("work", WorkState())
     completed = len(prefix(workspace, state, work.attempt_head or work.published_head))
     return children[completed] if completed < len(children) else None

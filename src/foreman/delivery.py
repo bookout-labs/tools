@@ -256,8 +256,8 @@ def compile_delivery(
     # Each round visits at most all stages, each with one setup and every configured candidate, the checker and the
     # acceptance test writer by their spec and verify policies, plus the implement steps, prompts and merge.
     steps = sum(1 + max(1, len(config.nodes[name].models)) for name in (*MODEL_STAGES, "spec", "verify")) + 12
-    # Each additional slice can visit Prepare, Tests, Edit, Mutate, Commit and Publish. Failed checks share the run's round cap.
-    slice_steps = max(0, slice_count - 1) * 6
+    # Each lane slice can run six steps, each in a Prepare / Lane Wave pair.
+    slice_steps = max(0, slice_count - 1) * 12
     return builder.compile(checkpointer=checkpointer).with_config({"recursion_limit": steps * (config.max_review_rounds + 1) + slice_steps})
 
 

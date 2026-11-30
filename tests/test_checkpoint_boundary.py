@@ -112,7 +112,7 @@ class CheckpointBoundaryTests(unittest.TestCase):
 
             result = CliWorker(Path(directory), run, scratch_root=Path(self.enterContext(TemporaryDirectory())), containers=container_route)("triage", model, restored, "Read.")
             self.assertEqual(result.kind, "ran")
-            self.assertEqual({name for row in STAGES.values() for name in row.input_fields} & set(values), set(values) - {"merge", "start"})
+            self.assertEqual({name for row in STAGES.values() for name in row.input_fields} & set(values), set(values) - {"lane_build", "merge", "start"})
 
     def test_every_pause_survives_a_fresh_process(self):
         script = '''

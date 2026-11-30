@@ -628,27 +628,32 @@ class LiveWorkspace:
         return self.run(command, base=base, log=log)
 
     @contextmanager
-    def container_at(self, commit: str, *, base: str, log: CheckLog | None) -> Generator[DetachedContainer]:
-        """A separate detached checkout of the commit, in a container of its own built as the run's is, removed with it when
-        the block ends. Each command runs in that checkout, allowed the seconds it is given. The checkout sits beside the
-        run's, outside Git's directory, which containers mount read-only."""
-        contract = self._contract(base)
+    def detached_checkout(self, commit: str) -> Generator[Path]:
         with TemporaryDirectory(prefix=f"{self.root.name}.base-", dir=self.root.parent) as directory:
             checkout = Path(directory) / "checkout"
-            self._git("worktree", "add", "--quiet", "--detach", str(checkout), commit)
+            with self._shared():
+                self._git("worktree", "add", "--quiet", "--detach", str(checkout), commit)
             try:
-                name = self._build(checkout, contract, log)
-                try:
-                    def run(command: str, seconds: float) -> int | TimedOut:
-                        return self._exec(name, checkout, command, seconds, log)
-
-                    yield DetachedContainer(run, lambda: check_reports(
-                        checkout, contract.reports, lambda: run(contract.check, contract.check_timeout_seconds),
-                    ))
-                finally:
-                    self.containers.stop([name])
+                yield checkout
             finally:
-                self._git("worktree", "remove", "--force", str(checkout))
+                with self._shared():
+                    self._git("worktree", "remove", "--force", str(checkout))
+
+    @contextmanager
+    def container_at(self, commit: str, *, base: str, log: CheckLog | None) -> Generator[DetachedContainer]:
+        """Run checks against a separate detached checkout in a disposable container."""
+        contract = self._contract(base)
+        with self.detached_checkout(commit) as checkout:
+            name = self._build(checkout, contract, log)
+            try:
+                def run(command: str, seconds: float) -> int | TimedOut:
+                    return self._exec(name, checkout, command, seconds, log)
+
+                yield DetachedContainer(run, lambda: check_reports(
+                    checkout, contract.reports, lambda: run(contract.check, contract.check_timeout_seconds),
+                ))
+            finally:
+                self.containers.stop([name])
 
     def check(self, *, base: str, log: CheckLog | None, commit: str | None = None) -> CheckEvidence:
         if commit is not None:
@@ -856,7 +861,7 @@ class LiveWorkspace:
         fetched = os.fsdecode(self._git("rev-parse", "FETCH_HEAD")).strip()
         if fetched != head:
             raise WorkspaceError("PR head changed during fetch. Resume with a fresh observation.")
-        self._git("merge", "--ff-only", fetched)
+        self.fast_forward(fetched)
 
     def merge(self, head: str) -> list[str]:
         """Start merging head into the branch without committing, and name the files Git could not merge.
@@ -967,6 +972,35 @@ class LiveWorkspace:
             except OSError as exc:
                 raise WorktreeInspectionFailed(f"Could not snapshot the candidate: {exc}.") from exc
         return os.fsdecode(self._git("--no-replace-objects", "rev-parse", f"{head}^{{tree}}")).strip()
+
+    def tree_entries(self, revision: str) -> dict[bytes, bytes]:
+        """Return exact Git paths and their mode/object entries."""
+        result: dict[bytes, bytes] = {}
+        for row in filter(None, self._git("--no-replace-objects", "ls-tree", "-rz", revision).split(b"\0")):
+            meta, path = row.split(b"\t", 1)
+            mode, _, oid = meta.split()
+            result[path] = mode + b" " + oid
+        return result
+
+    def write_tree(self, base: str, delta: bytes) -> str:
+        """Apply Git index entries without changing the checkout's index."""
+        with self._private_index() as index:
+            self._git("--no-replace-objects", "read-tree", base, environment=index)
+            self._git("update-index", "-z", "--index-info", input_paths=delta, environment=index)
+            return os.fsdecode(self._git("write-tree", environment=index)).strip()
+
+    def commit_tree(self, tree: str, parents: Sequence[str], message: str, *, stable: bool = False) -> str:
+        env = self._bot_identity() if not stable and credentials.configured else {}
+        if stable:
+            date = os.fsdecode(self._git("show", "-s", "--format=%ct", parents[0])).strip()
+            env = {f"GIT_{role}_{key}": value for role in ("AUTHOR", "COMMITTER") for key, value in
+                   (("NAME", "Foreman"), ("EMAIL", "foreman@localhost"), ("DATE", f"@{date} +0000"))}
+        return os.fsdecode(self._git("-c", "commit.gpgSign=false", "commit-tree", tree,
+                                     *(arg for parent in parents for arg in ("-p", parent)),
+                                     "-F", "-", input_paths=os.fsencode(message), environment=env)).strip()
+
+    def fast_forward(self, head: str) -> None:
+        self._git("merge", "--ff-only", head)
 
     def changed_files(self, base: str, tree: str) -> frozenset[str]:
         """The paths a tree adds, changes or deletes from a commit."""

@@ -321,7 +321,12 @@ def run_wave(state: DeliveryState, run: StageRun, plan: LanePlan, steps: LaneSte
         failures += advanced.checks.verify_failures - cursor.checks.verify_failures
         cursors[lane.id] = advanced
     build = build.model_copy(update={"cursors": cursors, "wave": []})
-    checks = state["checks"].model_copy(update={"verify_failures": failures})
+    base = state["run"].base_sha
+    baseline = state["checks"].base_tests
+    if baseline is None:
+        baseline = next((cursor.checks.base_tests for cursor in cursors.values()
+                         if cursor.work.attempt_head == base and cursor.checks.base_tests is not None), None)
+    checks = state["checks"].model_copy(update={"verify_failures": failures, "base_tests": baseline})
     update: DeliveryUpdate = {"lane_build": build, "attempts": charges, "checks": checks}
     settled: DeliveryState = {**state, **update, "attempts": [*state.get("attempts", []), *charges]}
     return {**update, **(_boundary(settled, run, build) or boundary)}

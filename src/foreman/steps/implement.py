@@ -8,6 +8,9 @@ from langgraph.graph.state import CompiledStateGraph
 
 from foreman.check_output import CheckOutput, ReportUnreadable
 from foreman.dispatch import DISPATCH, DispatchResult
+from foreman.lane_integration import commit_integration, prepare_integration, projection_failure
+from foreman.lane_wave import prepare_wave, run_wave
+from foreman.lanes import pinned_lanes
 from foreman.lane_workspace import LaneProof, slice_edit_problem
 from foreman.github import ForgeError
 from foreman.outcomes import Halt, stopped
@@ -58,6 +61,15 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         if large and work.branch and not work.repair_head and (before.branch, before.head) != (branch, pinned):
             return stopped(Halt.dirty_worktree, "The parent checkout is not at the confirmed head. It is preserved.")
         workspace.create_branch(branch, target.base_branch, pinned=pinned)
+        if large and not published and (plan := pinned_lanes(workspace, state)) is not None:
+            from foreman.lane_steps import lane_steps
+
+            parent = WorkState(branch=branch, base=target.base_branch)
+            state = {**state, "work": parent}
+            build = state.get("lane_build")
+            if build is not None and all(build.cursors[lane.id].next.slice == len(lane.slices) for lane in plan.lanes):
+                return prepare_integration(state, run, plan)
+            return {"work": parent, **prepare_wave(state, run, plan, lane_steps(run, plan, branch))}
         if work.repair_head:
             workspace.refresh(branch, work.repair_head)
         workspace.prepare_container(base=target.base_sha, log=run.check_log)
@@ -249,6 +261,9 @@ def edit(state: DeliveryState, run: StageRun, *, receipt: DispatchResult | None 
                     declarations = lane.current if lane else recorded_batch_tests(state, dispatch.journal, proof)
                     weakness = weakened(workspace, checks, proof, changed, evidence,
                                         declarations, lane.prior.declarations if lane else None)
+                    if not weakness and not lane and "lane_build" in state and (plan := pinned_lanes(workspace, state)):
+                        weakness = projection_failure(workspace, plan, state["run"].base_sha, tree, output)
+                        stable = workspace.tree(None) == tree
             work = work.model_copy(update={"owned": before if stable else dispatch.fingerprint(checked)})
     except UnrecognizedCheckout as exc:
         return finish(stopped(Halt.dirty_worktree, str(exc)))
@@ -288,6 +303,11 @@ def mutate(state: DeliveryState, run: StageRun, *, attempt_parent: str | None = 
 def commit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     assert "work" in state
     work, checks = state["work"], state["checks"]
+    if "lane_build" in state and not work.published_head:
+        try:
+            return commit_integration(state, run)
+        except WorkspaceError as exc:
+            return stopped(Halt.git_failed, str(exc))
     model = state.get("models_used", {}).get("implement")
     if not model:
         return stopped(Halt.publication_model_missing, "Publication needs the implement model.")
@@ -324,6 +344,14 @@ def commit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             "checks": checks.model_copy(update={"verified_head": observed.head})}
 
 
+def lane_wave(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
+    from foreman.lane_steps import lane_steps
+
+    plan = pinned_lanes(run.workspace, state)
+    assert plan is not None and "work" in state
+    return run_wave(state, run, plan, lane_steps(run, plan, state["work"].branch))
+
+
 def publish(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     return publish_delivery(state, run)
 
@@ -342,8 +370,13 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
                 if work.repair_head or not work.published_head:
                     return "owned_head_moved"
                 return "published" if work.head_sha else "slice_published"
-            if step == "prepare" and state.get("stop") == "cancelled":
+            if step in {"prepare", "lane_wave"} and state.get("stop") == "cancelled":
                 return "cancelled"
+            if step == "lane_wave":
+                return "lanes_advanced"
+            work = state.get("work", WorkState())
+            if step == "prepare" and "lane_build" in state and not work.published_head:
+                return "integration_checked" if work.attempt_head else "lanes_ready"
             checks = state["checks"]
             if step == "tests":
                 return "tests_accepted" if not checks.failure_output and checks.accepted_digest else "tests_rejected"
@@ -357,12 +390,15 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
     declarations = {"halts": [halt.value for halt in HALTS], "retries": {"failed_checks": "src/foreman/models.toml#max_review_rounds"}}
     graph = (StateGraph[DeliveryState, None, StageInput, DeliveryState](DeliveryState, input_schema=StageInput, output_schema=DeliveryState)
             .add_node("prepare", run.bind(prepare))
+            .add_node("lane_wave", run.bind(lane_wave))
             .add_node("tests", run.bind(tests, reconcile=run.reconcile_attempt))
             .add_node("edit", run.bind(edit, reconcile=run.reconcile_attempt))
             .add_node("mutate", run.bind(mutate))
             .add_node("commit", run.bind(commit))
             .add_node("publish", run.bind(publish))
-            .add_conditional_edges("prepare", after("prepare"), {"needs_tests": "tests", "prepared": "edit", "cancelled": END, "halted": END})
+            .add_conditional_edges("prepare", after("prepare"), {"needs_tests": "tests", "prepared": "edit", "cancelled": END,
+                                                              "halted": END, "lanes_ready": "lane_wave", "integration_checked": "commit"})
+            .add_conditional_edges("lane_wave", after("lane_wave"), {"lanes_advanced": "prepare", "halted": END, "cancelled": END})
             .add_conditional_edges("tests", after("tests"), {"tests_accepted": "edit", "tests_rejected": "tests", "halted": END})
             .add_conditional_edges("edit", after("edit"), {"checked": "mutate", "check_failed": "edit", "checks_weakened": "edit",
                                                            "no_change": END, "cancelled": END, "halted": END})

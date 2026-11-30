@@ -1,12 +1,10 @@
 """Run the existing Implement checks against a lane's exact slice parent."""
 
-from collections.abc import Callable
-from functools import partial
-
 from foreman.check_output import CheckOutput, ReportUnreadable
 from foreman.dispatch import DispatchResult, DispatchRun
+from foreman.lane_tree import prerequisite_start
 from foreman.lane_wave import LaneSteps
-from foreman.lane_workspace import LaneProof, LaneWorkspace, NoChangeProof, confirmed_heads, lane_start, visible_tests
+from foreman.lane_workspace import LaneProof, LaneWorkspace, NoChangeProof, confirmed_heads, visible_tests
 from foreman.lanes import BuildLane, LanePlan
 from foreman.outcomes import Halt, stopped
 from foreman.proof import needs_tests
@@ -15,12 +13,11 @@ from foreman.state import DeliveryState, DeliveryUpdate, LaneCursor, LaneHalt, L
 from foreman.steps import StageRun
 from foreman.publication import commit_message
 from foreman.steps.implement import edit, mutate, tests
-from foreman.workspace import (ContainerUnavailable, ImplementationRejected, LargePlan, UnrecognizedCheckout, WorkState,
+from foreman.workspace import (ContainerUnavailable, ImplementationRejected, LargePlan, LiveWorkspace, UnrecognizedCheckout, WorkState,
                                WorkspaceError, ended)
 
 
-def lane_steps(run: StageRun, plan: LanePlan, branch: str, *,
-               assemble: Callable[[BuildLane, tuple[str, ...]], str] | None = None) -> LaneSteps:
+def lane_steps(run: StageRun, plan: LanePlan, branch: str) -> LaneSteps:
     assert run.for_lane is not None
     stages = {lane.id: run.for_lane(branch, lane.id) for lane in plan.lanes}
 
@@ -56,9 +53,8 @@ def lane_steps(run: StageRun, plan: LanePlan, branch: str, *,
                 parent = work.published_head
                 if parent is None:
                     earlier = confirmed() if lane.prerequisites else {}
-                    pins = [earlier[required.issue] for required in lane.prerequisites if required.issue is not None]
-                    merge = partial(assemble, lane) if assemble else None
-                    parent = lane_start(run.workspace, base, pins, assemble=merge)
+                    assert isinstance(run.workspace, LiveWorkspace)
+                    parent = prerequisite_start(run.workspace, base, plan, lane, earlier)
                 workspace.open(parent)
                 observed = workspace.inspect()
                 if not observed.clean or observed.head != parent:

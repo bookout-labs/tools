@@ -1,3 +1,5 @@
+"""Checkpointed lane execution and its exact parent publication."""
+
 import tests
 
 from dataclasses import replace
@@ -23,17 +25,18 @@ from foreman.dispatch import DispatchRun
 from foreman.dry_run import DryRun, SCRIPTED_USAGE, ScriptHandler
 from foreman.lane_steps import lane_steps
 from foreman.lane_wave import LaneSteps, prepare_wave, resume_lane_build, run_wave
-from foreman.lane_workspace import LaneWorkspace
+from foreman.lane_workspace import LaneWorkspace, NoChangeProof
 from foreman.lanes import BuildLane, Integration, LanePlan, LaneSlice
 from foreman.outcomes import Halt
 from foreman.report import run_report
 from foreman.runner import IssueLocked, _reported_heads, calls_under_way, issue_lock, run_live_delivery, saved_run
-from foreman.stage_output import HumanPrompt
+from foreman.stage_output import HumanPrompt, ImplementOutput
 from foreman.state import (SCHEMA_VERSION, ChecksState, DeliveryState, LaneBuild, LaneCursor, LaneHalt, LaneNext, PlanState, ReviewState, RunState,
                            StartSettings, WorkState, checkpoint_serializer)
 from foreman.steps import StageRun
 from foreman.worker import AttemptJournal, WorkerResult, worker_lock
-from foreman.workspace import WorkspaceError
+from foreman.workspace import LiveWorkspace, WorkspaceError
+from publication_fixture import VERIFY_SKILL_PATH
 from test_runner import FakeGitHub
 from tests.skill_fixture import skill_fixture
 
@@ -424,3 +427,417 @@ class GitWaveTest(TestCase):
             self.assertEqual(heads, [(11, lane.branch, first)])
             self.assertIn(f"Lane head: #11 on `{lane.branch}` [{first}]", run_report(published, run.start, lane_heads=heads))
             self.assertIsNone(dry.pull_request)
+
+
+class IntegrationTest(TestCase):
+    def setUp(self):
+        test_lane_workspace.LaneWorkspaceTest.setUp(self)
+        self.git = lambda *args: test_lane_workspace.git(self.parent.root, *args)
+        self.journal_connection = sqlite3.connect(":memory:", check_same_thread=False)
+        self.addCleanup(self.journal_connection.close)
+        self.journal = AttemptJournal(self.journal_connection)
+        self.root = self.parent.root
+        for name, contents in {
+            ".foreman/regenerate.sh": 'cat early.txt consumer.txt > generated.txt\n',
+            ".foreman/outside.sh": 'printf "unowned" > outside-write.txt\n',
+            ".foreman/project.sh": 'test -f consumer.txt && test -x other.txt\n',
+            ".foreman/reject.sh": 'echo "Projection fixture diagnosed drift"; exit 1\n',
+            "generated.txt": "old generation\n",
+        }.items():
+            (self.root / name).write_text(contents)
+        skill = self.root / VERIFY_SKILL_PATH
+        skill.parent.mkdir(parents=True)
+        skill.write_text("# Verify the fixture\n")
+        self.git("add", "--all")
+        self.git("commit", "-m", "Pin integration launchers")
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("push", str(self.origin), "HEAD:main")
+        self.items = (
+            LaneSlice("Early work", ("early.txt", "outside.txt", "items.txt"), 11),
+            LaneSlice("Later work", ("later.txt", "early.txt"), 12),
+            LaneSlice("Other work", ("other.txt",), 13),
+            LaneSlice("Consumer", ("consumer.txt",), 14),
+            LaneSlice("Already satisfied", (), 15),
+        )
+        early, late, other, consumer, empty = self.items
+        self.plan = LanePlan((
+            BuildLane("alpha", (early, late), ()),
+            BuildLane("beta", (other,), ()),
+            BuildLane("consumer", (consumer, empty), (early, other)),
+        ), Integration(("sh", ".foreman/project.sh"), ("generated.txt",), ("sh", ".foreman/regenerate.sh")))
+
+    def edit(self, item, root):
+        if item == self.items[0]:
+            (root / "outside.txt").unlink()
+            (root / "early.txt").write_text("early\n")
+            (root / "items.txt").write_text("item\nitem\n")
+        elif item == self.items[1]:
+            (root / "early.txt").write_text("latest from alpha\n")
+            (root / "later.txt").write_text("Later work\n")
+        elif item == self.items[2]:
+            (root / "other.txt").chmod(0o755)
+        else:
+            (root / item.files[0]).write_text(item.title + "\n")
+
+    def finished_lanes(self):
+        from foreman.lane_tree import prerequisite_start
+
+        cursors, tips, commits = {}, {}, {}
+        for lane in self.plan.lanes:
+            worktree = LaneWorkspace(self.parent, test_lane_workspace.PARENT_BRANCH, lane.id)
+            initial = prerequisite_start(self.parent, self.base, self.plan, lane, commits)
+            worktree.open(initial)
+            work = WorkState(branch=worktree.branch, base="main", attempt_head=initial)
+            for item in lane.slices:
+                if item.files:
+                    self.edit(item, worktree.root)
+                checks = ChecksState(checked_tree=worktree.tree(None))
+                proof = NoChangeProof(work.attempt_head, ImplementOutput(implementation="Unchanged.", equivalent_mutations=[], human_question=None, no_change="Already satisfied."))
+                head = worktree.commit_slice(work, item, checks, "Checked slice", (), proof=proof)
+                work = worktree.publish_slice(work.model_copy(update={"head_sha": head}), item,
+                                              checks.model_copy(update={"verified_head": head}))["work"]
+                commits[item.issue] = head
+                work = work.model_copy(update={"attempt_head": head})
+            cursors[lane.id] = LaneCursor(next=LaneNext(slice=len(lane.slices)), work=work, model=GPT)
+            tips[lane.id] = work.published_head
+        work = WorkState(branch=test_lane_workspace.PARENT_BRANCH, base="main")
+        state = {**state_for(self.plan, base=self.base), "work": work, "lane_build": LaneBuild(cursors=cursors)}
+        return state, tips, commits
+
+    def test_exact_prerequisites_and_combined_tree(self):
+        from foreman.lane_integration import prepare_integration
+
+        state, tips, commits = self.finished_lanes()
+        consumer_start = self.git("show", "-s", "--format=%P", commits[14])
+        self.assertEqual(self.git("show", "-s", "--format=%P", consumer_start), f"{commits[11]} {commits[13]}")
+        self.assertFalse(self.parent.contains_commit(consumer_start, commits[12]))
+        self.assertIsNone(self.parent.tracked_file(consumer_start, "later.txt"))
+        self.assertEqual(self.parent.tracked_file(consumer_start, "early.txt"), b"early\n")
+        self.assertEqual(self.git("show", "-s", "--format=%(trailers:key=Foreman-Slice)", consumer_start), "")
+
+        run = StageRun(self.parent, DryRun(), None, 3, Mock(return_value=Mock(journal=self.journal)), Mock())
+        checked = prepare_integration(state, run, self.plan)
+        self.assertNotIn("halt", checked, checked)
+        tree = checked["checks"].checked_tree
+        self.assertEqual(self.parent.tracked_file(tree, "early.txt"), b"latest from alpha\n")
+        self.assertEqual(self.parent.tracked_file(tree, "later.txt"), b"Later work\n")
+        self.assertIsNone(self.parent.tracked_file(tree, "outside.txt"))
+        self.assertTrue(self.parent.tree_entries(tree)[b"other.txt"].startswith(b"100755 "))
+        self.assertEqual(self.parent.tracked_file(tree, "generated.txt"), b"latest from alpha\nConsumer\n")
+        self.assertEqual(self.parent.tree(commits[15]), self.parent.tree(commits[14]))
+        self.assertEqual(self.parent.inspect().head, self.base)
+        self.assertIsNone(self.parent.remote_head(state["work"].branch))
+        self.assertEqual([self.parent.remote_head(cursor.work.branch) for cursor in state["lane_build"].cursors.values()], list(tips.values()))
+
+        for spec, detail, failure_count in (
+            (Integration(None, ("generated.txt",), ("sh", ".foreman/outside.sh")), "outside-write.txt", 0),
+            (Integration(("sh", ".foreman/reject.sh"), (), None), "Projection fixture diagnosed drift", 1),
+        ):
+            with self.subTest(detail=detail):
+                rejected = prepare_integration(state, run, replace(self.plan, integration=spec))
+                self.assertEqual(rejected["halt"], Halt.implementation_rejected)
+                self.assertIn(detail, rejected["halt_detail"])
+                self.assertEqual(rejected["checks"].verify_failures, failure_count)
+                self.assertEqual(self.parent.inspect().head, self.base)
+                self.assertIsNone(self.parent.remote_head(state["work"].branch))
+                self.assertEqual([self.parent.remote_head(cursor.work.branch) for cursor in state["lane_build"].cursors.values()],
+                                 list(tips.values()))
+                self.assertIsNone(run.forge.pull_request)
+        prior = {**state, "checks": ChecksState(verify_failures=2)}
+        exhausted = prepare_integration(prior, run, replace(self.plan, integration=spec))
+        self.assertEqual(exhausted["halt"], Halt.failed_check_cap)
+        self.assertEqual(exhausted["checks"].verify_failures, 3)
+
+    def test_accepted_test_receipts_require_unique_ids_and_preserve_files(self):
+        from foreman.lane_integration import prepare_integration
+
+        state, _, _ = self.finished_lanes()
+        state["plan"] = state["plan"].model_copy(update={"slices": [
+            {**item, "criteria": [{"text": "The existing fixture has proof.", "proof": {"kind": "test"}}]}
+            if item["title"] in {"Early work", "Other work"} else item for item in state["plan"].slices
+        ]})
+        run = StageRun(self.parent, DryRun(), None, 3, Mock(return_value=Mock(journal=self.journal)), Mock())
+        rejected = prepare_integration(state, run, self.plan)
+        self.assertEqual(rejected["halt"], Halt.implementation_rejected)
+        self.assertIn("#11 criterion 1 has no declared test proof", rejected["halt_detail"])
+
+        build = state["lane_build"]
+
+        def receipt(lane, child, path):
+            attempt = f"accepted-{lane}-{path}"
+            tests = [{"path": path, "criterion": f"#{child} criterion 1", "test_id": '["", [""], "", "check"]'}]
+            self.journal.reserve(attempt)
+            self.journal.send(attempt)
+            self.journal.finish(attempt, WorkerResult(Outcome("ran", {"tests": tests}), None))
+            cursor = build.cursors[lane]
+            return cursor.model_copy(update={"accepted_receipts": {child: attempt}})
+
+        alpha = receipt("alpha", 11, "items.txt")
+        beta = receipt("beta", 13, "other.txt")
+        state["lane_build"] = build.model_copy(update={"cursors": {**build.cursors, "alpha": alpha, "beta": beta}})
+        duplicate = prepare_integration(state, run, self.plan)
+        self.assertEqual(duplicate["halt"], Halt.implementation_rejected)
+        self.assertIn("declared for both #11 criterion 1 and #13 criterion 1", duplicate["halt_detail"])
+
+        alpha = receipt("alpha", 11, "early.txt")
+        state["lane_build"] = build.model_copy(update={"cursors": {**build.cursors, "alpha": alpha}})
+        drift = prepare_integration(state, run, self.plan)
+        self.assertEqual(drift["halt"], Halt.implementation_rejected)
+        self.assertIn("Accepted test early.txt from slice #11", drift["halt_detail"])
+
+    def test_git_conflicts_name_each_affected_path_and_source(self):
+        from foreman.lane_integration import prepare_integration
+
+        for path in ("clash", "clash/child"):
+            with self.subTest(path=path):
+                first = BuildLane("first", (LaneSlice("first", ("clash",), 11),), ())
+                second = BuildLane("second", (LaneSlice("second", (path,), 12),), ())
+                plan = LanePlan((first, second), Integration(None, (), None))
+                cursors = {}
+                for lane in plan.lanes:
+                    item = lane.slices[0]
+                    workspace = LaneWorkspace(self.parent, test_lane_workspace.PARENT_BRANCH, f"{lane.id}-{path.count('/')}")
+                    workspace.open(self.base)
+                    target = workspace.root / item.files[0]
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(lane.id)
+                    work = WorkState(branch=workspace.branch, base="main", attempt_head=self.base)
+                    checks = ChecksState(checked_tree=workspace.tree(None))
+                    head = workspace.commit_slice(work, item, checks, "Slice", ())
+                    work = workspace.publish_slice(work.model_copy(update={"head_sha": head}), item,
+                                                   checks.model_copy(update={"verified_head": head}))["work"]
+                    cursors[lane.id] = LaneCursor(next=LaneNext(slice=1), work=work, model=GPT)
+                state = {**state_for(plan, base=self.base), "lane_build": LaneBuild(cursors=cursors),
+                         "work": WorkState(branch=test_lane_workspace.PARENT_BRANCH)}
+                run = StageRun(self.parent, DryRun(), None, 3, Mock(), Mock())
+                halted = prepare_integration(state, run, plan)
+                self.assertEqual(halted["halt"], Halt.implementation_rejected)
+                self.assertIn(path, halted["halt_detail"])
+                for cursor in cursors.values():
+                    self.assertIn(cursor.work.published_head, halted["halt_detail"])
+                    self.assertEqual(self.parent.remote_head(cursor.work.branch), cursor.work.published_head)
+                self.assertIsNone(self.parent.remote_head(state["work"].branch))
+                self.assertIsNone(run.forge.pull_request)
+
+    def test_projection_catches_a_drift_in_the_lane_wave_route(self):
+        from docs.graph.blueprint import project_actual as projection
+
+        actual = projection.project()
+        target = projection.load_target()
+        self.assertEqual(projection.check(projection.compare(target, actual), {}), [])
+        target["stages"]["implement"]["transitions"].remove(["lane_wave", "prepare", "lanes_advanced"])
+        differences = projection.check(projection.compare(target, actual), {})
+        self.assertTrue(any("lane_wave -> prepare" in difference for difference in differences), differences)
+
+    def test_compiled_graph_replays_lanes_and_authorizes_the_fixed_parent_head(self):
+        import hmac
+        import json
+        import re
+
+        from foreman.accept import Accepted
+        from foreman.receiver import receive
+        from foreman.runner import CheckpointRuns
+        from foreman.stage_output import LARGE_PLAN_TRACE
+        from test_runner import comment
+
+        repo = self.parent.repo
+        repository = self.parent
+        git = self.git
+        slices = [{**ScriptHandler().slice, "title": item.title, "files": list(item.files),
+                   "depends_on": [self.items[0].title, self.items[2].title] if item == self.items[3] else []}
+                  for item in self.items]
+        paths = dict.fromkeys(("brief", "drawing", "glossary", "decisions", "projection", "keep_or_drop",
+                               "trace", "fixture", "starting_state"), "proof.md")
+        self.git("switch", "-c", "fixture-drawing")
+        (self.root / "proof.md").write_text("Verify the plan on the pinned fixture.\n")
+        (self.root / "slices.json").write_text(json.dumps(slices))
+        (self.root / "plan.yaml").write_text(json.dumps({
+            "base": self.base, **paths, "slices": "slices.json",
+            "lanes": [{"id": lane.id, "slices": [item.title for item in lane.slices]} for lane in self.plan.lanes],
+            "integration": {"projection_check": "sh .foreman/project.sh", "generated_files": ["generated.txt"],
+                            "regenerate": "sh .foreman/regenerate.sh"},
+        }))
+        self.git("add", "--all")
+        self.git("commit", "-m", "Approved drawing fixture")
+        drawing = self.git("rev-parse", "HEAD")
+        self.git("push", str(self.origin), "HEAD:refs/heads/fixture-drawing")
+        self.git("switch", test_lane_workspace.PARENT_BRANCH)
+
+        class Forge(FakeGitHub):
+            def load_issue(self, repo, number):
+                issue = super().load_issue(repo, number)
+                return {**issue, "author": "fixture-owner"} if number == 7 else issue
+
+            def approved_for_merge(self, repo, number, head, base):
+                return number == 12 and base == self.base
+
+            def pull_request_for(self, repo, branch):
+                pr = super().pull_request_for(repo, branch)
+                if pr is None:
+                    return None
+                return pr.model_copy(update={"headRefOid": repository.remote_head(branch), "baseRefOid": self.base})
+
+        forge = Forge(["Ready"])
+        forge.base = self.base
+        forge.body = f"large plan {drawing} plan.yaml\n\nBuild the parallel fixture."
+        forge.settings["FOREMAN_MAX_TOKENS"] = "1000"
+        script = ScriptHandler(slices=slices, reviews=["changes", "approve"])
+        first_calls = Barrier(2)
+        completed = Event()
+        invoked, verify_heads, opened, pushed = [], [], [], []
+        attempts = {}
+        interrupted = self.items[2].title
+
+        def implement(item, stage, model, state, prompt):
+            title = item.title
+            attempts[title] = attempts.get(title, 0) + 1
+            invoked.append(title)
+            if title in {self.items[0].title, interrupted} and attempts[title] == 1:
+                first_calls.wait(20)
+                if title == interrupted:
+                    self.assertTrue(completed.wait(20))
+                    raise RuntimeError("worker interrupted")
+            root = Path(RunState.model_validate(state["run"]).workspace)
+            if item.files:
+                self.edit(item, root)
+            output = script(stage, model, state, prompt)
+            if not item.files:
+                output = replace(output, output={**output.output, "no_change": "The acceptance already holds on this parent."})
+            if item == self.items[0]:
+                completed.set()
+            return output
+
+        by_title = {item.title: item for item in self.items}
+
+        def dispatch(stage, model, state, prompt):
+            if stage == "implement":
+                (self.root / "items.txt").write_text("item\n")
+            result = script(stage, model, state, prompt)
+            if stage == "verify":
+                verify_heads.append(result.output["tested_head"])
+                trace = {"criterion": LARGE_PLAN_TRACE, "result": "passed",
+                         "observation": "The pinned synthetic fixture completed unaided.", "evidence": "Recorded fixture rows"}
+                result = replace(result, output={**result.output, "criteria": [*result.output["criteria"], trace]})
+            return result
+
+        def lane_handler(workspace):
+            def run(stage, model, state, prompt):
+                title = PlanState.model_validate(state["plan"]).slices[0]["title"]
+                self.assertEqual(Path(RunState.model_validate(state["run"]).workspace), workspace.root)
+                return implement(by_title[title], stage, model, state, prompt)
+            return run
+
+        checkpoint = self.root.parent / "parallel.sqlite"
+        pin, _ = self.enterContext(skill_fixture())
+        self.enterContext(patch("foreman.runner.load_config", return_value=pin))
+        self.enterContext(patch.dict(os.environ, {"FOREMAN_MAX_ACTIVE_LANES": "2"}))
+        run = LiveRun(forge, self.parent, lane_handler=lane_handler)
+
+        def walk(*, wake=False):
+            return run_live_delivery(repo=repo, issue=7, checkpoint=checkpoint, run=run, dispatcher=dispatch, wake=wake)
+
+        def reply(question, answer):
+            marker = re.search(r"foreman answer [0-9a-f-]{71}", question)[0]
+            event = comment(f"{marker}\n{answer}", number=7)
+            event["repository"]["full_name"] = repo
+            payload = json.dumps(event).encode()
+            secret = b"fixture webhook"
+            signed = "sha256=" + hmac.digest(secret, payload, "sha256").hex()
+            accepted = receive("issue_comment", signed, payload, secret, CheckpointRuns(checkpoint), lambda _: None)
+            if accepted:
+                forge.answer(question, answer)
+            return accepted
+
+        admitted = walk()
+        self.assertEqual(admitted["stop"], "needs_human", admitted)
+        approval = re.search(r"approve [0-9a-f ]{146}", admitted["halt_detail"])[0]
+        self.assertEqual(reply(admitted["halt_detail"], approval), [Accepted("wake", repo, 7)])
+
+        with self.assertRaisesRegex(RuntimeError, "worker interrupted"):
+            walk(wake=True)
+        forge.settings["FOREMAN_MAX_TOKENS"] = "3000"
+        forge.settings["FOREMAN_MAX_BUDGET_USD"] = "10"
+        forge.ready_again(7)
+        push = LiveWorkspace.push
+        fast_forward = self.parent.fast_forward
+        open_request = forge.open_pull_request
+
+        def push_with_crash(workspace, branch, target, **kwargs):
+            push(workspace, branch, target, **kwargs)
+            pushed.append((branch, workspace.remote_head(branch)))
+            if isinstance(workspace, LaneWorkspace) and branch.endswith("/alpha") and sum(
+                    value == branch for value, _ in pushed) == 1:
+                raise WorkspaceError("lost lane push response")
+            if workspace is self.parent and len([value for value, _ in pushed if value == branch]) == 1:
+                raise RuntimeError("crash after parent push")
+
+        def commit_with_crash(head):
+            fast_forward(head)
+            raise RuntimeError("crash after integration commit")
+
+        def open_with_crash(*args):
+            open_request(*args)
+            opened.append(args)
+            raise RuntimeError("crash after PR open")
+
+        with patch.object(LiveWorkspace, "push", push_with_crash):
+            with patch.object(self.parent, "fast_forward", side_effect=commit_with_crash):
+                with self.assertRaisesRegex(RuntimeError, "after integration commit"):
+                    walk()
+            integration = self.parent.inspect().head
+            branch = self.parent.inspect().branch
+            self.assertIsNone(self.parent.remote_head(branch))
+            forge.ready_again(7)
+            with self.assertRaisesRegex(RuntimeError, "after parent push"):
+                walk()
+            self.assertEqual(self.parent.remote_head(branch), integration)
+            forge.ready_again(7)
+            with patch.object(forge, "open_pull_request", side_effect=open_with_crash):
+                with self.assertRaisesRegex(RuntimeError, "after PR open"):
+                    walk()
+            forge.ready_again(7)
+            with patch.object(forge, "open_pull_request", side_effect=AssertionError("a second PR was opened")):
+                gate = walk()
+
+        self.assertEqual(gate["stop"], "needs_human", gate)
+        fixed = gate["work"].published_head
+        self.assertNotEqual(fixed, integration)
+        self.assertEqual(verify_heads, [integration, fixed])
+        self.assertEqual([review[2] for review in forge.reviews], [integration, fixed])
+        self.assertEqual(len(opened), 1)
+        self.assertEqual(opened[0][-1].splitlines()[:6], ["Closes #7", *(f"Closes #{child}" for child in gate["plan"].batch_issues)])
+        self.assertIn("### What changed", opened[0][-1])
+        children = dict(zip((item["title"] for item in gate["plan"].build_slices),
+                            gate["plan"].batch_issues, strict=True))
+        lane_build = gate["lane_build"]
+        heads = [lane_build.cursors[lane.id].work.published_head for lane in self.plan.lanes]
+        self.assertEqual(git("show", "-s", "--format=%P", integration).split(), [self.base, *heads])
+        trailers = git("log", "--format=%(trailers:key=Foreman-Slice,valueonly)", f"{self.base}..{integration}").split()
+        self.assertCountEqual(trailers, [f"#{child}" for child in children.values()])
+        self.assertEqual(git("show", "-s", "--format=%(trailers:key=Foreman-Slice)", integration), "")
+        self.assertEqual(git("show", "-s", "--format=%P", fixed), integration)
+        consumer_rows = self.parent.slice_history(self.base, heads[-1])
+        start = next(parent for _, parent, label in consumer_rows if label == f"#{children['Consumer']}")
+        alpha_start = next(sha for sha, _, label in self.parent.slice_history(self.base, heads[0])
+                           if label == f"#{children['Early work']}")
+        pins = {"Early work": alpha_start, "Other work": heads[1]}
+        self.assertEqual(git("show", "-s", "--format=%P", start).split(),
+                         [pins[title] for title in children if title in pins])
+        self.assertIsNone(self.parent.tracked_file(start, "later.txt"))
+        self.assertEqual(attempts[interrupted], 2)
+        self.assertEqual(attempts[self.items[0].title], 1)
+        charges = [row for row in gate["attempts"] if row.get("slice_issue")]
+        self.assertEqual(len(charges), len(children) + 1)
+        self.assertEqual(len({row["attempt_id"] for row in charges}), len(charges))
+        for number in children.values():
+            self.assertIn(f"Lane head: #{number} ", forge.status[repo, 7])
+        self.assertEqual([row["outcome"] for row in charges].count("interrupted"), 1)
+        self.assertEqual([head for ref, head in pushed if ref == branch], [integration, fixed])
+        self.assertEqual(reply(gate["halt_detail"], f"merge {integration}"), [])
+        self.assertEqual(forge.merge_calls, [])
+        self.assertEqual(reply(gate["halt_detail"], f"merge {fixed}"), [Accepted("wake", repo, 7)])
+        final = walk(wake=True)
+        self.assertEqual(final["stop"], "merged", final)
+        self.assertEqual(forge.merge_calls, [(repo, 7, branch, fixed)])
+        walk(wake=True)
+        self.assertEqual(len(forge.merge_calls), 1)
