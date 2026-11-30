@@ -36,11 +36,14 @@ docs/graph/blueprint/prompts/implement.md:
       checks you ran and what they showed. With any edit, a repair or a human_question,
       leave no_change
 
-      null. A clean tree without that evidence is an invalid answer. On a repair,
-      address the evidenced
+      null. When the published explanation is the only review blocker, rewrite it
+      in `implementation`
 
-      findings, failed checks, failed criteria or surviving mutations on the existing
-      PR. For a surviving
+      and leave the checked tree clean. On other repairs, address the evidenced findings,
+      failed checks,
+
+      failed criteria or surviving mutations on the existing PR with edits. For a
+      surviving
 
       mutation, add a test that notices it, or name it as equivalent with the reason
       no test can notice
@@ -152,14 +155,31 @@ docs/graph/blueprint/prompts/review.md:
       Pass (a): against the issue text, not the plan, does the change deliver the
       issue, and only the
 
-      issue? In pass (a), flag an ordinary finding if the published explanation''s
-      four sections lack
+      issue? Read all four required sections of the published explanation. Check that
+      they explain the
 
-      accurate, specific, plain words about the change, affected drawing, visible
-      success and failure
+      change and its reason, the affected drawing, how to check the change, and how
+      to stop or reverse it.
 
-      evidence, or how to stop or reverse the change. Pass (b): what does it break
-      beyond the diff, in callers, data and security? Pass (c): is
+      The check section must give both a visible success example and a visible failure
+      example, each with
+
+      evidence. For missing sections, missing examples or inaccurate, vague or unclear
+      required content,
+
+      return one finding with ID `pr-explanation`. In its evidence, quote the relevant
+      PR body text or
+
+      name exactly what is missing. Use a changed file for the location and leave
+      the line, demonstration
+
+      and cites null. The published body is the evidence. Use a concrete path and
+      cost `wrong merge`
+
+      because the PR would merge without the required explanation.
+
+      Pass (b): what does it break beyond the diff, in callers, data and security?
+      Pass (c): is
 
       it a fix or a patch? Does it remove the cause, or add a guard, retry, wrapper
       or flag the plan did

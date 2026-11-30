@@ -39,6 +39,79 @@ BUILDER_SESSION = "00000000-0000-4000-8000-00000000b11d"
 
 
 class PublicationTest(PublicationFixture):
+    def test_pu3_review_repairs_an_inaccurate_explanation_without_a_commit(self):
+        self.check_explanation_repair("The list displays each item once.", "The list displays each item twice.")
+
+    def test_pass_a_blocks_an_explanation_missing_the_failure_example(self):
+        self.check_explanation_repair(" Failure: two rows have the same item ID.", "")
+
+    def check_explanation_repair(self, required, incorrect):
+        examples = "Success: the item appears once. Failure: two rows have the same item ID."
+        complete = ("### What changed and why\n\nThe list displays each item once.\n\n"
+                    "### Where it changes the drawing\n\nThe item list render step changes.\n\n"
+                    f"### How you can check it\n\n{examples}\n\n"
+                    "### How to stop or reverse it\n\nRevert the PR to restore the previous item list.")
+        initial = complete.replace(required, incorrect)
+        scripted = ScriptHandler.__call__
+        read_pr = LiveForge.pull_request_for
+        write_body = LiveForge.update_pull_request_body
+        observed = []
+        repair_heads = []
+
+        def edit(_model, state, _instruction):
+            if state["review"].findings:
+                self.assertFalse(self.queued)
+                self.assertEqual(self.git("status", "--porcelain"), "")
+                repair_heads.append(self.git("rev-parse", "HEAD"))
+                explanation = complete
+            else:
+                self.edit()
+                explanation = initial
+            return Outcome("ran", {"implementation": explanation, "no_change": None, "human_question": None,
+                                   "equivalent_mutations": []}, usage=SCRIPTED_USAGE)
+
+        def review(script, node, model, state, instruction):
+            result = scripted(script, node, model, state, instruction)
+            if node != "review" or "Answer pass (a) only." not in instruction:
+                return result
+            body = managed_section(self.pr_body)
+            self.assertIn(body, instruction)
+            if required not in body:
+                result.output["findings"] = [{
+                    "id": "pr-explanation", "kind": "other", "ruling_id": None,
+                    "weight": {"path": "Pass (a) reads the incomplete explanation on the published PR.",
+                               "likelihood": "some runs", "cost": "wrong merge"},
+                    "summary": "Repair the PR explanation.", "impact": "The PR may merge with incomplete or inaccurate evidence.",
+                    "evidence": incorrect or "The check section gives a success example and omits a failure example.",
+                    "location": {"side": "head", "path": "items.txt", "line": None},
+                    "demonstration": None, "cites": None,
+                }]
+            return result
+
+        def write(forge, repo, pull, body):
+            write_body(forge, repo, pull, body)
+            observed.append(("write", pull.headRefOid, body))
+
+        def read(forge, repo, branch):
+            pull = read_pr(forge, repo, branch)
+            if observed:
+                observed.append(("read", pull.headRefOid, pull.body))
+            return pull
+
+        with (patch.object(ScriptHandler, "__call__", review), patch.object(LiveForge, "pull_request_for", read),
+              patch.object(LiveForge, "update_pull_request_body", write)):
+            result = self.walk(model_edit=edit, reviews=["approve", "approve"])
+        self.assertEqual(result["stop"], "merged")
+        [head] = self.created
+        self.assertEqual(repair_heads, [head])
+        self.assertEqual(self.published_heads, [head, head])
+        self.assertEqual((self.remote_head(), self.git("rev-list", "--count", "main..HEAD")), (head, "1"))
+        self.assertEqual(observed[:2], [("write", head, self.pr_body), ("read", head, self.pr_body)])
+        self.assertEqual(sum(action == "write" for action, _, _ in observed), 1)
+        self.assertIn(examples, self.pr_body)
+        if incorrect:
+            self.assertNotIn(incorrect, self.pr_body)
+
     def test_pu3_explanation_repair_reads_back_and_preserves_other_body_text(self):
         self.queue_merges = False
         state = self.walk()

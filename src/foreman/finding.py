@@ -11,6 +11,7 @@ from foreman.contracts import Contract, InvalidOutput, Text
 Likelihood = Literal["every run", "some runs", "only after a named unusual event"]
 Cost = Literal["wrong merge", "lost work", "halted run", "wasted spend", "misleading text"]
 Disposition = Literal["blocking", "note"]
+PR_EXPLANATION = "pr-explanation"
 
 TABLE: dict[Likelihood, dict[Cost, Disposition]] = {
     "every run": {
@@ -50,13 +51,18 @@ def weighing_prompt(findings: list[dict[str, object]]) -> str:
     costs: tuple[Cost, ...] = get_args(Cost)
     table = ["Likelihood | " + " | ".join(costs)]
     table.extend(" | ".join((likelihood, *(row[cost] for cost in costs))) for likelihood, row in TABLE.items())
+    explanation = (
+        " For a pr-explanation finding, state what the published body lacks or gets wrong. "
+        "Merging a PR whose required explanation is incomplete or inaccurate is a wrong merge."
+        if any(finding.get("id") == PR_EXPLANATION for finding in findings) else ""
+    )
     return (
         "Re-weigh the findings from your last answer. Return one weight per listed finding, in the same order. "
         "Use the concrete inputs and state that reach it through the code as it stands. Set path to null if you cannot name "
         "a concrete path. Name the event in the path for 'only after a named unusual event'. Choose likelihood by how often "
         "a real run reaches the path. Cost describes the consequence: an incorrect change merges, work is lost, the run stops, "
         "spend goes to waste, or readers are misled. Foreman applies the following table. "
-        "A finding with a null path is always a note.\n\n"
+        "A finding with a null path is always a note." + explanation + "\n\n"
         + "\n".join(table) + "\n\nFindings to weigh:\n" + json.dumps(findings)
     )
 

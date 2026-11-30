@@ -10,7 +10,7 @@ Read the published PR as Joe would. Find the changed boxes, a visible success an
 
 | Trace | Expectation |
 | --- | --- |
-| PU3 | First publication and repair leave one Foreman-owned explanation for the checked revision. Parent and child closing references and plan check notes survive. Readback confirms the write, including when GitHub accepted it before the connection timed out. |
+| PU3 | First publication and repair leave one Foreman-owned explanation for the checked revision. A prose-only repair publishes on the reviewed head with a clean tree. Parent and child closing references and plan check notes survive. Readback confirms the write, including when GitHub accepted it before the connection timed out. |
 | PU4 | A prompt edit, shared dependency edit and rename name the affected stages and show both revision-labelled drawings. Unknown ownership is identified in words. A docs-only change outside the stage inventory says that no Foreman stage changed. |
 
 ## Behavior
@@ -72,7 +72,7 @@ Run all three synthetic fixtures with real configured workers on every release c
 | Spec | Candidate fits the issue and repository, states behavior without dictating code, cites every outside assumption, and links dependencies correctly. |
 | Implement | Change fits acceptance, passes the accepted tests and the mutation sample, and publishes the checked tree within the assigned branch. The task compliance scorer grades it. |
 | Verify | Each criterion's result matches what the capture shows. |
-| Review | Each blocking finding has a failing demonstration or a cited file:line, the finding table decides whether it blocks, and every round sees the full PR. The review quality scorer grades it. |
+| Review | The finding table and each pass's evidence rule decide what blocks. Pass (a) uses the published body as evidence when a required explanation section or example is missing. It returns the PR to repair and reviews the corrected body before merge. Every round sees the full PR. The review quality scorer grades it. |
 | Merge | Report matches GitHub's result, production confirmation matches the deployed merge commit, and dependents become eligible at the right time. |
 
 Store evidence and reason alongside each result. Track hard measures separately, including merge without hand fixes, work and raw tokens, known cost, and edit and review rounds. Pin comparison bands and calibrate rubric labels with human audit before gating on score changes. A hard failure or confirmed regression against the last accepted release blocks the candidate. Repeat uncertain comparisons on both releases. Score live runs with the same rubric outside delivery. Retain private evidence in authorized run storage. The field finish line is three real eligible issues merged in a row with zero hand fixes. [Warp Scorers](https://docs.warp.dev/factories/measure-and-improve/scorers/) · [Warp Benchmarks](https://docs.warp.dev/factories/benchmarks/)
