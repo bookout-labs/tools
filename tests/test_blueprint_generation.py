@@ -21,7 +21,8 @@ class BlueprintGenerationTest(unittest.TestCase):
         builder = (BLUEPRINT / "prompts" / "implement.md").read_text(encoding="utf-8")
         review = (BLUEPRINT / "prompts" / "review.md").read_text(encoding="utf-8")
         self.assertIn(
-            f"Under `### How you can check it`, give {examples}, each with its exact command and observed result.",
+            f"Under `### How you can check it`, give {examples}, each with its exact command and observed result. "
+            "Say when an outcome is expected.",
             " ".join(builder.split()),
         )
         self.assertIn(f"The check section must give {examples}, each with evidence.", " ".join(review.split()))

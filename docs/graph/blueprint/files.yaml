@@ -61,12 +61,15 @@ docs/graph/blueprint/prompts/implement.md:
       success example
 
       and a visible failure example, each with its exact command and observed result.
-      Use the accepted
+      Say when an
 
-      red/green evidence or link to it when available. Keep the targeted command distinct
-      from the full
+      outcome is expected. Use the accepted red/green evidence or link to it when
+      available. Keep the
 
-      check command. Give a specific way to stop or reverse the change.
+      targeted command distinct from the full check command. Give a specific way to
+      stop or reverse the
+
+      change.
 
       Rewrite the explanation for the whole PR after a repair, and describe the combined
       change in
