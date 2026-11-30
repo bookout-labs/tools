@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 SkillSource = Callable[[SkillPin, SkillPin, Path], Path]
 
-Condition = WorkKind | Literal["stateful", "parent"]
+Condition = WorkKind | Literal["parent"]
 Repository = Literal["pstack", "matt_skills"]
 SkillFailureReason = Literal["pin_unavailable", "method_missing"]
 PACKAGE_SKILLS = Path(__file__).resolve().with_name("skills")
@@ -50,8 +50,6 @@ class SkillRule(BaseModel):
         match self.when:
             case None:
                 return True
-            case "stateful":
-                return plan.issue_kind == "slice" and plan.slice is not None and plan.slice["stateful"] is True
             case "parent":
                 return plan.issue_kind == "parent"
             case work_kind:
