@@ -126,5 +126,10 @@ def commit_integration(state: DeliveryState, run: "StageRun") -> DeliveryUpdate:
         observed = workspace.inspect()
     if not observed.clean or workspace.tree(observed.head) != checks.checked_tree or not workspace.committed(parents, message):
         return stopped(Halt.dirty_worktree, "HEAD differs from the expected checked integration commit. It is preserved.")
-    return {"work": work.model_copy(update={"head_sha": observed.head}), "models_used": {**state.get("models_used", {}), "implement": model},
+    contributors = list(dict.fromkeys(
+        name for row in state.get("attempts", []) if row["stage"] == "implement" and row.get("slice_issue") is not None
+        and row["outcome"] == "ran" and (name := row["model"]) is not None
+    ))
+    return {"work": work.model_copy(update={"head_sha": observed.head}),
+            "models_used": {**state.get("models_used", {}), "implement": model}, "implement_models": contributors,
             "checks": checks.model_copy(update={"verified_head": observed.head})}

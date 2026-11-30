@@ -828,6 +828,9 @@ class IntegrationTest(TestCase):
         self.assertEqual(attempts[self.items[0].title], 1)
         charges = [row for row in gate["attempts"] if row.get("slice_issue")]
         self.assertEqual(len(charges), len(children) + 1)
+        lane_models = {row["model"] for row in charges if row["outcome"] == "ran"}
+        first_review = gate["review"].review_findings[0]
+        self.assertEqual(set(first_review["provenance"]["a"]["contributors"]), lane_models)
         self.assertEqual(len({row["attempt_id"] for row in charges}), len(charges))
         for number in children.values():
             self.assertIn(f"Lane head: #{number} ", forge.status[repo, 7])
