@@ -41,7 +41,9 @@ class DryRunTests(unittest.TestCase):
         for path in root.rglob("*.py"):
             for node in ast.walk(ast.parse(path.read_text())):
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "isinstance":
-                    self.assertFalse(any(isinstance(arg, ast.Name) and arg.id == "run" for arg in ast.walk(node.args[0])), str(path))
+                    types = ast.walk(node.args[1])
+                    self.assertFalse(any(isinstance(arg, ast.Name) and arg.id == "DryRun"
+                                         or isinstance(arg, ast.Attribute) and arg.attr == "DryRun" for arg in types), str(path))
     def test_cli_dry_run_takes_its_check_from_the_parsed_contract_fixture(self):
         output = StringIO()
         with redirect_stdout(output), patch("foreman.cli.run_delivery", wraps=run_delivery) as dry:
