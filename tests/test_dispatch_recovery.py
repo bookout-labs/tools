@@ -882,6 +882,7 @@ class RealAdapterResumeTests(unittest.TestCase):
         resume = claude.index("--resume")
         self.assertEqual(claude[resume:resume + 3], ["--resume", SESSIONS[0], "--fork-session"])
         self.assertEqual((codex[:3], codex[-2:]), (["codex", "exec", "resume"], [SESSIONS[0], "finish"]))
+        self.assertIn("--skip-git-repo-check", codex[3:-2])
 
 
 class OtherProcedureSessionTests(unittest.TestCase):
