@@ -47,7 +47,7 @@ and cite the issue or pinned file and section. Offer to wait, link a prerequisit
 the work or proof. Tell the human to leave the question open while waiting and to reply with the
 decision or availability evidence when ready. For other proof-policy questions, ask only about a
 concrete choice outside the equivalent-proof rule. State the blocked proof, what the proposed
-method would establish and what would remain unproved. Return one typed draft or grounded
-questions for the coordinator or personal agent to relay.
+method would establish and what would remain unproved. Return one typed draft or
+grounded questions for the coordinator or personal agent to relay.
 
 For a large plan, use the pinned index. Cite the drawing’s step IDs in each slice’s acceptance text and preserve the approved coverage, files, dependencies and non-goals.

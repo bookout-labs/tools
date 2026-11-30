@@ -525,7 +525,44 @@ class DeliveryTest(unittest.TestCase):
             with self.subTest(item=item):
                 result = walk(ScriptHandler(triage="plan", slices=[{**EMPTY_SLICE, "stateful": True}]), slice=item)
                 methods = next(record["methods"] for record in result["attempts"] if record["stage"] == "spec")
-                self.assertEqual("statechart/SKILL.md" in methods, item is not None and item["stateful"])
+                self.assertEqual(methods.count("statechart/SKILL.md"), 1)
+
+    def test_every_spec_draft_receives_the_full_statechart_skill(self):
+        statechart = "statechart/SKILL.md"
+        to_tickets = "engineering/to-tickets/SKILL.md"
+        invalid = {**EMPTY_SLICE, "files": ["/policy.py"]}
+        for name, item in (("fresh parent", None), ("stateless slice", invalid),
+                           ("stateful slice", {**invalid, "stateful": True})):
+            script = ScriptHandler(triage="plan", spec_gate="needs_human")
+            dispatched_methods = []
+            with skill_fixture() as (config, scratch):
+                skill_path = (scratch / "skills" / statechart).resolve()
+
+                def worker(node, model, state, instruction):
+                    if node == "spec":
+                        plan = state["plan"]
+                        if item is None:
+                            self.assertIsNone(plan.slice)
+                            self.assertIsNone(plan.spec_rejection)
+                        else:
+                            self.assertEqual(plan.slice["stateful"], item["stateful"], name)
+                            self.assertEqual(plan.spec_rejection["kind"], "file_path")
+                            self.assertIn("/policy.py", plan.spec_rejection["detail"])
+                        methods = state["dispatch_plan"]["methods"]
+                        self.assertEqual(methods.count(statechart), 1, f"{name}: {methods}")
+                        self.assertEqual(methods.count(to_tickets), int(item is None), name)
+                        self.assertTrue(skill_path.is_file(), skill_path)
+                        self.assertIn(f"Read {skill_path} in full and follow it.", instruction.splitlines())
+                        dispatched_methods.append(list(methods))
+                    return script(node, model, state, instruction)
+
+                result = run_delivery(worker, repo="DoctorCRE/doctorcre-engine", request="Add a field",
+                                      slice=item, config=config, scratch=scratch)
+
+            self.assertEqual(result["stop"], "needs_human", name)
+            self.assertEqual(len(dispatched_methods), 1, name)
+            self.assertEqual([record["methods"] for record in result["attempts"] if record["stage"] == "spec"],
+                             dispatched_methods, name)
 
     def test_worker_gets_absolute_read_only_method_paths(self):
         script = ScriptHandler(triage="plan")
