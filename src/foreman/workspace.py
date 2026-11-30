@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
@@ -327,6 +328,20 @@ def subcommand(args: Sequence[str]) -> str:
         elif not arg.startswith("-"):
             return arg
     return ""
+
+
+def _remove_scratch(path: Path) -> None:
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return
+
+    # Unlinking a child requires write and search access on its parent. Operate on
+    # directory descriptors so symlinks in scratch cannot redirect the chmod.
+    for _, directories, files, fd in os.fwalk(path):
+        if (directories or files) and not os.access(".", os.W_OK | os.X_OK, dir_fd=fd):
+            os.fchmod(fd, os.fstat(fd).st_mode | stat.S_IWUSR | stat.S_IXUSR)
+    shutil.rmtree(path)
 
 
 class LiveWorkspace:
@@ -646,8 +661,11 @@ class LiveWorkspace:
             return False
         with self._shared():
             self._git("worktree", "remove", str(self.root), cwd=self.clone)
-        if self.scratch is not None and self.scratch.exists():
-            shutil.rmtree(self.scratch)
+        if self.scratch is not None:
+            try:
+                _remove_scratch(self.scratch)
+            except OSError as exc:
+                raise WorkspaceError(f"could not remove scratch {self.scratch}: {exc}") from exc
         return True
 
     def create_branch(self, branch: str, base: str, *, pinned: str = "") -> None:
