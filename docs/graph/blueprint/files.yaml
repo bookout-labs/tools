@@ -55,13 +55,21 @@ docs/graph/blueprint/prompts/implement.md:
       can check it`,
 
       and `### How to stop or reverse it`. Take the reason from the cleared issue
-      or plan, name the
+      or plan and name the
 
-      affected boxes in words, and give one visible success and one visible failure
-      with evidence for
+      affected boxes in words. Under `### How you can check it`, give both a visible
+      success example
 
-      each. Say when an outcome is expected. Give a specific way to stop or reverse
-      the change.
+      and a visible failure example, each with its exact command and observed result.
+      Say when an
+
+      outcome is expected. Use the accepted red/green evidence or link to it when
+      available. Keep the
+
+      targeted command distinct from the full check command. Give a specific way to
+      stop or reverse the
+
+      change.
 
       Rewrite the explanation for the whole PR after a repair, and describe the combined
       change in

@@ -175,6 +175,8 @@ class ReviewRoundsTest(unittest.TestCase):
                 if current == "a":
                     self.assertNotIn("plan", delivered)
                     self.assertIn("Read all four required sections", prompt)
+                    self.assertIn("The check section must give both a visible success example and a visible failure "
+                                  "example, each with evidence.", " ".join(prompt.split()))
                     self.assertIn("Body evidence.", prompt)
                     continue
                 self.assertEqual(delivered["plan"], {"slice": state["plan"].slice, "assumptions": [assumption], "batch_issues": []})
