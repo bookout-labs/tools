@@ -16,6 +16,10 @@ Include the literal, fixture values and boundaries that distinguish the required
 wrong result. Prove a criterion the base already meets, as in a refactor or a perf change, by
 drive. Mark a drive criterion that cannot be driven, with the reason.
 
+Every slice acceptance criterion must be provable before merge at the candidate revision.
+Keep the post-merge `production_check` out of slice acceptance criteria. Foreman runs the
+contract's `production_check` itself after merge.
+
 When a proof depends on the verify skill, read it at the pinned contract path. Plan to use
 the named proof when it can run. If it is blocked, record the blocker and propose an alternative
 whose observations at the same candidate revision would cover the same criterion, relevant
