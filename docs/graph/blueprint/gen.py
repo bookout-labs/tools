@@ -64,7 +64,7 @@ def load_target():
         if reached != valid:
             raise ValueError(f"{name} has unreachable steps: {valid - reached}")
         paused = set(contract.get("failure_and_resume", contract).get("waits", {}))
-        paused.update(gate["resume"] for gate in contract.get("gates", []))
+        paused.update(step for gate in contract.get("gates", []) for step in gate.get("resume_steps", [gate["resume"]]))
         if paused - steps.keys():
             raise ValueError(f"{name} has an unknown continuation")
         if set(contract["checks"]) != set(contract["scenarios"]):
@@ -215,12 +215,13 @@ def views(target):
                 for origin, destination, detail in links
             ]
         for gate in gates:
-            step = gate["resume"]
-            gate_id = f"gate_{step}"
+            steps = gate.get("resume_steps", [gate["resume"]])
+            gate_id = f"gate_{steps[0]}"
             title = "\n".join([gate["answerer"], *(f"• {bullet}" for bullet in gate["bullets"])])
             nodes[gate_id] = (title, "gate")
             route = gate.get("route", "Unresolved choice")
-            links.extend([(step, gate_id, route.replace("_", " ")), (gate_id, step, "")])
+            for step in steps:
+                links.extend([(step, gate_id, route.replace("_", " ")), (gate_id, step, "")])
         for step, purpose in waits.items():
             wait_id = f"wait_{step}"
             nodes[wait_id] = (purpose, "step")

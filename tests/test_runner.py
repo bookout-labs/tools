@@ -2444,7 +2444,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.assertEqual(len(self.github.reviews), 1)
         self.assertEqual(len(self.github.merge_calls), 1)
 
-    def large_plan(self, *, base=BASE, author="fixture-owner", slices=None):
+    def large_plan(self, *, base=BASE, author="fixture-owner", slices=None, index_fields=None):
         drawing = "d" * 40
         slices = [CONSUMER, BUILDER] if slices is None else slices
 
@@ -2480,6 +2480,9 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                 if revision != drawing:
                     raise WorkspaceError("The wrong drawing was fetched.")
 
+            def tracked_entries(self, base):
+                return {**super().tracked_entries("HEAD"), **dict.fromkeys(self.base_files, "file")}
+
             def reply(self, args, reply):
                 return worker_reply(args, reply) if reply.get("no_change") else super().reply(args, reply)
 
@@ -2514,9 +2517,137 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         keys = ("brief", "drawing", "glossary", "decisions", "projection", "keep_or_drop", "slices", "trace", "fixture", "starting_state")
         paths = {key: f"{key}.md" for key in keys}
         workspace.base_files.update({path: b"Keep the existing admission path." for path in paths.values()})
-        workspace.base_files["plan.yaml"] = json.dumps({"base": base, **paths}).encode()
+        workspace.base_files["plan.yaml"] = json.dumps({"base": base, **paths, **(index_fields or {})}).encode()
         workspace.base_files[paths["slices"]] = json.dumps(slices).encode()
         return workspace, {"spec": "Plan", "spec_gate": "ready", "slices": slices}
+
+    def test_large_plan_lane_validation_before_approval_or_filing(self):
+        first = {**BUILDER, "files": ["one.py"]}
+        second = {**CONSUMER, "files": ["two.py"]}
+        third = {**EMPTY_SLICE, "title": "Document items", "files": ["guide.md"]}
+
+        def explicit(build, finish):
+            return [{"id": "build", "slices": build}, {"id": "finish", "slices": finish}]
+
+        a, b, c = (item["title"] for item in (first, second, third))
+        lanes = explicit([a], [b, c])
+        check = {"projection_check": "repository_check"}
+        generated = {**check, "generated_files": ["generated.txt"], "regenerate": "sh .foreman/regen.sh"}
+        cases = [
+            ("assigned more than once", explicit([a], [a, b, c]), second, check),
+            ("Unassigned slices", explicit([a], [b]), second, check),
+            ("unknown slice", explicit([a], [b, c, "Unknown"]), second, check),
+            ("Duplicate lane ID", [lanes[0], {**lanes[1], "id": "build"}], second, check),
+            ("lanes.0.id", [{**lanes[0], "id": "Not_ASCII"}, lanes[1]], second, check),
+            ("Declare exact files", lanes, {k: v for k, v in second.items() if k != "files"}, check),
+            ("owned by both", lanes, {**second, "files": ["one.py"]}, check),
+            ("aliases", lanes, {**second, "files": ["ONE.py"]}, check),
+            ("aliases", lanes, {**second, "files": ["café/x", "cafe\u0301/y"]}, check),
+            ("aliases", lanes, {**second, "files": ["GENERATED.txt"]}, check),
+            ("cannot coexist in a Git tree", lanes, {**second, "files": ["one.py/tests.py"]}, check),
+            ("protected", lanes, {**second, "files": [CONTRACT_PATH]}, check),
+            ("protected", lanes, {**second, "files": [VERIFY_SKILL_PATH]}, check),
+            ("projection_check", lanes, second, {}),
+            ("projection_check", lanes, second, {"projection_check": "sh '.foreman/missing"}),
+            ("projection_check", lanes, second, {"projection_check": "sh scripts/project.sh"}),
+            ("projection_check", lanes, second, {"projection_check": "echo .foreman/regen.sh"}),
+            ("requires integration.regenerate", lanes, second, {k: v for k, v in generated.items() if k != "regenerate"}),
+            ("integration.regenerate", lanes, second, {**generated, "regenerate": "repository_check"}),
+            ("owned by lane", lanes, {**second, "files": ["generated.txt"]}, generated),
+            ("tracked regular file", lanes, second, {**generated, "generated_files": ["missing.txt"]}),
+            ("must follow", explicit([b, a], [c]), second, check),
+            ("Lane-start cycle", explicit([a, c], [b]), second, check),
+        ]
+        for number, (detail, assignment, consumer, integration) in enumerate(cases):
+            with self.subTest(case=number, detail=detail):
+                self.checkpoint = self.cwd.parent / f"lanes-{number}.sqlite3"
+                # a -> b -> c is acyclic as a slice DAG, but a's lane would wait for b before doing a.
+                final = {**third, "depends_on": [b]} if detail == "Lane-start cycle" else third
+                workspace, draft = self.large_plan(slices=[consumer, final, first],
+                                                   index_fields={"lanes": assignment, "integration": integration})
+                workspace.base_files.update({"generated.txt": b"generated", ".foreman/regen.sh": b"check",
+                                             "scripts/project.sh": b"outside the launcher directory"})
+                workspace._git("config", "core.ignoreCase", "true")
+                workspace._git("config", "core.precomposeUnicode", "true")
+                result = self.walk([{**draft, "slices": [{"files": [], **item} for item in draft["slices"]]}], workspace=workspace)
+                self.assertEqual(result.get("halt"), "invalid_output", result.get("halt_detail"))
+                self.assertIn(detail, result["halt_detail"])
+                self.assertEqual(self.github.created, [])
+                self.assertEqual(workspace.pushes, [])
+
+    def test_large_plan_resolves_shared_lane_paths_and_filed_prerequisites(self):
+        from foreman.lanes import resolve_lanes
+        from foreman.workspace import LargePlan
+
+        first = {**BUILDER, "files": ["one.py"]}
+        second = {**CONSUMER, "files": ["one.py", "tests/one.py"]}
+        third = {**EMPTY_SLICE, "title": "Document items", "depends_on": [first["title"]], "files": ["guide.md"]}
+        index = {"lanes": [{"id": "docs", "slices": [third["title"]]},
+                           {"id": "build", "slices": [first["title"], second["title"]]}],
+                 "integration": {"projection_check": "sh .foreman/project.sh", "generated_files": ["generated.txt"],
+                                 "regenerate": "./.foreman/regen.sh"}}
+        workspace, draft = self.large_plan(slices=[second, third, first], index_fields=index)
+        workspace.base_files.update({".foreman/project.sh": b"projection", ".foreman/regen.sh": b"generator",
+                                     "generated.txt": b"generated"})
+        result = self.walk([draft], workspace=workspace)
+        self.assertEqual(result["stop"], "needs_human", result.get("halt_detail"))
+        self.assertIn("Approve this drawing", self.question)
+        self.assertEqual(self.github.created, [])
+
+        self.github.answer(self.question, re.search(r"approve [0-9a-f ]{146}", self.question)[0])
+        with patch.object(workspace, "create_branch", side_effect=WorkspaceError("Stop after filing the approved plan.")):
+            result = self.walk([], workspace=workspace, wake=True)
+        self.assertEqual(len(self.github.created), 3)
+        pinned = LargePlan.from_request(result["run"].request)
+        slices = result["plan"].slices
+        children = dict(zip((item["title"] for item in slices), result["plan"].batch_issues, strict=True))
+        plan = resolve_lanes(pinned.read(workspace, BASE), slices, workspace, BASE, VERIFY_SKILL_PATH,
+                             batch_issues=result["plan"].batch_issues)
+        self.assertIsNotNone(plan)
+        docs, build = plan.lanes
+        self.assertEqual((docs.id, build.id), ("docs", "build"))
+        self.assertEqual(docs.prerequisites, (build.slices[0],))
+        self.assertEqual(docs.prerequisites[0].issue, children[first["title"]])
+        self.assertEqual([item.files for item in build.slices], [("one.py",), ("one.py", "tests/one.py")])
+        self.assertEqual(plan.integration.projection_check, ("sh", ".foreman/project.sh"))
+        self.assertEqual(plan.integration.generated_files, ("generated.txt",))
+        self.assertEqual(plan.integration.regenerate, ("./.foreman/regen.sh",))
+
+    def test_large_plan_legacy_and_explicit_single_lane_use_the_same_serial_route(self):
+        from foreman.stage_output import LARGE_PLAN_TRACE
+
+        slices = [{**EMPTY_SLICE, "title": title} for title in ("One", "Two")]
+        children = (101, 102)
+        for label, index, titles in (
+            ("legacy", {}, ("One", "Two")),
+            ("one", {"lanes": [{"id": "serial", "slices": ["Two", "One"]}]}, ("Two", "One")),
+        ):
+            with self.subTest(index=label):
+                self.checkpoint = self.cwd.parent / f"serial-{label}.sqlite3"
+                workspace, draft = self.large_plan(slices=slices, index_fields=index)
+                gate = self.walk([draft], workspace=workspace)
+                self.assertEqual(gate["stop"], "needs_human", gate.get("halt_detail"))
+                self.github.answer(self.question, re.search(r"approve [0-9a-f ]{146}", self.question)[0])
+                evidence = {"tested_head": HEAD, "criteria": [
+                    {"criterion": criterion, "observation": "Fixture completed.", "result": "passed", "evidence": "capture"}
+                    for criterion in [*(f"#{child} criterion 1" for child in children), LARGE_PLAN_TRACE]
+                ]}
+                result = self.walk([*({"implementation": f"Built #{child}."} for child in children), evidence, APPROVE],
+                                   workspace=workspace, wake=True, usage=ONE_TOKEN)
+                self.assertEqual(result["stop"], "needs_human", result.get("halt_detail"))
+                self.assertIn(f"merge {HEAD}", self.question)
+                self.assertEqual(tuple(title for title, _, _ in self.github.created), titles)
+                self.assertEqual([row[2] for row in workspace.lane_commits], [f"#{child}" for child in children])
+                self.assertEqual([row[1] for row in workspace.lane_commits], [BASE, *workspace.pushes[:-1]])
+                self.assertEqual(workspace.remote, {result["work"].branch: HEAD})
+                self.assertEqual(result["steps"].count("implement.publish"), len(children))
+                self.assertEqual(result["steps"].count("implement.prepare"), len(children))
+                self.assertNotIn("lane_build", result)
+                self.assertEqual(len(self.github.opened), 1)
+                self.github.answer(self.question, f"merge {HEAD}")
+                finished = self.walk([], workspace=workspace, wake=True)
+                self.assertEqual(finished["stop"], "merged", finished.get("halt_detail"))
+                self.assertEqual(finished["merge"].merge_commit_sha, MERGE_COMMIT)
 
     def test_large_plan_ready_renews_once_after_scheduling_crash(self):
         from foreman.stage_output import LARGE_PLAN_TRACE

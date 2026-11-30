@@ -18,9 +18,10 @@ import tarfile
 from tempfile import TemporaryDirectory
 import time
 from typing import TYPE_CHECKING, Annotated, Literal, NewType, Protocol, TextIO
+from unicodedata import normalize
 from uuid import uuid4
-from typing_extensions import Self, TypedDict
-from pydantic import BaseModel, BeforeValidator, ConfigDict, TypeAdapter, ValidationError, with_config
+from typing_extensions import NotRequired, Self, TypedDict
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationError, with_config
 from unidiff.errors import UnidiffParseError
 from unidiff.patch import PatchSet
 import yaml
@@ -31,6 +32,7 @@ from foreman.container import (CheckLog as CheckLog, ContainerHost, ContainerSpe
 from foreman.contract import CONTRACT_PATH, Contract, parse_contract, verify_directory
 from foreman.contracts import InvalidOutput
 from foreman.credentials import CredentialFailure, COMMAND_TIMEOUT, credentials, failure, git_auth, validate_remote
+from foreman.lanes import LaneAssignment
 from foreman.redaction import redact, register_test_values
 from foreman.review_context import ReviewContext, ReviewSide
 
@@ -260,6 +262,8 @@ class LargePlanIndex(TypedDict):
     trace: str
     fixture: str
     starting_state: str
+    lanes: NotRequired[Annotated[list[LaneAssignment], Field(min_length=1)]]
+    integration: NotRequired[object]
 
 
 @dataclass(frozen=True)
@@ -296,7 +300,7 @@ class LargePlan:
             raise InvalidOutput(f"Reconcile the drawing against the admitted base {base} and submit a corrected index.")
         files = {self.index: data}
         for key, path in index.items():
-            if key == "base" or not isinstance(path, str) or path in files:
+            if key in {"base", "lanes", "integration"} or not isinstance(path, str) or path in files:
                 continue
             content = workspace.tracked_file(self.drawing, path)
             if content is None:
@@ -366,6 +370,8 @@ class Workspace(Protocol):
     def release(self, heads: Collection[str]) -> bool: ...
     def remote_head(self, branch: str) -> str | None: ...
     def push(self, branch: str, repo: str) -> None: ...
+    def filesystem_path_key(self) -> Callable[[str], str]: ...
+    def tracked_entries(self, base: str) -> dict[str, PathKind]: ...
     def tracked_path(self, base: str, path: str) -> PathKind | None: ...
     def tracked_file(self, base: str, path: str) -> bytes | None: ...
     def verify_skill_tree(self, base: str, entry: str) -> dict[str, bool]: ...
@@ -385,9 +391,9 @@ def commit_commands(message: str, *, allow_empty: bool = False) -> list[list[str
     return [["git", "add", "--all"], ["git", "commit", *options, "-m", redact(message)]]
 
 
-def push_command(remote: str, branch: str) -> list[str]:
+def push_command(remote: str, branch: str, *, head: str | None = None) -> list[str]:
     ref = f"refs/heads/{redact(branch)}"
-    return ["git", "push", "--no-follow-tags", remote, f"{ref}:{ref}"]
+    return ["git", "push", "--no-follow-tags", remote, f"{head or ref}:{ref}"]
 
 
 def lock_file(*key: str) -> Path:
@@ -652,27 +658,32 @@ class LiveWorkspace:
         return self.run(command, base=base, log=log)
 
     @contextmanager
-    def container_at(self, commit: str, *, base: str, log: CheckLog | None) -> Generator[DetachedContainer]:
-        """A separate detached checkout of the commit, in a container of its own built as the run's is, removed with it when
-        the block ends. Each command runs in that checkout, allowed the seconds it is given. The checkout sits beside the
-        run's, outside Git's directory, which containers mount read-only."""
-        contract = self._contract(base)
+    def detached_checkout(self, commit: str) -> Generator[Path]:
         with TemporaryDirectory(prefix=f"{self.root.name}.base-", dir=self.root.parent) as directory:
             checkout = Path(directory) / "checkout"
-            self._git("worktree", "add", "--quiet", "--detach", str(checkout), commit)
+            with self._shared():
+                self._git("worktree", "add", "--quiet", "--detach", str(checkout), commit)
             try:
-                name = self._build(checkout, contract, log)
-                try:
-                    def run(command: str, seconds: float) -> int | TimedOut:
-                        return self._exec(name, checkout, command, seconds, log)
-
-                    yield DetachedContainer(run, lambda: check_reports(
-                        checkout, contract.reports, lambda: run(contract.check, contract.check_timeout_seconds),
-                    ))
-                finally:
-                    self.containers.stop([name])
+                yield checkout
             finally:
-                self._git("worktree", "remove", "--force", str(checkout))
+                with self._shared():
+                    self._git("worktree", "remove", "--force", str(checkout))
+
+    @contextmanager
+    def container_at(self, commit: str, *, base: str, log: CheckLog | None) -> Generator[DetachedContainer]:
+        """Run checks against a separate detached checkout in a disposable container."""
+        contract = self._contract(base)
+        with self.detached_checkout(commit) as checkout:
+            name = self._build(checkout, contract, log)
+            try:
+                def run(command: str, seconds: float) -> int | TimedOut:
+                    return self._exec(name, checkout, command, seconds, log)
+
+                yield DetachedContainer(run, lambda: check_reports(
+                    checkout, contract.reports, lambda: run(contract.check, contract.check_timeout_seconds),
+                ))
+            finally:
+                self.containers.stop([name])
 
     def check(self, *, base: str, log: CheckLog | None, commit: str | None = None) -> CheckEvidence:
         if commit is not None:
@@ -691,6 +702,23 @@ class LiveWorkspace:
         status = self._git("status", "--porcelain")
         branch = os.fsdecode(self._git("branch", "--show-current")).strip()
         return WorktreeState(head, not status, branch or None)
+
+    def filesystem_path_key(self) -> Callable[[str], str]:
+        ignore_case, precompose = (
+            self._git("config", "--bool", "--get", setting, allowed_returncodes=(0, 1)) == b"true\n"
+            for setting in ("core.ignoreCase", "core.precomposeUnicode")
+        )
+
+        def key(path: str) -> str:
+            path = path.casefold() if ignore_case else path
+            return normalize("NFC", path) if precompose else path
+
+        return key
+
+    def tracked_entries(self, base: str) -> dict[str, PathKind]:
+        listing = self._git("--no-replace-objects", "ls-tree", "-rtz", "--full-tree", base)
+        return {os.fsdecode(name): TREE_MODES[meta.split(b" ", 1)[0]]
+                for meta, _, name in (entry.partition(b"\t") for entry in listing.split(b"\0") if entry)}
 
     def tracked_path(self, base: str, path: str) -> PathKind | None:
         """What the commit tracks at the path, or None when repository_parts refuses it. A path under a tracked symlink or
@@ -863,7 +891,7 @@ class LiveWorkspace:
         fetched = os.fsdecode(self._git("rev-parse", "FETCH_HEAD")).strip()
         if fetched != head:
             raise WorkspaceError("PR head changed during fetch. Resume with a fresh observation.")
-        self._git("merge", "--ff-only", fetched)
+        self.fast_forward(fetched)
 
     def merge(self, head: str) -> list[str]:
         """Start merging head into the branch without committing, and name the files Git could not merge.
@@ -955,7 +983,8 @@ class LiveWorkspace:
                 == f"{' '.join(parents)}\n{redact(message)}".strip())
 
     def slice_history(self, base: str, head: str) -> list[tuple[str, str, str]]:
-        log = self._git("log", "--no-show-signature", "--reverse", "--first-parent", "--format=%H%x00%P%x00%(trailers:key=Foreman-Slice,valueonly,separator=%x1f)",
+        log = self._git("--no-replace-objects", "log", "--no-show-signature", "--reverse", "--first-parent",
+                        "--format=%H%x00%P%x00%(trailers:key=Foreman-Slice,valueonly,unfold,separator=%x1f)",
                         f"{base}..{head}", "--")
         rows: list[tuple[str, str, str]] = []
         for line in os.fsdecode(log).splitlines():
@@ -974,9 +1003,39 @@ class LiveWorkspace:
                 raise WorktreeInspectionFailed(f"Could not snapshot the candidate: {exc}.") from exc
         return os.fsdecode(self._git("--no-replace-objects", "rev-parse", f"{head}^{{tree}}")).strip()
 
+    def tree_entries(self, revision: str) -> dict[bytes, bytes]:
+        """Return exact Git paths and their mode/object entries."""
+        result: dict[bytes, bytes] = {}
+        for row in filter(None, self._git("--no-replace-objects", "ls-tree", "-rz", revision).split(b"\0")):
+            meta, path = row.split(b"\t", 1)
+            mode, _, oid = meta.split()
+            result[path] = mode + b" " + oid
+        return result
+
+    def write_tree(self, base: str, delta: bytes) -> str:
+        """Apply Git index entries without changing the checkout's index."""
+        with self._private_index() as index:
+            self._git("--no-replace-objects", "read-tree", base, environment=index)
+            self._git("update-index", "-z", "--index-info", input_paths=delta, environment=index)
+            return os.fsdecode(self._git("write-tree", environment=index)).strip()
+
+    def commit_tree(self, tree: str, parents: Sequence[str], message: str, *, stable: bool = False) -> str:
+        env = self._bot_identity() if not stable and credentials.configured else {}
+        if stable:
+            date = os.fsdecode(self._git("show", "-s", "--format=%ct", parents[0])).strip()
+            env = {f"GIT_{role}_{key}": value for role in ("AUTHOR", "COMMITTER") for key, value in
+                   (("NAME", "Foreman"), ("EMAIL", "foreman@localhost"), ("DATE", f"@{date} +0000"))}
+        return os.fsdecode(self._git("-c", "commit.gpgSign=false", "commit-tree", tree,
+                                     *(arg for parent in parents for arg in ("-p", parent)),
+                                     "-F", "-", input_paths=os.fsencode(message), environment=env)).strip()
+
+    def fast_forward(self, head: str) -> None:
+        self._git("merge", "--ff-only", head)
+
     def changed_files(self, base: str, tree: str) -> frozenset[str]:
         """The paths a tree adds, changes or deletes from a commit."""
-        before, after = changed_paths(self._git("--no-replace-objects", "diff-tree", "-r", "-z", "--name-status", base, tree, "--"))
+        before, after = changed_paths(self._git("--no-replace-objects", "diff-tree", "-r", "-z", "--no-renames", "--name-status",
+                                                base, tree, "--"))
         return before | after
 
     def changed_lines(self, base: str, tree: str) -> list[str]:
@@ -1054,17 +1113,23 @@ class LiveWorkspace:
         except (OSError, subprocess.SubprocessError, UnicodeError):
             raise WorktreeInspectionFailed("Cannot inspect origin transport. Repair the repository and resume.") from None
 
-    def push(self, branch: str, repo: str) -> None:
+    def push(self, branch: str, repo: str, *, head: CommitSHA | None = None) -> None:
         if credentials.configured:
             if repo != self.repo:
                 raise WorkspaceError("Push repository differs from the authorized run repository.")
         else:
             self._validate_remote(repo)
-        self._git(*push_command("origin", branch)[1:])
+        self._git(*push_command("origin", branch, head=head)[1:])
 
     def remote_head(self, branch: str) -> str | None:
-        observed = self._git("ls-remote", "origin", f"refs/heads/{redact(branch)}").split()
-        return os.fsdecode(observed[0]) if observed else None
+        ref = f"refs/heads/{redact(branch)}"
+        for line in os.fsdecode(self._git("ls-remote", "--refs", "origin", ref)).splitlines():
+            sha, _, name = line.partition("\t")
+            if not name or commit_sha(sha) is None:
+                raise WorktreeInspectionFailed(f"Git did not report a valid remote ref for {ref}.")
+            if name == ref:
+                return sha
+        return None
 
     def _review_base(self, base: str, head: str) -> str:
         if not (FULL_SHA.fullmatch(base) and FULL_SHA.fullmatch(head)):

@@ -73,6 +73,7 @@ Uses Workspace, Forge, dispatch.
 | implement.mutate | `src/foreman/steps/implement.py::mutate` | IM6 |
 | implement.commit | `src/foreman/steps/implement.py::commit` | IM4 |
 | implement.publish | `src/foreman/steps/implement.py::publish` | PU2 |
+| implement.lane_wave | `src/foreman/steps/implement.py::lane_wave` | IM23 |
 
 Baseline files [`src/foreman/delivery.py`](https://github.com/bookout-labs/tools/blob/b96293d6e6403e854097cb8c2c3d94afe747e286/src/foreman/delivery.py), [`src/foreman/workspace.py`](https://github.com/bookout-labs/tools/blob/b96293d6e6403e854097cb8c2c3d94afe747e286/src/foreman/workspace.py), [`src/foreman/check_output.py`](https://github.com/bookout-labs/tools/blob/b96293d6e6403e854097cb8c2c3d94afe747e286/src/foreman/check_output.py), [`src/foreman/github.py`](https://github.com/bookout-labs/tools/blob/b96293d6e6403e854097cb8c2c3d94afe747e286/src/foreman/github.py), [`src/foreman/stage_output.py`](https://github.com/bookout-labs/tools/blob/b96293d6e6403e854097cb8c2c3d94afe747e286/src/foreman/stage_output.py).
 

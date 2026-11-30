@@ -360,7 +360,12 @@ def implement_preparation(state: "DeliveryState", workspace: Workspace, forge: F
 
 
 def implementation_projection(state: "DeliveryState", workspace: Workspace) -> tuple["DeliveryState", ReviewContext | None]:
-    return {**state, "plan": only(state["plan"], active(workspace, state))}, None
+    from foreman.lane_workspace import LaneWorkspace
+
+    projected: DeliveryState = {**state, "plan": only(state["plan"], active(workspace, state))}
+    if isinstance(workspace, LaneWorkspace):
+        projected["run"] = state["run"].model_copy(update={"workspace": str(workspace.root)})
+    return projected, None
 
 
 def verify_preparation(state: "DeliveryState", workspace: Workspace, forge: Forge) -> Preparation:

@@ -16,7 +16,7 @@ from foreman.proof import MutationRecord
 from foreman.readiness import MergeState
 from foreman.skill_rules import SkillFailureReason
 from foreman.stage_output import (
-    AttemptRecord, DispatchPlanRecord, SpecTarget,
+    AttemptRecord, DispatchContinuation, DispatchPlanRecord, DispatchStage, Reservation, SpecTarget,
     PlanState as PlanState, ReviewState as ReviewState, VerifyState as VerifyState,
 )
 from foreman.workspace import BaseMerge, RelatedCheckout, WorkState as WorkState
@@ -89,11 +89,11 @@ class ChecksState(BaseModel, frozen=True, extra="forbid"):
                            failure_output=self.failure_output if self.verify in FAILED else "")
 
 
-SCHEMA_VERSION = 49
+SCHEMA_VERSION = 50
 
 
 def checkpoint_serializer() -> JsonPlusSerializer:
-    return JsonPlusSerializer(allowed_msgpack_modules=[Halt, MergeState, WorkState, BaseMerge, RelatedCheckout, RunState, StartSettings, ChecksState, PlanState, ReviewState, VerifyState])
+    return JsonPlusSerializer(allowed_msgpack_modules=[Halt, MergeState, WorkState, BaseMerge, RelatedCheckout, RunState, StartSettings, ChecksState, PlanState, ReviewState, VerifyState, LaneBuild])
 
 
 class CheckpointVersionError(ValueError):
@@ -147,6 +147,52 @@ class BuilderSession(TypedDict):
     fingerprint: str
 
 
+LaneStep = Literal["prepare", "tests", "edit", "mutate", "commit", "publish"]
+
+
+class LaneNext(BaseModel, frozen=True, extra="forbid"):
+    slice: int = 0
+    step: LaneStep = "prepare"
+
+
+class LaneHalt(BaseModel, frozen=True, extra="forbid"):
+    code: Halt
+    detail: str
+    # The reserving start's affected caps, when Ready must raise them.
+    max_tokens: int | None = None
+    max_budget_usd: str | None = None
+
+
+class LaneCursor(BaseModel, frozen=True, extra="forbid"):
+    next: LaneNext = LaneNext()
+    work: WorkState = WorkState()
+    checks: ChecksState = ChecksState()
+    model: str | None = None
+    builder_session: BuilderSession | None = None
+    dispatch: DispatchContinuation = {}
+    question: str = ""
+    halt: LaneHalt | None = None
+    accepted_receipts: dict[int, str] = {}
+
+
+class LaneCall(BaseModel, frozen=True, extra="forbid"):
+    stage: DispatchStage
+    reservation: Reservation
+    dispatch: DispatchContinuation
+    start: StartSettings
+
+
+class LaneTurn(BaseModel, frozen=True, extra="forbid"):
+    lane: str
+    step: LaneStep
+    call: LaneCall | None = None
+
+
+class LaneBuild(BaseModel, frozen=True, extra="forbid"):
+    cursors: dict[str, LaneCursor] = {}
+    wave: list[LaneTurn] = []
+
+
 class ScoreRecord(TypedDict):
     """One scorer's grade of the run's recorded work (target.yaml scorers): its label, None when no qualified model was
     available, the reason, the model, the dollars its calls reported outside the run's budget, and the escapes it saw."""
@@ -171,6 +217,7 @@ class DeliveryFields(TypedDict, total=False):
     steps: list[str]
     research: str
     work: WorkState
+    lane_build: LaneBuild
     implementation: str
     merge: MergeState
     human_question: str

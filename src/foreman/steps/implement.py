@@ -2,30 +2,31 @@
 
 from collections.abc import Callable
 import re
-import textwrap
 
 from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from foreman.check_output import CheckOutput, ReportUnreadable
-from foreman.config import family
-from foreman.dispatch import DISPATCH
-from foreman.github import ForgeError, PublishedPullRequest, reread_git
+from foreman.dispatch import DISPATCH, DispatchResult
+from foreman.lane_integration import commit_integration, prepare_integration, projection_failure
+from foreman.lane_wave import prepare_wave, run_wave
+from foreman.lanes import pinned_lanes
+from foreman.lane_workspace import LaneProof, slice_edit_problem
+from foreman.github import ForgeError
 from foreman.outcomes import Halt, stopped
 from foreman.proof import digest, needs_tests, protected_drift, recorded_batch_tests, red_proof, survived, weakened, weakened_paths
-from foreman.publication import publish_pr, push_branch
+from foreman.publication import commit_message, publish_delivery
 from foreman.redaction import redact
 from foreman.slices import active, batch, only, through
 from foreman.review_round import history
-from foreman.stage_output import ReviewState, VerifyState
+from foreman.stage_output import VerifyState
 from foreman.state import FAILED, DeliveryState, DeliveryUpdate
-from foreman.steps import StageInput, StageRun, follow, hand_fixes, human_stop
+from foreman.steps import StageInput, StageRun, follow, human_stop
 from foreman.workspace import (BaseMerge, ContainerUnavailable, ImplementationRejected, TimedOut, UnrecognizedCheckout, WorkState,
                                WorkspaceError, ended)
 
 HALTS = [Halt.dirty_worktree, Halt.env_unavailable, Halt.git_failed, Halt.implementation_rejected, Halt.failed_check_cap,
          Halt.publish_failed, Halt.publication_model_missing, Halt.publication_unreconciled, Halt.base_check_failed, Halt.base_protected_changed]
-COAUTHOR_EMAILS = {"gpt": "noreply@openai.com", "claude": "noreply@anthropic.com", "grok": "noreply@x.ai"}
 VERDICTS = {"edit": ({"pass": "checked", "weakened": "checks_weakened"}, "check_failed"),
             "mutate": ({"survived": "mutation_survived"}, "mutations_caught")}
 def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
@@ -60,6 +61,15 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         if large and work.branch and not work.repair_head and (before.branch, before.head) != (branch, pinned):
             return stopped(Halt.dirty_worktree, "The parent checkout is not at the confirmed head. It is preserved.")
         workspace.create_branch(branch, target.base_branch, pinned=pinned)
+        if large and not published and (plan := pinned_lanes(workspace, state)) is not None:
+            from foreman.lane_steps import lane_steps
+
+            parent = WorkState(branch=branch, base=target.base_branch)
+            state = {**state, "work": parent}
+            build = state.get("lane_build")
+            if build is not None and all(build.cursors[lane.id].next.slice == len(lane.slices) for lane in plan.lanes):
+                return prepare_integration(state, run, plan)
+            return {"work": parent, **prepare_wave(state, run, plan, lane_steps(run, plan, branch))}
         if work.repair_head:
             workspace.refresh(branch, work.repair_head)
         workspace.prepare_container(base=target.base_sha, log=run.check_log)
@@ -119,10 +129,11 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     return {"work": attempt, "checks": cleared}
 
 
-def tests(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
+def tests(state: DeliveryState, run: StageRun, *, receipt: DispatchResult | None = None,
+          lane: LaneProof | None = None) -> DeliveryUpdate:
     """A verifier-role worker writes acceptance tests, and plain code proves the check collects them and they fail (IM5)."""
     assert "work" in state
-    receipt = run.call(DISPATCH, "implement_tests", state)
+    receipt = receipt if receipt is not None else run.call(DISPATCH, "implement_tests", state)
     update = run.apply("implement_tests", state, receipt)
     if halt := update.get("halt"):
         return {**update, "stop": halt}
@@ -136,12 +147,14 @@ def tests(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         base = work.base_merge.head if work.base_merge else state["run"].base_sha
         child = active(workspace, state)
         weakness = weakened_paths(workspace, prior if child else checks, workspace.changed_files(base, workspace.tree(None)))
+        if lane:
+            weakness = slice_edit_problem(workspace, lane.item, work.attempt_head, workspace.tree(None), prior, lane.prior.paths)
         evidence = weakness
         if not weakness:
             try:
                 checked = workspace.check(base=state["run"].base_sha, log=output)
                 evidence = red_proof(workspace, state, checked, receipt["output"], run.dispatch("implement", state, "").journal,
-                                     child=child, log=run.check_log)
+                                     child=child, log=run.check_log, visible=lane.prior.declarations if lane else None)
             except ReportUnreadable as exc:
                 evidence = str(exc)
     except (ContainerUnavailable, WorkspaceError) as exc:
@@ -161,7 +174,8 @@ def tests(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     return {**update, "work": work, "checks": checks}
 
 
-def edit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
+def edit(state: DeliveryState, run: StageRun, *, receipt: DispatchResult | None = None,
+         lane: LaneProof | None = None) -> DeliveryUpdate:
     assert "work" in state
     work, checks = state["work"], state["checks"]
     workspace = run.workspace
@@ -174,13 +188,19 @@ def edit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     if not work.built or checks.verify in FAILED:
         try:
             # The builder's call finds the run's container, built again if a check ended at its limit removed it.
-            workspace.prepare_container(base=state["run"].base_sha, log=run.check_log)
+            if receipt is None:
+                workspace.prepare_container(base=state["run"].base_sha, log=run.check_log)
         except ContainerUnavailable as exc:
             return finish(stopped(Halt.env_unavailable, str(exc)))
         except WorkspaceError as exc:
             return finish(stopped(Halt.git_failed, str(exc)))
-        scope: list[object] = [state["run"].issue, work.attempt_head]
-        consulted, owned = run.consult(DISPATCH, "implement", state, lambda _: scope, owned=work.owned)
+        if receipt is not None:
+            consulted, owned = run.apply("implement", state, receipt), receipt.get("fingerprint", work.owned)
+            if consulted.get("human_question"):
+                return {**consulted, "work": work.model_copy(update={"owned": owned})}
+        else:
+            scope: list[object] = [state["run"].issue, work.attempt_head]
+            consulted, owned = run.consult(DISPATCH, "implement", state, lambda _: scope, owned=work.owned)
         update.update(consulted)
         checks = update.get("checks", checks)
         if update.get("stop") == "no_change":
@@ -204,7 +224,7 @@ def edit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             work = work.model_copy(update={"candidate": candidate})
         if candidate is None:
             candidate = workspace.reconcile(work.attempt_head, work.branch, work.base,
-                                            base=work.base_merge.head if work.base_merge else None)
+                                            base=work.attempt_head if lane else work.base_merge.head if work.base_merge else None)
             candidate = {"tree": workspace.tree(work.head_sha)} if work.head_sha else candidate
             if candidate is None:
                 # The builder returned edits that are gone, so a resumed edit asks the builder again.
@@ -215,9 +235,10 @@ def edit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         tree = workspace.tree(None)
         if tree != candidate["tree"]:
             return finish(stopped(Halt.dirty_worktree, "The edits changed after reconciliation. They are preserved."))
-        base = work.base_merge.head if work.base_merge else state["run"].base_sha
+        base = work.attempt_head if lane else work.base_merge.head if work.base_merge else state["run"].base_sha
         changed = workspace.changed_files(base, tree)
-        weakness = weakened_paths(workspace, checks, changed, state["plan"])
+        weakness = (slice_edit_problem(workspace, lane.item, work.attempt_head, tree, checks, lane.prior.paths)
+                    if lane else weakened_paths(workspace, checks, changed, state["plan"]))
         if not weakness and checks.verify == "pass" and checks.checked_tree == tree:
             return finish({})
         output = CheckOutput(run.check_log)
@@ -237,8 +258,12 @@ def edit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                 stable = workspace.tree(None) == tree
                 if exit_code == 0 and stable:
                     proof = through(state["plan"], active(workspace, state))
+                    declarations = lane.current if lane else recorded_batch_tests(state, dispatch.journal, proof)
                     weakness = weakened(workspace, checks, proof, changed, evidence,
-                                        recorded_batch_tests(state, dispatch.journal, proof))
+                                        declarations, lane.prior.declarations if lane else None)
+                    if not weakness and not lane and "lane_build" in state and (plan := pinned_lanes(workspace, state)):
+                        weakness = projection_failure(workspace, plan, state["run"].base_sha, tree, output)
+                        stable = workspace.tree(None) == tree
             work = work.model_copy(update={"owned": before if stable else dispatch.fingerprint(checked)})
     except UnrecognizedCheckout as exc:
         return finish(stopped(Halt.dirty_worktree, str(exc)))
@@ -263,10 +288,10 @@ def edit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     return finish({})
 
 
-def mutate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
+def mutate(state: DeliveryState, run: StageRun, *, attempt_parent: str | None = None) -> DeliveryUpdate:
     """Plain code flips a capped sample of the checked tree's changed lines, and a mutation no test notices returns to edit (IM6)."""
     try:
-        checks = survived(run.workspace, state, output=CheckOutput(run.check_log))
+        checks = survived(run.workspace, state, output=CheckOutput(run.check_log), attempt_parent=attempt_parent)
     except (ContainerUnavailable, WorkspaceError) as exc:
         return stopped(Halt.env_unavailable if isinstance(exc, ContainerUnavailable) else Halt.git_failed, str(exc))
     if checks.verify == "survived" and checks.verify_failures >= run.max_rounds:
@@ -278,12 +303,15 @@ def mutate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
 def commit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     assert "work" in state
     work, checks = state["work"], state["checks"]
-    title = redact(state['plan'].build_title(state['run'].request))
-    subject = f"{state['run'].issue or '<issue>'}: {' '.join(title.split())}"
+    if "lane_build" in state and not work.published_head:
+        try:
+            return commit_integration(state, run)
+        except WorkspaceError as exc:
+            return stopped(Halt.git_failed, str(exc))
     model = state.get("models_used", {}).get("implement")
     if not model:
         return stopped(Halt.publication_model_missing, "Publication needs the implement model.")
-    message = f"{textwrap.shorten(subject, width=72, placeholder='')}\n\nCo-Authored-By: {redact(model)} <{COAUTHOR_EMAILS[family(model)]}>"
+    message = commit_message(state, model)
     workspace = run.workspace
     try:
         child = active(workspace, state)
@@ -316,63 +344,16 @@ def commit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             "checks": checks.model_copy(update={"verified_head": observed.head})}
 
 
+def lane_wave(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
+    from foreman.lane_steps import lane_steps
+
+    plan = pinned_lanes(run.workspace, state)
+    assert plan is not None and "work" in state
+    return run_wave(state, run, plan, lane_steps(run, plan, state["work"].branch))
+
+
 def publish(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
-    assert "work" in state
-    work, checks, target = state["work"], state["checks"], state["run"]
-    branch, base, head, repo = work.branch, work.base, work.head_sha, target.repo
-    assert head
-    workspace, forge = run.workspace, run.forge
-
-    references = [f"Closes #{issue}" for issue in [target.issue or "<issue>", *state["plan"].batch_issues]]
-
-    def owned(pr: PublishedPullRequest | None) -> bool:
-        return (pr is not None and pr.state == "OPEN" and not pr.isCrossRepository and pr.headRefName == branch
-                and pr.baseRefName == base and all(reference in pr.body.splitlines() for reference in references))
-
-    def read_pr() -> PublishedPullRequest | None:
-        return forge.pull_request_for(repo, branch)
-
-    try:
-        local = workspace.inspect()
-    except WorkspaceError as exc:
-        return stopped(Halt.git_failed, str(exc))
-    if not local.clean or local.branch != branch or local.head != head:
-        return stopped(Halt.dirty_worktree, f"The checkout differs from the checked commit {head} on {branch}. It is preserved.")
-    if checks.verified_head != head:
-        return stopped(Halt.publish_failed, "Restore the clean delivery branch at its checked commit before publishing.")
-    try:
-        # A write from an interrupted attempt may have landed, so an unreadable observation stays unresolved.
-        child = active(workspace, state)
-        remote = reread_git(lambda: workspace.remote_head(branch))
-        if child and remote not in {head, work.published_head}:
-            return stopped(Halt.publish_failed, f"The remote branch is at {remote}, outside the confirmed slice prefix. It is preserved.")
-        # The attempt parent and its ancestors fast-forward. Any other remote head moved.
-        moved = remote is not None and remote not in {work.attempt_head, head} and not workspace.contains_commit(head, remote)
-        pr = read_pr() if moved else None
-    except (WorkspaceError, ForgeError) as exc:
-        return stopped(Halt.publication_unreconciled, f"The remote branch or pull request could not be read ({exc}).")
-    if moved:
-        if not owned(pr) or pr is None or pr.headRefOid != remote:
-            return stopped(Halt.publish_failed, f"The remote branch moved to {remote}, which this run does not own. "
-                           "It is preserved and never force-pushed.")
-        # Someone advanced the owned PR. Start a new attempt on its head without prior check or review authority.
-        try:
-            merge = hand_fixes(state.get("merge"), forge, repo, head, pr.headRefOid)
-            workspace.uncommit(work.attempt_head)
-        except (WorkspaceError, ForgeError) as exc:
-            return stopped(Halt.git_failed, str(exc))
-        review = state["review"]
-        return {"work": work.moved_to(remote), "checks": checks.for_attempt(), "merge": merge,
-                "review": ReviewState(review_findings=review.review_findings, settled_rulings=review.settled_rulings,
-                                      review_run_id=review.review_run_id)}
-    if failure := push_branch(workspace, repo, branch, remote, head, confirm=child is not None):
-        return failure
-    if child and child != state["plan"].batch_issues[-1]:
-        return {"work": WorkState(branch=branch, base=base, published_head=head)}
-    result = publish_pr(state, run, references, owned, read_pr)
-    if child or not result:
-        result["work"] = work.model_copy(update={"published_head": head})
-    return result
+    return publish_delivery(state, run)
 
 
 def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, StageInput, DeliveryState]:
@@ -389,8 +370,13 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
                 if work.repair_head or not work.published_head:
                     return "owned_head_moved"
                 return "published" if work.head_sha else "slice_published"
-            if step == "prepare" and state.get("stop") == "cancelled":
+            if step in {"prepare", "lane_wave"} and state.get("stop") == "cancelled":
                 return "cancelled"
+            if step == "lane_wave":
+                return "lanes_advanced"
+            work = state.get("work", WorkState())
+            if step == "prepare" and "lane_build" in state and not work.published_head:
+                return "integration_checked" if work.attempt_head else "lanes_ready"
             checks = state["checks"]
             if step == "tests":
                 return "tests_accepted" if not checks.failure_output and checks.accepted_digest else "tests_rejected"
@@ -404,12 +390,15 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
     declarations = {"halts": [halt.value for halt in HALTS], "retries": {"failed_checks": "src/foreman/models.toml#max_review_rounds"}}
     graph = (StateGraph[DeliveryState, None, StageInput, DeliveryState](DeliveryState, input_schema=StageInput, output_schema=DeliveryState)
             .add_node("prepare", run.bind(prepare))
+            .add_node("lane_wave", run.bind(lane_wave))
             .add_node("tests", run.bind(tests, reconcile=run.reconcile_attempt))
             .add_node("edit", run.bind(edit, reconcile=run.reconcile_attempt))
             .add_node("mutate", run.bind(mutate))
             .add_node("commit", run.bind(commit))
             .add_node("publish", run.bind(publish))
-            .add_conditional_edges("prepare", after("prepare"), {"needs_tests": "tests", "prepared": "edit", "cancelled": END, "halted": END})
+            .add_conditional_edges("prepare", after("prepare"), {"needs_tests": "tests", "prepared": "edit", "cancelled": END,
+                                                              "halted": END, "lanes_ready": "lane_wave", "integration_checked": "commit"})
+            .add_conditional_edges("lane_wave", after("lane_wave"), {"lanes_advanced": "prepare", "halted": END, "cancelled": END})
             .add_conditional_edges("tests", after("tests"), {"tests_accepted": "edit", "tests_rejected": "tests", "halted": END})
             .add_conditional_edges("edit", after("edit"), {"checked": "mutate", "check_failed": "edit", "checks_weakened": "edit",
                                                            "no_change": END, "cancelled": END, "halted": END})

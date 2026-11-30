@@ -3,20 +3,34 @@
 from collections.abc import Callable
 from html import escape
 from subprocess import TimeoutExpired
+import textwrap
 from typing import TYPE_CHECKING
 
+from foreman.config import family
 from foreman.finding import describe_weight
 from foreman.github import ForgeError, PublishedPullRequest, reread_git
 from foreman.github_http import observe_write
 from foreman.outcomes import Halt, stopped
 from foreman.pr_explanation import explanation, managed_section, replace_section
 from foreman.redaction import redact
+from foreman.slices import active
 from foreman.spec_check import SpecHistory
-from foreman.workspace import Workspace, WorkspaceError
+from foreman.stage_output import ReviewState
+from foreman.steps import hand_fixes
+from foreman.workspace import Workspace, WorkspaceError, WorkState
 
 if TYPE_CHECKING:
     from foreman.state import DeliveryState, DeliveryUpdate
     from foreman.steps import StageRun
+
+
+COAUTHOR_EMAILS = {"gpt": "noreply@openai.com", "claude": "noreply@anthropic.com", "grok": "noreply@x.ai"}
+
+
+def commit_message(state: "DeliveryState", model: str) -> str:
+    title = redact(state['plan'].build_title(state['run'].request))
+    subject = f"{state['run'].issue or '<issue>'}: {' '.join(title.split())}"
+    return f"{textwrap.shorten(subject, width=72, placeholder='')}\n\nCo-Authored-By: {redact(model)} <{COAUTHOR_EMAILS[family(model)]}>"
 
 
 def publish_pr(state: "DeliveryState", run: "StageRun", references: list[str],
@@ -106,3 +120,63 @@ def push_branch(workspace: Workspace, repo: str, branch: str, remote: str | None
         if remote != head:
             return stopped(Halt.publication_unreconciled, f"GitHub does not show the checked head {head}.")
     return {}
+
+
+def publish_delivery(state: "DeliveryState", run: "StageRun") -> "DeliveryUpdate":
+    assert "work" in state
+    work, checks, target = state["work"], state["checks"], state["run"]
+    branch, base, head, repo = work.branch, work.base, work.head_sha, target.repo
+    assert head
+    workspace, forge = run.workspace, run.forge
+
+    references = [f"Closes #{issue}" for issue in [target.issue or "<issue>", *state["plan"].batch_issues]]
+
+    def owned(pr: PublishedPullRequest | None) -> bool:
+        return (pr is not None and pr.state == "OPEN" and not pr.isCrossRepository and pr.headRefName == branch
+                and pr.baseRefName == base and all(reference in pr.body.splitlines() for reference in references))
+
+    def read_pr() -> PublishedPullRequest | None:
+        return forge.pull_request_for(repo, branch)
+
+    try:
+        local = workspace.inspect()
+    except WorkspaceError as exc:
+        return stopped(Halt.git_failed, str(exc))
+    if not local.clean or local.branch != branch or local.head != head:
+        return stopped(Halt.dirty_worktree, f"The checkout differs from the checked commit {head} on {branch}. It is preserved.")
+    if checks.verified_head != head:
+        return stopped(Halt.publish_failed, "Restore the clean delivery branch at its checked commit before publishing.")
+    try:
+        # A write from an interrupted attempt may have landed, so an unreadable observation stays unresolved.
+        child = active(workspace, state)
+        remote = reread_git(lambda: workspace.remote_head(branch))
+        integration = "lane_build" in state and not work.published_head
+        if (child or integration) and remote not in {head, work.published_head}:
+            return stopped(Halt.publish_failed, f"The remote branch is at {remote}, outside the confirmed slice prefix. It is preserved.")
+        # The attempt parent and its ancestors fast-forward. Any other remote head moved.
+        moved = remote is not None and remote not in {work.attempt_head, head} and not workspace.contains_commit(head, remote)
+        pr = read_pr() if moved else None
+    except (WorkspaceError, ForgeError) as exc:
+        return stopped(Halt.publication_unreconciled, f"The remote branch or pull request could not be read ({exc}).")
+    if moved:
+        if not owned(pr) or pr is None or pr.headRefOid != remote:
+            return stopped(Halt.publish_failed, f"The remote branch moved to {remote}, which this run does not own. "
+                           "It is preserved and never force-pushed.")
+        # Someone advanced the owned PR. Start a new attempt on its head without prior check or review authority.
+        try:
+            merge = hand_fixes(state.get("merge"), forge, repo, head, pr.headRefOid)
+            workspace.uncommit(work.attempt_head)
+        except (WorkspaceError, ForgeError) as exc:
+            return stopped(Halt.git_failed, str(exc))
+        review = state["review"]
+        return {"work": work.moved_to(remote), "checks": checks.for_attempt(), "merge": merge,
+                "review": ReviewState(review_findings=review.review_findings, settled_rulings=review.settled_rulings,
+                                      review_run_id=review.review_run_id)}
+    if failure := push_branch(workspace, repo, branch, remote, head, confirm=child is not None or integration):
+        return failure
+    if child and child != state["plan"].batch_issues[-1]:
+        return {"work": WorkState(branch=branch, base=base, published_head=head)}
+    result = publish_pr(state, run, references, owned, read_pr)
+    if child or not result:
+        result["work"] = work.model_copy(update={"published_head": head})
+    return result

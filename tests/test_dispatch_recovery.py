@@ -743,7 +743,7 @@ class BuilderSessionTests(PublicationFixture):
                 failed, builds = [], []
 
                 def inspect(run, tree=None):
-                    if run.edits and not failed and sys._getframe(1).f_code.co_name == "reconcile":
+                    if run.edits and not failed and sys._getframe(1).f_code.co_name == "settle":
                         failed.append(True)
                         raise WorkspaceError("The index is locked.")
                     return original(run, tree)

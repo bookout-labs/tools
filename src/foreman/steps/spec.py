@@ -16,6 +16,7 @@ from foreman.dispatch import DISPATCH
 from foreman.github import (BATCH_CHILD, READY_LABEL, RUN_LABELS, ForgeError, PublicationReadFailed, find_or_create_issue,
                             marked, render_slice_body, run_label)
 from foreman.github_http import observe_write
+from foreman.lanes import resolve_lanes
 from foreman.outcomes import Halt, stopped
 from foreman.spec_check import SpecHistory
 from foreman.stage_output import (
@@ -25,7 +26,7 @@ from foreman.stage_output import (
 from foreman.stages import check_assumptions, check_files, check_proofs, clean_slices, reject_candidate
 from foreman.state import ChecksState, DeliveryState, DeliveryUpdate
 from foreman.steps import StageInput, StageRun, cancel, human_stop
-from foreman.workspace import LargePlan, WorkspaceError
+from foreman.workspace import LargePlan, LargePlanIndex, WorkspaceError
 
 HALTS = [Halt.invalid_output, Halt.spec_cap, Halt.git_failed, Halt.publication_unreconciled]
 Observed = TypeVar("Observed")
@@ -73,6 +74,7 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     if any((scope := item.get("repository")) and scope.lower() != repo for item in pending):
         return stopped(Halt.invalid_output, "foreign_repository: slice scope differs from the admitted repository.")
 
+    index: LargePlanIndex | None = None
     try:
         items = [parse_output(StoredSlice, item) for item in pending]
         selection = LargePlan.from_request(state["run"].request)
@@ -80,6 +82,8 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             return stopped(Halt.invalid_output, "A large plan needs at least two feature slices. Complete protected prerequisites before admission.")
         check_proofs(items, plan.work_kind)
         check_assumptions(items, assumptions, state.get("related", []))
+        if selection:
+            index = selection.read(run.workspace, base)
         if supplied and plan.issue_kind == "slice":
             # A filed slice's files are checked in the pinned tree, and it keeps its stored record. Admit owns its blockers.
             check_files(items, run.workspace, base, verify_skill)
@@ -87,25 +91,34 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         else:
             slices = clean_slices(items, run.workspace, base, verify_skill)
     except InvalidSlicePlan as exc:
+        if index is not None and len(index.get("lanes", [])) > 1 and exc.reason["kind"] == "file_path":
+            return stopped(Halt.invalid_output, str(exc))
         return reject_candidate(plan, spec_digest([target, plan.spec, plan.work_kind, pending, plan.assumptions]), str(exc),
                                 run.max_rounds, exc.reason)
     except InvalidOutput as exc:
         return stopped(Halt.invalid_output, str(exc))
     except WorkspaceError as exc:
         return stopped(Halt.git_failed, str(exc))
-    if selection:
+    if selection and index is not None:
+        assignments = index.get("lanes", [])
         try:
-            index = selection.read(run.workspace, base)
             indexed = run.workspace.tracked_file(selection.drawing, index["slices"])
             assert indexed is not None
-            expected = clean_slices(TypeAdapter(list[StoredSlice]).validate_python(yaml.safe_load(indexed)), run.workspace, base, verify_skill)
-        except (InvalidOutput, InvalidSlicePlan, UnicodeError, yaml.YAMLError, ValidationError) as exc:
+            pinned = TypeAdapter(list[StoredSlice]).validate_python(yaml.safe_load(indexed))
+            if len(assignments) > 1 and (missing := [item.title for item in pinned if "files" not in item.model_fields_set]):
+                raise InvalidOutput("Declare exact files for " + ", ".join(missing) + ".")
+            expected = clean_slices(pinned, run.workspace, base, verify_skill)
+            resolve_lanes(index, expected, run.workspace, base, verify_skill)
+        except (InvalidOutput, UnicodeError, yaml.YAMLError, ValidationError) as exc:
             return stopped(Halt.invalid_output, f"Correct the slices in the pinned plan index: {exc}")
         except WorkspaceError as exc:
             return stopped(Halt.git_failed, str(exc))
         if expected != slices:
             return reject_candidate(plan, spec_digest([target, plan.spec, pending]), "Use the exact slices in the pinned plan index.",
                                     run.max_rounds)
+        if len(assignments) == 1:
+            by_title = {item["title"]: item for item in slices}
+            slices = [by_title[title] for title in assignments[0].slices]
     stage = "triage" if supplied else "spec"
     model = state.get("models_used", {}).get(stage)
     provenance = pending[0].get("provenance") if supplied else None
@@ -252,7 +265,8 @@ def file_children(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     if batch:
         rulings = [*history.rulings_for(*plan.slices), *answers]
         review = state["review"].model_copy(update={"settled_rulings": [ruling.record() for ruling in rulings]})
-        return {"plan": plan.model_copy(update={"batch_issues": list(numbers.values())}), "review": review}
+        return {"plan": plan.model_copy(update={"batch_issues": [numbers[item["title"]] for item in plan.slices]}),
+                "review": review}
     return {"stop": "children_filed", "released": [f"{repo}#{number}" for number in released]}
 
 

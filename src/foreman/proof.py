@@ -70,10 +70,14 @@ def recorded_batch_tests(state: "DeliveryState", journal: "AttemptJournal | None
     labels = {label for label, criterion in plan.build_criteria()
               if criterion["proof"]["kind"] in {"test", "contract"} and not label.startswith(f"#{exclude} ")}
     declarations: dict[str, str] = {}
+    build = state.get("lane_build")
+    accepted = {receipt for cursor in build.cursors.values() for receipt in cursor.accepted_receipts.values()} if build else None
     for entry in reversed(state.get("attempts", [])):
         if not labels:
             break
         if entry["stage"] != "implement_tests" or entry["outcome"] != "ran" or (attempt_id := entry.get("attempt_id")) is None:
+            continue
+        if accepted is not None and attempt_id not in accepted:
             continue
         receipt = journal.read(attempt_id)
         if isinstance(receipt, bool):
@@ -104,7 +108,7 @@ def rejected(base: TestReport, current: TestReport, reports: Sequence[str],
 
 
 def red_proof(workspace: "Workspace", state: "DeliveryState", checked: CheckEvidence, output: object, journal: "AttemptJournal | None",
-              *, child: int | None, log: "CheckLog | None") -> str:
+              *, child: int | None, log: "CheckLog | None", visible: Mapping[str, str] | None = None) -> str:
     assert "work" in state
     checks, plan, work, admitted = state["checks"], state["plan"], state["work"], state["run"].base_sha
     baseline = checks.base_tests
@@ -115,12 +119,12 @@ def red_proof(workspace: "Workspace", state: "DeliveryState", checked: CheckEvid
         paths = workspace.changed_files(work.attempt_head, workspace.tree(None))
         if outside := sorted(paths.difference(test.path for test in declared.tests)):
             return "The test writer changed files outside its acceptance proof: " + ", ".join(outside)
-        if work.attempt_head != admitted:
+        if visible is None and work.attempt_head != admitted:
             parent = workspace.check(base=admitted, commit=work.attempt_head, log=log)
             if parent.exit:
                 return f"The repository check did not pass at slice attempt parent {work.attempt_head}."
             baseline = parent.report()
-        prior = recorded_batch_tests(state, journal, through(plan, child), exclude=child)
+        prior = recorded_batch_tests(state, journal, through(plan, child), exclude=child) if visible is None else visible
     return rejected(baseline, checked.report(), checks.test_report, batch_tests(output) if plan.batch_issues else None, prior)
 
 
@@ -203,7 +207,7 @@ def standing(claims: Mapping[str, str], findings: Sequence[FindingRecord]) -> di
     return {mutation: reason for mutation, reason in claims.items() if not any(names_mutation(finding, mutation) for finding in findings)}
 
 
-def survived(workspace: "Workspace", state: "DeliveryState", *, output: CheckOutput) -> "ChecksState":
+def survived(workspace: "Workspace", state: "DeliveryState", *, output: CheckOutput, attempt_parent: str | None = None) -> "ChecksState":
     """The checks after the mutation sample, with each mutation no test notices as the failure evidence (item 15, IM6).
 
     The sample is up to sample_cap of the lines the checked tree changes from the base outside test files, spread evenly over
@@ -216,7 +220,8 @@ def survived(workspace: "Workspace", state: "DeliveryState", *, output: CheckOut
     checks = checks.model_copy(update={"equivalent_mutations": standing(checks.equivalent_mutations, state["review"].findings)})
     # A revert restores code from before its merge commit, so the sample takes none of its lines.
     reverting = (state["plan"].slice or {}).get("kind") == "revert"
-    changed = [] if reverting else [line for line in workspace.changed_lines(work.base_merge.head if work.base_merge else pinned, checks.checked_tree)
+    baseline = attempt_parent or (work.base_merge.head if work.base_merge else pinned)
+    changed = [] if reverting else [line for line in workspace.changed_lines(baseline, checks.checked_tree)
                                     if not is_test_file(line.rpartition(":")[0])]
     cap = checks.sample_cap
     lines = [changed[index * len(changed) // cap] for index in range(cap)] if len(changed) > cap else changed

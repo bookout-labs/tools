@@ -41,6 +41,7 @@ intake:
     The next budget run keeps the admitted request, drawing, candidate, base and related repository pins, filed child issues and dependency order, saved answers, branch and checkout, verified slice progress, accepted tests, attempts and charges, failed-check count, and review history. It keeps the blocked call's continuation, including a pending repair or weighing turn. It resumes the saved step. It does not rerun Spec, refile children, or ask for drawing approval again.
     A complete answer that reaches a cap is still reconciled and adopted. Continue any unpaid work on its normal route, including checking, committing, pushing and reporting a completed slice. If the next paid call cannot be reserved, the status comment names the blocked step and tells the coordinator to add Ready to the parent to start the next budget run. An unfinished slice stays in the owned checkout and has no published lane head.
     A cut-off call, a provider's own budget-exhausted result, or a charge based on unknown usage keeps the existing recovery rule. When that rule requires raising a blocking cap, adding Ready alone does not renew the allowance. Other resumes and wakes keep the current budget start.
+    Ready after an eligible parallel reservation halt writes the new `budget_attempt_offset` and schedules the saved Implement continuation in the same checkpoint update. The offset is the count of all settled attempts, including sibling attempts. It preserves every lane cursor, approved pin, receipt and confirmed head. A duplicate Ready or an interrupted restart cannot renew that allowance twice. An ordinary recovery or an answer to an Implement question keeps the budget offset.
   settings: >-
     Works for organization and personal repositories (D6). A Project board is an optional view. An organization board
     can collect labeled issues with GitHub's built-in auto-add workflow.
@@ -220,8 +221,7 @@ rules:
     Use the named proof when it can run. If it cannot run, record the blocker. An alternative counts when its observed results cover the same criterion at the same candidate revision or published head, with the same relevant inputs, assertions, and boundaries. An exact-head repository test can prove the same observable behavior when it exercises that behavior through the required boundary. When no single capture can run, combine captures only if each covers a named part of the claim and the captures establish that their parts meet at the same interface. Name each command or action, its revision and relevant environment, what it observed, and any remaining gap. A failed assertion is a failure. A skipped, declined or unexecuted action supplies no observation. Use ordinary permissions and retain the original blocker. Required repository checks, protected files, production confirmation and real contract boundaries keep their own rules.
   reporting: >-
     Each run keeps one run report, and the issue's status comment holds the report of the issue's latest run. Any reader of the issue sees the same record, on any machine. The report gives the repository and issue, the blueprint version, the stage and step the run is in or stopped at, the steps taken in order, each worker call, the run's spend against its caps in dollars and in tokens, as dispatch charged them against each cap, the skill pins and the rounds used. The rounds used are the plan revisions, the failed checks and the blocking rounds, each the count its stage compares with max_review_rounds, since the run's last start. The worker calls are one table with one row for each attempt dispatch recorded, in order, and seven columns in this order: stage, step, model, skills, outcome, tokens, dollars. A call under way is one whose reservation dispatch has saved and whose result it has not recorded. Its row comes from that reservation and shows running as its outcome and no tokens or dollars. A call that was sent and left no result shows interrupted as its outcome once dispatch has charged it at the run's next start, with the worst case it was charged as its tokens and dollars. When a stop ends an interrupted run instead, that call is never charged, because the run spends nothing more, and its row shows interrupted with unknown for its tokens and dollars. A reservation that was never sent has no row once its run has ended, because no call was made. An answer that did not report a figure dispatch counts shows its own outcome, with the worst case it was charged in place of that figure. A skill is named by its ref and its repository, and a target repository's skill by its path in that repository. It is never named by a path on the Foreman host. The report holds only what Foreman's own code names or counts: repository and issue, stage, step, model and skill names, typed outcomes, pins, numbers and links that Foreman builds from GitHub's own numbers and SHAs. It holds no text that a CLI, a provider, a worker or a person wrote and no path on the Foreman host. That rule is the run report's. Above the report the comment shows the run's state as the rest of the drawing gives it: a halt's name and evidence, a gate's question with its reply marker, and what Ready will do. A halt's evidence may name the checkout and quote what a command or a CLI answered. Every write of the comment is a whole rewrite from the checkpoint. The comment carries Foreman's status marker, and every write finds the comment by that marker first, so a write that landed unseen is adopted and never made twice. That lookup is the only read a write makes of the comment, and nothing in the new text is taken from the text GitHub holds. Once a run is admitted, the runner rewrites the report when a stage's step starts, when a worker call starts, when a worker call ends, when the run stops running, whatever stopped it, when a stop is recorded as too late, and when a score or an escape is recorded on the issue's latest run. When a wake makes a run waiting in merge read GitHub again, that read is no step start: the step the run waits in is still the step under way. The report is rewritten only when that read starts another step, routes the run out of merge, pauses it at merge's gate, or ends or halts it. A wake that leaves the run in the same wait writes nothing (ME14). When a stage is entered, at a start, at a resume or in the course of a run, the first rewrite comes after the stop read that entry makes, whichever step makes it, so nothing is written before that read (rules.gates.continuation). So the stage and step facts name the step under way, or the step where the run stopped. A new run's first rewrite comes when admit has admitted the issue. Until then there is no run to report. Admit's not_ready replaces the comment as the runner's does, with the same first line. A halt before admission is shown with its name and evidence under the Ready label the issue keeps. Neither carries a run report. A new run's first rewrite replaces the report of an earlier run on the same issue, which stays readable in the comment's edit history on GitHub. A rewrite that GitHub refuses or does not answer changes nothing in the run, and the next rewrite carries the whole report. The report's lines have fixed forms. A fact is one line, a name, a colon and a value, and the stage and step facts are "Stage:" and "Step:" followed by the drawing's own stage and step names. Beyond the skills it names, the report records no file a worker read (item 16). Foreman records each escape on the run (item 21): a hand fix, a revert or a failed production check, with its evidence and the change that closed it. The report lists each escape by its kind with a link to its evidence on GitHub, the commit, the comment or the regression issue, and copies none of that evidence's text. The report also lists each scorer's spend, kept apart from the run's budget. Unsupported metrics are unknown. At a start, the runner's not_ready or git_failed report replaces the comment as intake.policy says and carries no run report. The run's report returns with the next rewrite. On a wake, the runner's git_failed report goes above the run's state and report, which that write takes from the checkpoint like any other, as rules.gates.continuation says. The next rewrite drops the git_failed report.
-    After each confirmed slice push, rewrite the parent issue's existing status comment with the child issue number, parent branch and full commit SHA linked to that commit on GitHub. Include every confirmed slice in dependency order, including those from earlier budget runs. Build the rows from the checked slice prefix through the last confirmed head. Each row names the commit produced for that slice. Advancing the branch or pushing the combined fix does not replace an earlier row's SHA.
-    Attempt the rewrite after saving the confirmed push and before dispatching the next slice. A failed status rewrite follows the existing reporting rule. The next rewrite includes the full confirmed prefix. The parent comment shows the active budget's charge against its caps and retains the earlier attempt rows. A lane head is available for another repository to pin. It carries no merge authorization and does not release dependents.
+    After saving a confirmed slice push, attempt to rewrite the single parent status comment before dispatching a step that consumes that head. List confirmed slices in the cleared candidate’s dependency order with the child number, lane branch and full commit SHA. Later rewrites retain every confirmed row, including rows from earlier budget runs. Show each outstanding paid call with its lane and child using the existing attempt table. A status write failure follows the existing reporting rule. Dependencies inside the plan use confirmed checkpoint and Git evidence. A published SHA grants no merge authorization and triggers no cross-repository admission.
 context:
   - [GitHub checks, GitHub merge queue, Enforces repository rules]
   - [GitHub merge queue, Foreman, Reports the merge result]
@@ -537,6 +537,39 @@ stages:
         dependency rules. A narrowing answer becomes a ruling. If the checked
         candidate still conflicts with that ruling, report the remaining candidate
         defect through the existing finding and revision rules.
+      - >-
+        The pinned large-plan index may contain `lanes`, an ordered list of
+        `{id, slices}` records. `id` is a unique lowercase ASCII slug and
+        `slices` lists exact slice titles in build order. Each slice appears
+        once. An absent list means one lane in the candidate's dependency order.
+        Spec resolves titles against the cleared candidate and pairs them with
+        the filed child numbers. The existing approval binds this assignment
+        through the drawing commit, base and candidate. An invalid assignment
+        uses `invalid_output` before approval or filing.
+      - >-
+        With multiple lanes, each slice's `files` lists its exact writable
+        paths, including tests, fixtures and both ends of a rename. A path
+        shared by several slices belongs to one lane and the lane order
+        serializes those slices. Distinct lane write sets are disjoint.
+        Reject path aliases on the execution filesystem and assignments that
+        cannot coexist in a Git tree, including a file and a path beneath it.
+        Apply the existing pinned-base path and protected-file rules.
+      - >-
+        Within each lane, prerequisites precede consumers. Before a lane
+        starts, every cross-lane prerequisite for that lane must have a
+        confirmed slice SHA. Validate that the slice order plus these lane
+        start requirements is acyclic. A cross-lane edge names the prerequisite
+        slice, so later pushes to its lane cannot change the pin.
+      - >-
+        A multi-lane index requires `integration.projection_check`, either
+        `repository_check` when the repository check includes projection,
+        or a literal command through a launcher tracked under `.foreman/`
+        at the admitted base. An optional `integration.generated_files`
+        list reserves exact tracked output paths for integration. It requires
+        `integration.regenerate` through a launcher tracked at the same base.
+        These paths follow the lane path rules and have no lane owner.
+        Hand-edited shared files belong to a lane. The existing Spec check
+        clears the assignment and the combined proof once.
     failure_and_resume:
       halts: [invalid_output, spec_cap, git_failed, publication_unreconciled]
       retries: {plan_revisions: src/foreman/models.toml#max_review_rounds}
@@ -603,6 +636,13 @@ stages:
       mutate: {actor: Foreman, action: Mutate a capped sample of changed lines outside test files, result: "Every sampled mutation fails a test, or the surviving mutations as findings", owner: mutate, check: IM6}
       commit: {actor: Foreman, action: Commit or adopt the checked tree, result: Exact commit with tested tree, owner: commit, check: IM4}
       publish: {actor: Foreman, action: Publish the checked commit and explain the change to Joe, result: "Confirmed repository, pull request, branch, base and head, with the plain-English explanation and affected drawings for that revision", owner: publish, check: PU2}
+      lane_wave:
+        actor: Foreman
+        action: Run and reconcile a checkpointed batch of independent lane steps.
+        result: Saved lane continuations, confirmed heads and charges, an existing
+          Implement question, or an existing halt or cancellation.
+        owner: lane_wave
+        check: IM23
     transitions:
       - [__start__, prepare, null]
       - [prepare, __end__, cancelled]
@@ -627,22 +667,27 @@ stages:
       - [publish, prepare, owned_head_moved]
       - [publish, prepare, slice_published]
       - [publish, __end__, published]
+      - [prepare, lane_wave, lanes_ready]
+      - [lane_wave, prepare, lanes_advanced]
+      - [lane_wave, __end__, halted]
+      - [lane_wave, __end__, cancelled]
+      - [prepare, commit, integration_checked]
     exits: {published: verify, no_change: __end__, cancelled: __end__, halted: __end__}
     gates:
-      - {answerer: Human, question: "Decide an unresolved acceptance choice or a plan fact the code contradicts, before further editing", accepted: explicit choice or cancel, saved: Answer bound to issue and current attempt, resume: edit, bullets: [Resolve acceptance choice, Choose or cancel, Resume editing]}
+      - {answerer: Human, question: "Decide an unresolved acceptance choice or a plan fact the code contradicts, before further editing", accepted: explicit choice or cancel, saved: Answer bound to issue and current attempt, resume: "edit for a serial attempt or combined repair, lane_wave for a parallel lane", resume_steps: [edit, lane_wave], bullets: [Resolve acceptance choice, Choose or cancel, Resume editing]}
     effects: ["Foreman builds the attempt container, allocates and inspects the owned worktree, and on a conflict repair merges the base head into it.", The acceptance test writer adds tests and fixtures., Builder edits source and runs checks., Foreman runs the mutation sample and checks the exact tree, commits and publishes through existing adapters.]
     invariants:
       - An ordinary feature batch uses one worktree and one builder call per build attempt. The builder works through the child slices in dependency order. Plain code requires an acceptance test declaration for every test or contract criterion of every child before the combined red and green checks. Publish one PR under the parent and link all its filed children with closing references.
       - >-
-        Prepare creates the branch using the parent issue number and the original admission's branch suffix. Every initial slice and the combined fix use that branch. Foreman alone creates commits and pushes them through the App to the owned branch. Budget runs keep the same branch. Cancelling ends the admitted plan and leaves its branch in place. A later admission of the same issue starts a new plan on a new branch under the existing cancellation rule.
+        On the single-lane path, Prepare creates the branch using the parent issue number and the original admission's branch suffix. Every initial slice and the combined fix use that branch. Foreman alone creates commits and pushes them through the App to the owned branch. Budget runs keep the same branch. Cancelling ends the admitted plan and leaves its branch in place. A later admission of the same issue starts a new plan on a new branch under the existing cancellation rule.
       - >-
-        For the initial build, Prepare takes the next filed child in the approved dependency order. Its attempt parent is the last confirmed slice head, or the admitted base for the first slice. The fresh slice builder reads the approved drawing, original brief and plan index and receives the current slice, its acceptance criteria and the attempt parent. The existing test writer handles that slice's test and contract criteria. New acceptance tests must fail on the slice's attempt parent before editing. Earlier accepted tests remain protected and must continue to pass. The admitted base still governs the contract, protected files and combined diff. The final check must account for every child's accepted test declarations under its child issue and criterion number.
+        For the single-lane initial build, Prepare takes the next filed child in the approved dependency order. Its attempt parent is the last confirmed slice head, or the admitted base for the first slice. The fresh slice builder reads the approved drawing, original brief and plan index and receives the current slice, its acceptance criteria and the attempt parent. The existing test writer handles that slice's test and contract criteria. New acceptance tests must fail on the slice's attempt parent before editing. Earlier accepted tests remain protected and must continue to pass. The admitted base still governs the contract, protected files and combined diff. The final check must account for every child's accepted test declarations under its child issue and criterion number.
       - >-
-        Use the existing check, mutation and exact-tree commit rules before pushing each slice. Commit adds the filed child issue number to the Foreman commit message as `Foreman-Slice: #<child>`. If the slice already holds on its attempt parent, accept it only with the existing typed `no_change` proof applied to that parent. Record that slice with an empty commit carrying the same trailer. The initial slice commits form an ordered prefix of the filed children on the branch's first-parent history.
+        On the single-lane path, use the existing check, mutation and exact-tree commit rules before pushing each slice. Commit adds the filed child issue number to the Foreman commit message as `Foreman-Slice: #<child>`. If the slice already holds on its attempt parent, accept it only with the existing typed `no_change` proof applied to that parent. Record that slice with an empty commit carrying the same trailer. The initial slice commits form an ordered prefix of the filed children on the branch's first-parent history.
       - >-
-        Publish fast-forwards the owned branch and confirms the exact checked head on GitHub. If more slices remain, Publish records the confirmed head in `work.published_head` and takes `slice_published` back to Prepare. If this is the last slice, Publish opens or adopts the one parent PR with the parent and all child closing references, then takes the existing `published` exit to Verify. Repairs update that same PR and do not add slice trailers.
+        On the single-lane path, Publish fast-forwards the owned branch and confirms the exact checked head on GitHub. If more slices remain, Publish records the confirmed head in `work.published_head` and takes `slice_published` back to Prepare. If this is the last slice, Publish opens or adopts the one parent PR with the parent and all child closing references, then takes the existing `published` exit to Verify. Repairs update that same PR and do not add slice trailers.
       - >-
-        On re-entry, Commit adopts only the commit with the expected parent, checked tree and slice trailer. Publish reads the remote before repeating a write. The confirmed remote head must agree with the saved slice prefix or equal the exact checked commit being published. An unexpected local checkout or remote head uses the existing ownership and publication halts. Preserve the branch and worktree for inspection.
+        On single-lane re-entry, Commit adopts only the commit with the expected parent, checked tree and slice trailer. Publish reads the remote before repeating a write. The confirmed remote head must agree with the saved slice prefix or equal the exact checked commit being published. An unexpected local checkout or remote head uses the existing ownership and publication halts. Preserve the branch and worktree for inspection.
       - >-
         A blocking whole-design review sends the combined findings to one fresh builder assignment on the same owned PR branch. The fix restores only requirements in the approved drawing. An unresolved design choice uses the existing acceptance question. A change to the drawing requires the cancellation and admission path in Spec.
       - Preserve the tree on branch, ancestry or fingerprint mismatch. Reject scratch files and unexpected outside edits before commit. No force push.
@@ -673,12 +718,152 @@ stages:
         Rewrite the managed section on the existing PR and preserve the parent and child closing references and plan check notes.
         Read the managed section and revision back before accepting publication.
       - Report the count of lines changed against the candidate's base for the checked tree. Change size does not block publication. Acceptance-specific evidence stays in the issue and tests.
+      - >-
+        An absent lane assignment or a single lane uses the serial large-plan
+        path. It creates the parent branch only and takes the existing
+        `slice_published` route. It creates no lane execution state, lane
+        worktree or integration merge.
+      - >-
+        With multiple lanes, Prepare derives the existing parent branch name
+        from the original admission and derives each lane branch and managed
+        checkout from that identity and the lane ID. Each active lane has
+        its own checkout, scratch, check reports, worker and attempt container.
+        Pinned related repositories and the approved drawing are read-only.
+        Shared Git operations use Workspace's repository lock. The parent
+        issue lock protects the run. The host setting
+        `FOREMAN_MAX_ACTIVE_LANES` is a positive per-parent limit, default two.
+        A limit of one serializes execution while preserving multi-lane branch
+        and integration semantics.
+      - >-
+        Prepare chooses eligible lanes in pinned index order, one existing
+        Implement step or one Dispatch turn per lane per batch, up to the cap.
+        Save the selected steps and reservations before they can run.
+        `lane_wave` executes independent work concurrently. Foreman alone
+        writes the checkpoint, the AttemptJournal, lane refs and the parent
+        status comment. Workers have no database or App writer. Each worker
+        inherits the parent issue lock so a replacement coordinator cannot
+        resume while a surviving worker can still edit. Reconcile results
+        and append charges in pinned lane order, regardless of completion
+        order. Save the new cursors, charge rows and cleared batch together.
+        A stopped batch starts no further paid calls.
+      - >-
+        A lane without an upstream pin starts at the admitted base. A lane
+        with one maximal prerequisite SHA starts at that SHA after verifying
+        all its pins are ancestors. For incomparable pins, start at a
+        deterministic Git merge commit with the maximal pins as ordered
+        parents and the tree assembled from the visible prerequisite prefixes
+        by the integration path rule below. The input is the confirmed
+        prerequisite commits and their ancestry, never a moving branch tip.
+        Save the resulting attempt parent in `WorkState`. A prerequisite
+        merge has no slice trailer and is first published with a checked slice.
+        A lane's first-parent slice prefix starts after its initial parent.
+      - >-
+        A fresh builder receives the approved drawing, original brief, index,
+        filed child, writable paths and exact attempt parent. Run the existing
+        test writer, failing-base proof, check, mutation and checked-tree
+        commit procedures for that slice. The red proof uses its attempt
+        parent and the pinned contract. Protect prior accepted tests visible
+        in the attempt parent, including prerequisite tests. Select prior test
+        evidence by the visible confirmed slice prefix and the writer receipt
+        actually accepted for each child. Other lane receipts cannot satisfy
+        this slice. Sample mutations over the slice delta and retain its
+        equivalence evidence for combined review.
+      - >-
+        Compare actual Git path changes with the slice write set before
+        accepting test or builder edits and again before commit. Compare
+        additions, deletions and modes by exact path without rename inference.
+        Outside edits follow the existing rejected-test or weakened-check
+        route. Keep protected paths and accepted tests under their existing
+        rules. Use the typed `no_change` proof at the attempt parent for an
+        empty slice commit. Every slice commit has one `Foreman-Slice: #<child>`
+        trailer and one parent. Only a matching parent, checked tree and
+        trailer can be adopted on re-entry.
+      - >-
+        Publish each slice by fast-forwarding its owned lane ref and confirming
+        the exact SHA. A lane push updates the lane's `WorkState.published_head`
+        and never opens a PR. On replay the remote ref must be absent for an
+        initial push, at the last confirmed head, or at the exact checked
+        commit being pushed. An unexpected or unreadable result follows the
+        existing publication halt. Confirmed heads release prerequisites
+        inside this plan after the checkpoint records them.
+      - >-
+        At a batch boundary, first honor a counted human stop, then a terminal
+        halt, then a retryable operational halt or a call requiring cap-raise
+        recovery, then the first pending Implement question in index order.
+        Preserve sibling receipts and progress in every case. Count all
+        settled failed checks once against the parent's existing cap.
+        `failed_check_cap` is terminal for the parent. A question pauses the
+        parent after settlement. Bind its existing reply marker to the
+        admission, lane, child and attempt parent. The matching reply resumes
+        that lane with the saved answer and allowance. Ready on an open
+        question starts no work. Pending sibling questions are presented one
+        at a time. When only an ordinary budget reservation is blocked, drain
+        eligible unpaid work before halting. A checked sibling can finish its
+        commit and push in that drain.
+      - >-
+        After interruption, recover the saved batch under the issue lock.
+        Reconcile durable worker results before dispatching further work.
+        Reuse an unsent reservation only if its saved fingerprint and
+        allowance still apply. A sent call without a result follows the
+        existing interrupted-call rule. Rebuild only the interrupted lane's
+        owned container when needed and preserve unrecognized worktree
+        contents. Re-enter Git writes using their saved parent, checked tree
+        and confirmed ref. A counted stop ends the parent and preserves
+        published lane branches. Clean local lane resources release under the
+        same ownership rule as the parent checkout.
+      - >-
+        Once all lanes are complete, Prepare verifies the confirmed tips and
+        their slice prefixes. Every filed child has exactly one reachable
+        slice commit. Shared prerequisite ancestry is counted by commit
+        identity. Unexpected slice commits, changed tips or unrelated
+        ancestry stop before integration. Starting with the admitted base
+        tree, take each lane-owned path's exact blob, mode or deletion from
+        that owner's confirmed tip. For a prerequisite merge, use only the
+        latest visible confirmed prefix of each contributing owner. A
+        non-owner's inherited copy cannot override the owner. Compare the
+        assembled tree against every expected entry and reject any extra
+        path change. This checks for lost or doubled contributions even
+        when the same prerequisite is reachable through several tips.
+      - >-
+        Assemble in an isolated index and check in a disposable checkout.
+        If contributions disagree about ownership or cannot coexist in a
+        Git tree, report the conflicting paths and source SHAs through
+        `implementation_rejected`. Leave the parent branch and the lane
+        heads available for inspection. Ready rechecks the same inputs after
+        an operational correction. A conflict requiring a different approved
+        assignment or different lane edits uses the existing cancel and
+        revised-drawing admission rule. Integration does not ask a worker to
+        pick one side of a conflict.
+      - >-
+        Run the pinned generator, if named, in the combined checkout and
+        permit changes only to its reserved paths. Run the repository check
+        and the projection check against the resulting tree. Require every
+        child's accepted test declarations, reject a test ID claimed by
+        different child criteria, preserve accepted test paths and bytes,
+        and require the candidate tree to stay unchanged during both checks.
+        A failing check records its evidence and counts once against the
+        existing failed-check cap. Below that cap Prepare can be retried
+        through `implementation_rejected` after correcting the environment
+        or command availability. A change to the pinned design follows
+        the revised-drawing rule.
+      - >-
+        Prepare saves the checked combined tree and routes `integration_checked`
+        to Commit. Commit creates one integration merge on the parent
+        branch, with the admitted base as first parent and all confirmed
+        lane tips in pinned index order as the remaining parents. It uses
+        no slice trailer. On re-entry, adopt only the integration commit
+        with that ordered parent list, integration identity and exact
+        checked tree. Publish confirms that commit on the parent branch and
+        opens or adopts the one parent PR with all closing references.
+        An uncertain write uses the existing read-back rule. The existing
+        `published` exit goes to Verify. Subsequent repairs use the parent
+        branch and the same PR.
     failure_and_resume:
       halts: [dirty_worktree, env_unavailable, git_failed, implementation_rejected, failed_check_cap, publish_failed, publication_model_missing, publication_unreconciled, base_check_failed, base_protected_changed]
       retries: {failed_checks: src/foreman/models.toml#max_review_rounds}
       recovery: "Save the failed command, test, mutation or file evidence and increment the failed-check count before comparison. Below the existing cap resume the owning step on the reconciled candidate. At the cap report failed_check_cap. A container that does not build, a setup command that fails or a container that is not ready within thirty minutes stops with env_unavailable, naming the command that failed or was still running. Ready added again builds it again. The container for a base-head check stops the same way. A failing check at the base stops with base_check_failed at prepare. A base head that changed any path under .foreman/, or on a slice of kind protected a protected file the slice names, stops with base_protected_changed before any merge. Ready added after it runs prepare's comparison again, calls no worker and halts again while the base still differs. That run cannot take the base's change. The status comment says so, and says how to start over: post a foreman stop comment, which ends this run cancelled and closes its PR. Once the issue shows the Done label, add Ready, which admits a new run with the base's current contract and its own budget. If the Done label does not come, post the stop again. Ready added before the stop is handled makes the stop older than that Ready, so the stop no longer counts and the run halts the same way again. Re-enter prepare on a conflict repair by looking for its own unfinished base merge before any other change to the checkout. Abandon it only when the checkout holds exactly what that merge produces, then merge again from the fetch. Any other change in the checkout stops with dirty_worktree. The status comment names the checkout's path and what differs. Restore the checkout, then add Ready to resume at prepare. Re-enter commit by validating the recorded parent, or both parents of a merge commit, and the expected tree. Re-enter publish by reading the remote branch and matching PR before any repeated write. If the outcome remains ambiguous, stop with publication_unreconciled. Dispatch owns paid attempt accounting."
     implementation: {module: src/foreman/steps/implement.py, entry: compile_stage, max_lines: 420, allowed_imports: [workspace, github, stage_output, dispatch, budget, check_output, contract, proof], shared: [Workspace, Forge, dispatch], never_does: [merge the PR, run a standalone proof gate, require a universal tool-fact record, let the builder edit accepted tests]}
-    checks: {IM1: tests/test_dispatch_recovery.py, IM2: tests/test_delivery.py, IM3: tests/test_publication.py, IM4: tests/test_publication.py, IM5: tests/test_publication.py, IM6: tests/test_mutation.py, IM7: tests/test_publication.py, IM8: tests/test_delivery.py, IM9: tests/test_delivery.py, IM10: tests/test_smoke.py, IM11: tests/test_publication.py, IM12: tests/test_mutation.py, IM13: tests/test_permissions.py, IM15: tests/test_delivery.py, IM16: tests/test_delivery.py, IM17: tests/test_delivery.py, IM18: tests/test_publication.py, IM19: tests/test_publication.py, IM21: tests/test_delivery.py, IM22: tests/test_acceptance_tests.py, PU1: tests/test_publication.py, PU2: tests/test_publication.py, PU3: tests/test_publication.py, PU4: tests/test_publication.py}
+    checks: {IM1: tests/test_dispatch_recovery.py, IM2: tests/test_delivery.py, IM3: tests/test_publication.py, IM4: tests/test_publication.py, IM5: tests/test_publication.py, IM6: tests/test_mutation.py, IM7: tests/test_publication.py, IM8: tests/test_delivery.py, IM9: tests/test_delivery.py, IM10: tests/test_smoke.py, IM11: tests/test_publication.py, IM12: tests/test_mutation.py, IM13: tests/test_permissions.py, IM15: tests/test_delivery.py, IM16: tests/test_delivery.py, IM17: tests/test_delivery.py, IM18: tests/test_publication.py, IM19: tests/test_publication.py, IM21: tests/test_delivery.py, IM22: tests/test_acceptance_tests.py, IM23: tests/test_parallel_lanes.py, PU1: tests/test_publication.py, PU2: tests/test_publication.py, PU3: tests/test_publication.py, PU4: tests/test_publication.py}
     scenarios:
       IM1: {given: A saved session and partial edits with unexpected branch or fingerprint, expect: Preserve work and refuse unsafe resume.}
       IM2: {given: A local check fails then passes within the allowance, expect: Return exact failure to edit and publish only the tested tree.}
@@ -700,6 +885,12 @@ stages:
       IM19: {given: "On a conflict repair the process is killed after Git has recorded prepare's base merge as under way and before prepare saves its result. The base branch then gains a commit, the human removes and adds Ready, and the run resumes at prepare. On a second run killed the same way, a person edits a file in the checkout before the resume", expect: "The first re-entry finds its own unfinished merge, abandons it, checks and merges the base branch's new head and goes on. It calls no worker before the merge, and no Git command is left for a person to run. The second stops with dirty_worktree and preserves the tree, and the status comment names the checkout's path and the edited file."}
       IM21: {given: "A new run whose last setup command never ends. On a second run merge reports a confirmed conflict, and the base head changed the lockfile that setup installs from. On a third run, in a repository whose contract sets check_timeout_seconds to 600, the candidate's check never ends. On a fourth run, in a repository whose contract does not set it, the base's check never ends", expect: "The first run stops env_unavailable thirty minutes after its image pull began, naming the setup command that was still running, and Ready added again builds the container again. On the second run the check at the base head runs in a container of its own, whose setup ran on the base head's checkout. The run's own container and checkout are unchanged by it, and that container is gone when the check ends. On the third run edit ends the check after 600 seconds, counts one failed check and returns that evidence to the builder, and the run's container is removed and built again before the builder's next call. On the fourth run prepare ends the check after 1800 seconds and stops base_check_failed."}
       IM22: {given: "A cleared candidate describes a new regression test with exact distinguishing inputs and an expected result", expect: "The acceptance test assignment carries that proof. Foreman requires its test to be collected and fail at the base before edit starts."}
+      IM23:
+        given: Two independent build lanes and a consumer lane that needs an exact
+          confirmed slice from each, with an interrupted worker and a lost push response.
+        expect: The independent lanes overlap within the cap. Ready reconciles the saved
+          calls and adopts the exact pushed head once. The consumer starts with both
+          prerequisite commits. One checked integration head opens one parent PR.
       PU1: {given: Timed-out push already placed the checked head on the remote, expect: Adopt without a second push.}
       PU2: {given: A PR open times out, expect: Adopt the verified matching PR once or report publication_unreconciled if observation cannot establish the outcome.}
       PU3: {given: First publication and a repaired explanation at the same or a new checked head, expect: One section on the same PR for the checked revision. Closing references and plan check notes survive. Foreman reads the section back and adopts a write that timed out after landing.}
@@ -748,6 +939,8 @@ stages:
     gates: []
     effects: [Verifier builds, starts and drives the app in the attempt container at the published head., Foreman posts one evidence comment on the PR for each tested head.]
     invariants:
+      - >-
+        Verify drives the published integration head with all child criteria and the existing pinned synthetic fixture.
       - Drive the combined head once for a feature batch. Plain code requires a verdict for each drivable criterion of each child before Review. Test and Verify reports name batch criteria as "#<child issue number> criterion <1-based position>" so matching criterion text cannot stand in for another child's proof.
       - >-
         For a large plan, the coordinator has a fresh agent derive the expected trace from the pinned drawing and synthetic issue, final result first and then backward. A second fresh agent checks each row against the same drawing. The coordinator resolves disagreements and preflights the isolated rig, fixture, commands, permissions, budget and time limits. The index pins the trace, fixture and starting state.
@@ -839,6 +1032,8 @@ stages:
       - {answerer: Human, question: Decide a disputed scope or product rule for the reviewed head, accepted: scoped ruling or cancel, saved: "Ruling bound to finding and head. The question posts its reply marker on the issue, so the human's reply resumes review.", resume: inspect, bullets: [Resolve scope or rule, Decide or cancel, Resume review]}
     effects: [Foreman grants one diff command, runs each demonstration and posts one COMMENT review for each exact report., Foreman records the head and typed route.]
     invariants:
+      - >-
+        Review weighs findings on the complete parent PR and sends blocking findings together through the existing combined fix route. That route reruns repository checks, projection and the pinned fixture on the fixed head.
       - A feature batch gets one review round of the full parent PR per reviewed head, with all the children's proof in the Verify report. Review can still return blocking findings to the parent build.
       - >-
         The first large-plan review is one round on the full parent PR. Give the existing fresh passes the approved drawing, original brief, slice index, checked trace, verification log and settled rulings. Walk the drawing by stage and attribute each mismatch to implementation, trace, rig or an open drawing decision. Cite the drawn requirement for every code finding. The existing finding table and evidence rules decide what blocks. The review report carries the disposition of every finding and the coordinator checks those dispositions before handing off the combined fix.
@@ -945,6 +1140,8 @@ stages:
       - {route: head_unverified, answerer: Human, question: "The merge gate asks for ownership evidence on an unexpected head, or for authorization to queue the reviewed large-plan head. Ownership evidence resumes `observe`. Large-plan authorization resumes `arm`. Both use the existing merge question and answer record. `cancel` uses the existing merge cancellation path.", accepted: scoped evidence or exact-head authorization or cancel, saved: Evidence bound to the PR and observed revision, resume: observe, bullets: [Confirm ownership or authorize queueing, Reply or cancel, Recheck PR revision]}
     effects: [Foreman arms the exact head through GitHub App., Foreman runs the read-only production check., Foreman files the revert and regression issues on a failed check., Foreman admits only eligible dependents after confirmation.]
     invariants:
+      - >-
+        The existing review cap and exact-head owner authorization apply. Required checks, repository approval, the review base and production confirmation keep their existing authority.
       - After production confirmation, release checks open dependents of the parent and every batch child, once per dependent issue. It does not start batch children.
       - Required CI is green and GitHub eligibility is fresh for the assessed head before arm. GitHub enforces approvals, rulesets and merge-group checks.
       - Merge needs a merge queue ruleset on the target repository's base branch (item 19, github.py:838). Doctor's quick check requires it, so only repositories with one can finish a run.
@@ -1030,6 +1227,28 @@ dispatch:
     - Try available qualified models within the token and dollar allowance. Review prefers another model family and falls back in configured order once that preference cannot be met. A quota or missing CLI moves to the next qualified model. When none is available, dispatch stops with worker_unavailable. Each attempt that ended on quota or a missing CLI is recorded with that outcome before the halt, so the halted run holds no reservation without a result. Foreman has no wait for worker capacity and schedules no wake. The status comment names each model tried and what its CLI answered, and says that Ready makes the interrupted call again once a provider has capacity. After Ready is added again the run resumes at the interrupted step. Dispatch makes the call as a new attempt with its own reservation and charge, and chooses among the qualified models from the start of their order, as for any call. The call that Ready makes again resumes a saved session only when it is a builder call, the chosen model is the one that holds that session and the checkout fingerprint matches. Retain the caller's continuation and recheck branch, parent and fingerprint before continuing partial edits.
     - A model whose CLI cannot route its shell into the attempt container is not qualified for implement.tests, implement.edit or verify.drive. Dispatch moves to the next qualified model, as it does for a missing CLI. A reviewer without the route still qualifies; its shell commands, the check included, fail closed.
     - Every worker call writes its temporary files and captures to its own attempt scratch, a directory Foreman makes for the call inside the scratch root. The scratch root is Foreman's state directory on its host. The attempt container mounts the attempt scratch at the same path, as it mounts the checkout, so a worker's shell commands and its CLI's file tools write to the same place. A worker whose scratch root, with symlinks resolved, is its target checkout or a directory inside it is refused. This is a setup error on the Foreman host, not a halt and not not_ready. The foreman command exits non-zero before any worker call, naming the scratch root and the checkout, and changes nothing on the run or the issue. A worker cannot be built without a scratch root, so Foreman has no fallback location and never moves the scratch elsewhere. No worker call writes to the system temp directory that the host's other processes share. Foreman's own short-lived files, such as the skills export and doctor's clone, and files a command writes inside the container's own filesystem are outside this rule.
+    - >-
+      A parallel batch uses one parent allowance and one append-only attempt
+      ledger. Read the active budget at `budget_attempt_offset` after the
+      last batch settles. In pinned lane order allocate the remaining tokens
+      among selected paid calls and the remaining metered dollars among the
+      selected calls that use that currency cap. Use positive shares, round
+      down and distribute any remainder in the same order. An amount too
+      small to split admits fewer paid calls. Do not reserve the same
+      allowance twice. Reuse Dispatch's reservation identity, durable
+      unsent/sent/result states, answer validation, fallback and one repair
+      turn. Fallback and repair turns reserve again in a later batch.
+    - >-
+      Append measured usage once per attempt ID, even when an in-flight
+      answer overshoots its share. A complete valid answer is still adopted.
+      Unknown figures are charged against the call's own saved share.
+      A sent call without a durable result and a provider budget-exhausted
+      result require a raise of the affected cap from the start that
+      reserved the call before another paid attempt can start. Keep the
+      owning lane's continuation. A valid reply with unknown usage keeps
+      its conservative charge and cannot qualify that budget for renewal
+      at unchanged caps. Settle every outstanding reservation before
+      considering a fresh allowance.
   checks: {DP1: tests/test_dispatch_budget.py, DP2: tests/test_dispatch_recovery.py, DP3: tests/test_dispatch_recovery.py, DP4: tests/test_dispatch_recovery.py, DP5: tests/test_dispatch_recovery.py, DP6: tests/test_dispatch_recovery.py, DP7: tests/test_dispatch_budget.py, DP8: tests/test_dispatch_budget.py, DP9: tests/test_review_rounds.py, DP10: tests/test_delivery.py}
   scenarios:
     DP1: {given: The charged result is replayed, expect: One ledger row and accepted response.}

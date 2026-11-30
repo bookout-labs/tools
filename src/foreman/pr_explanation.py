@@ -52,6 +52,24 @@ def prose(text: str, *, allow_shas: Iterable[str] = ()) -> str:
     return escape(redact(text.strip(), allow_shas=allow_shas), quote=False).replace("#", "&#35;")
 
 
+def _implementation_sections(text: str) -> dict[str, str]:
+    parts = HEADING.split(text.strip())
+    sections = {name: body.strip() for name, body in zip(parts[1::2], parts[2::2], strict=True)}
+    if not sections.get(HEADINGS[0]):
+        sections[HEADINGS[0]] = parts[0].strip()
+    return sections
+
+
+def combine_implementations(texts: Iterable[str]) -> str:
+    sections = [_implementation_sections(text) for text in texts]
+    combined: list[str] = []
+    for heading in HEADINGS:
+        paragraphs = [section[heading] for section in sections if section.get(heading)]
+        if paragraphs:
+            combined.extend((f"### {heading}", *paragraphs))
+    return "\n\n".join(combined)
+
+
 def drawings(workspace: Workspace, repo: str, base: str, head: str, *, setup_base: str) -> str:
     if repo.casefold() != "bookout-labs/tools":
         return "This pull request changes no Foreman stage."
@@ -95,13 +113,11 @@ def explanation(state: "DeliveryState", workspace: Workspace) -> str:
     base = (work.base_merge.head if work.base_merge else None) or target.base_sha
     allow_shas = (target.base_sha, base, head)
     render_prose = partial(prose, allow_shas=allow_shas)
-    text = state.get("implementation", "").strip()
-    parts = HEADING.split(text)
-    sections = dict(zip(parts[1::2], parts[2::2], strict=True))
+    sections = _implementation_sections(state.get("implementation", ""))
     why, where, proof, reverse = (render_prose(sections.get(name, "")) for name in HEADINGS)
     issue = f"[the cleared issue](https://github.com/{target.repo}/issues/{target.issue})" if target.issue else "the cleared issue"
     reason = render_prose(state["plan"].build_title(target.request))
-    why = "\n\n".join(filter(None, (why or render_prose(parts[0]), f"This work addresses {issue}. {reason}".rstrip())))
+    why = "\n\n".join(filter(None, (why, f"This work addresses {issue}. {reason}".rstrip())))
     where = "\n\n".join(filter(None, (where, drawings(workspace, target.repo, base, head, setup_base=target.base_sha))))
     proof = proof or "Foreman verified the repository checks at this revision. The builder supplied no success or failure example."
     reverse = reverse or ("Before merge, post a comment on the issue with `foreman stop` on its first line. "
