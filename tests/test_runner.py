@@ -30,6 +30,7 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from uuid import uuid4
 
 import httpx
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -44,6 +45,7 @@ from foreman.readiness import Escape, MergeState, ProductionCheckRun
 from foreman.adapters import Outcome, Usage
 from foreman.adapters.claude import ClaudeAdapter
 from foreman.adapters.codex import CodexAdapter
+from foreman.budget import work_tokens
 from foreman.credentials import AppCredentials, CredentialFailure, TOKEN_MARGIN, command_environment
 from foreman.cli import _print_run, _write_check_log, main, run_exit_code, started_by
 from foreman.contract import CONTRACT_PATH, parse_contract
@@ -70,7 +72,7 @@ from foreman.stage_output import GateReply, HumanPrompt, ImplementOutput, Review
 from foreman.worker import AttemptJournal, CliWorker, run_worker_command
 from foreman.workspace import ContainerUnavailable, WorkState, LiveWorkspace, DetachedContainer, RelatedCheckout, ReviewDiff, Workspace, WorkspaceError, WorktreeInspectionFailed, WorktreeState
 from skill_fixture import FixtureSkills, fixture_pin, fixture_skills, skill_fixture, checker_reply as spec_check_reply
-from test_adapters import codex_events, fixture_process, worker_process
+from test_adapters import STARTED, codex_events, fixture_process, worker_process
 from test_spec_candidate import CandidateTests
 from owner_contract import assert_channels
 from container_double import container_route
@@ -253,12 +255,30 @@ class RelatedWorkspace(FakeWorkspace):
         return RelatedCheckout(repository=repo, commit=self.related_head, checkout=str(self.related_checkout))
 
 
+def codex_reply(args, events, exit_code=0):
+    resumed = args[:3] == ["codex", "exec", "resume"]
+    session = args[-2] if resumed else str(uuid4())
+    events[0]["thread_id"] = session
+    day = tests.CODEX_HOME / "sessions" / "2026" / "11" / "30"
+    day.mkdir(parents=True, exist_ok=True)
+    rollout = day / f"rollout-2026-11-30T00-00-00-{session}.jsonl"
+    counts = events[-1]["usage"]
+    if resumed:
+        last = json.loads(rollout.read_text().splitlines()[-1])
+        previous = last["payload"]["info"]["total_token_usage"]
+        counts = events[-1]["usage"] = {field: value + previous[field] for field, value in counts.items()}
+    count = {"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": counts}}}
+    with rollout.open("a") as stream:
+        for row in (STARTED, count):
+            stream.write(json.dumps(row) + "\n")
+    return subprocess.CompletedProcess(args, exit_code, "\n".join(map(json.dumps, events)), "")
+
+
 def quota_with_usage(args):
     process = fixture_process(args, "quota", 1)
     if args[0] == "codex":
-        events = fixture_process(args, "success", 0).stdout.splitlines()
-        receipt = next(line for line in events if '"turn.completed"' in line)
-        return subprocess.CompletedProcess(args, 1, process.stdout + "\n" + receipt, "")
+        events = [json.loads(line) for line in process.stdout.splitlines()]
+        return codex_reply(args, [*events, codex_events()[-1]], exit_code=1)
     return process
 
 
@@ -313,7 +333,7 @@ def worker_reply(args, reply):
     if args[0] == "codex":
         events = codex_events()
         events[-2]["item"]["text"] = json.dumps(reply) if isinstance(reply, dict) else reply
-        return subprocess.CompletedProcess(args, 0, "\n".join(map(json.dumps, events)), "")
+        return codex_reply(args, events)
     recorded = fixture_process(args, "success", 0)
     envelope = json.loads(recorded.stdout)
     field = "structured_output" if args[0] == "claude" else "structuredOutput"
@@ -1151,6 +1171,9 @@ class LiveRunnerTest(unittest.TestCase):
                 with patch.object(self.github, "readiness", side_effect=observe):
                     result = self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE, {"implementation": "built"}, APPROVE])
                 self.assertEqual(result["stop"], "merged")
+                builders = [a for a in result["attempts"] if a["stage"] == "implement"]
+                self.assertEqual([work_tokens([a]) for a in builders], [28008, 28008])
+                self.assertEqual([a["native_usage"]["entries"]["turn"]["input_tokens"] for a in builders], [27979, 55958])
                 # The repair Implement prompt comes before the new head's Verify and three Review passes.
                 repair = json.loads(self.prompts[-5].split("Delivery state:\n")[1])
                 self.assertTrue(repair["checks"]["failure_output"].startswith(f"GitHub: PR #12 head={HEAD}"))
@@ -5593,7 +5616,8 @@ class FirstSaveTest(WakeTest):
     def history(self, thread):
         """The thread's records apart from ids, the skills' scratch directory and the production check's time, which
         differ between any two starts."""
-        return re.sub(r"foreman-skills-[\w-]+|[0-9a-f]{32,64}|\d{4}-\d\d-\d\dT[\d:+]+", "<id>", repr(self.records(thread)))
+        return re.sub(r"foreman-skills-[\w-]+|[0-9a-f]{32,64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|\d{4}-\d\d-\d\dT[\d:+]+",
+                      "<id>", repr(self.records(thread)))
 
     def where(self, thread):
         """The saved run's next steps and its stage."""

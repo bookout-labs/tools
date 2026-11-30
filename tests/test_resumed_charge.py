@@ -207,7 +207,7 @@ class ResumedChargeTests(unittest.TestCase):
         config = load_config()
         with_model_order(config, "triage", "gpt-6.1-sol-high")
 
-        for evidence in ("complete", "missing", "lower total"):
+        for evidence in ("complete", "missing prior count", "missing final count", "lower total"):
             with self.subTest(evidence=evidence), TemporaryDirectory() as folder, \
                     patch.object(CodexAdapter, "env", {"CODEX_HOME": folder}):
                 home = Path(folder)
@@ -226,7 +226,18 @@ class ResumedChargeTests(unittest.TestCase):
                     events[-1]["usage"] = counts
                     if not resumed:
                         events[-2]["item"]["text"] = "{}"
-                    rows = lines[:4] if not resumed else lines[:5] if evidence == "missing" else lines
+                    rows = lines[:4] if not resumed else lines
+                    if resumed and evidence == "missing prior count":
+                        earlier = {**totals[0], "input_tokens": totals[0]["input_tokens"] - 3346}
+                        row = json.loads(lines[2])
+                        row["payload"]["info"]["total_token_usage"] = earlier
+                        rows = [*lines[:2], json.dumps(row), *lines[3:]]
+                    if resumed and evidence == "missing final count":
+                        rows = lines[:5]
+                    if resumed and evidence == "lower total":
+                        row = json.loads(lines[5])
+                        row["payload"]["info"]["total_token_usage"] = counts
+                        rows = [*lines[:5], json.dumps(row), *lines[6:]]
                     rollout.write_text("\n".join(rows) + "\n")
                     return codex_process(events)
 
@@ -237,7 +248,7 @@ class ResumedChargeTests(unittest.TestCase):
                 self.assertEqual(work_tokens([first]), 290718)
                 self.assertEqual(repair["native_usage"]["entries"]["turn"]["output_tokens"],
                                  29801 if evidence == "lower total" else 32319)
-                if evidence == "complete":
+                if evidence in ("complete", "missing prior count"):
                     self.assertEqual(work_tokens([repair]), 24118)
                     self.assertEqual(work_tokens([first, repair]), 314836)
                     self.assertEqual(repair["usage"]["cache_read"], 1584896)
