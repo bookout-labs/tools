@@ -94,7 +94,8 @@ def question_status(state: DeliveryState | DeliveryResult, plan: LanePlan) -> li
     source = f"https://github.com/{target.repo}/issues/{target.issue}"
     rows = ["### Running drawing questions", f"Approved drawing `{lane_drawing(state)}`."]
     for lane, child, prompt, answer in questions:
-        rows += [f"**{lane} · #{child} · {'Open' if answer is None else 'Answered'}**", redact(prompt.question)]
+        owner = f"{lane} · #{child}" if child is not None else "Trace"
+        rows += [f"**{owner} · {'Open' if answer is None else 'Answered'}**", redact(prompt.question)]
         if answer is None:
             rows.append(prompt.reply)
         else:

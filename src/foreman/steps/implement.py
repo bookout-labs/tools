@@ -20,7 +20,7 @@ from foreman.redaction import redact
 from foreman.slices import active, batch, only, through
 from foreman.review_round import history
 from foreman.stage_output import VerifyState
-from foreman.state import FAILED, DeliveryState, DeliveryUpdate
+from foreman.state import FAILED, DeliveryState, DeliveryUpdate, LaneBuild, TraceCursor
 from foreman.steps import StageInput, StageRun, follow, human_stop
 from foreman.workspace import (BaseMerge, ContainerUnavailable, ImplementationRejected, TimedOut, UnrecognizedCheckout, WorkState,
                                WorkspaceError, ended)
@@ -66,8 +66,10 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
 
             parent = WorkState(branch=branch, base=target.base_branch)
             state = {**state, "work": parent}
-            build = state.get("lane_build")
-            if build is not None and all(build.cursors[lane.id].next.slice == len(lane.slices) for lane in plan.lanes):
+            build = state.get("lane_build", LaneBuild())
+            trace = build.trace or TraceCursor()
+            state = {**state, "lane_build": build.model_copy(update={"trace": trace})}
+            if trace.digest and all(build.cursors[lane.id].next.slice == len(lane.slices) for lane in plan.lanes):
                 return prepare_integration(state, run, plan)
             return {"work": parent, **prepare_wave(state, run, plan, lane_steps(run, plan, branch))}
         if work.repair_head:

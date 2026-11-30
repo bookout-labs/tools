@@ -116,7 +116,7 @@ def _wave_calls(state: DeliveryState, plan: LanePlan | None = None) -> list[Call
         dispatch_plan = call.dispatch.get("plan")
         assert dispatch_plan is not None
         found.append(CallUnderWay(state, Running(call.stage, call.reservation["model"], dispatch_plan["methods"],
-                                                turn.lane, child), call.reservation["id"]))
+                                                turn.lane or None, child), call.reservation["id"]))
     return found
 
 
@@ -358,7 +358,8 @@ def _lane_values(snapshot: StateSnapshot) -> DeliveryGraphState | None:
 
 def _open_lane_prompts(workspace: Workspace, state: DeliveryState) -> list[HumanPrompt]:
     build = state.get("lane_build")
-    if build is not None and any(cursor.question for cursor in build.cursors.values()) and (plan := pinned_lanes(workspace, state)):
+    if build is not None and ((build.trace and build.trace.question) or
+                              any(cursor.question for cursor in build.cursors.values())) and (plan := pinned_lanes(workspace, state)):
         return [row.prompt for row in lane_questions(state, plan) if row.answer is None]
     return []
 
@@ -1005,8 +1006,9 @@ def run_live_delivery(
                 assert stage is not None
                 lane_build = saved_values.get("lane_build")
                 lanes = pinned_lanes(run.workspace, saved_values) if lane_build is not None and stage == "implement" else None
-                if lane_build is not None and lanes is not None and any(
-                        lane_build.cursors[lane.id].next.slice < len(lane.slices) for lane in lanes.lanes):
+                if lane_build is not None and lanes is not None and (
+                        (lane_build.trace is not None and not lane_build.trace.digest)
+                        or any(lane_build.cursors[lane.id].next.slice < len(lane.slices) for lane in lanes.lanes)):
                     resume_at = "implement.prepare"
                 else:
                     resume_at, continuation = halted_step(graph, saver, previous, stage, thread)

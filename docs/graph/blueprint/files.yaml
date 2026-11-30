@@ -258,6 +258,45 @@ docs/graph/blueprint/prompts/spec_check.md:
   repository: bookout-labs/tools
   revision: target
   url: prompts/spec_check.md
+docs/graph/blueprint/prompts/trace_check.md:
+  kind: target prompt
+  description: Independently check the draft against the approved drawing, fixture
+    and starting state. Check every row, the route and terminal result, and each stand-in
+    or gap. Return the complete corrected trace with a drawing citation for every
+    row. Give one disposition per draft row in corrections. For a row that stays as
+    drawn, set expectation to null. For a correction, name the changed expectation
+    and cite the controlling drawing. Resolve drawing-backed corrections in this turn.
+  summary:
+    What it instructs: Independently check the draft against the approved drawing,
+      fixture and starting state. Check every row, the route and terminal result,
+      and each stand-in or gap. Return the complete corrected trace with a drawing
+      citation for every row. Give one disposition per draft row in corrections. For
+      a row that stays as drawn, set expectation to null. For a correction, name the
+      changed expectation and cite the controlling drawing. Resolve drawing-backed
+      corrections in this turn.
+  repository: bookout-labs/tools
+  revision: target
+  url: prompts/trace_check.md
+docs/graph/blueprint/prompts/trace_write.md:
+  kind: target prompt
+  description: Derive the expected execution of the pinned fixture from the approved
+    drawing and starting state. State the terminal result, visible artifacts and proof
+    first. Work backward from that result, then return the rows in execution order.
+    Cite the drawing for each row. Name its stage, step and occurrence, inputs, result,
+    typed saved fields, observable effects and successor. Distinguish absent fields
+    from null and empty values. Specify the exact result, saved-field delta and effect
+    replacements the fixture supports as a stand-in, or name the gap.
+  summary:
+    What it instructs: Derive the expected execution of the pinned fixture from the
+      approved drawing and starting state. State the terminal result, visible artifacts
+      and proof first. Work backward from that result, then return the rows in execution
+      order. Cite the drawing for each row. Name its stage, step and occurrence, inputs,
+      result, typed saved fields, observable effects and successor. Distinguish absent
+      fields from null and empty values. Specify the exact result, saved-field delta
+      and effect replacements the fixture supports as a stand-in, or name the gap.
+  repository: bookout-labs/tools
+  revision: target
+  url: prompts/trace_write.md
 docs/graph/blueprint/prompts/triage.md:
   kind: target prompt
   description: Classify the issue
@@ -814,6 +853,18 @@ src/foreman/stages/spec_check.md:
   repository: bookout-labs/tools
   revision: b96293d6e6403e854097cb8c2c3d94afe747e286
   url: https://github.com/bookout-labs/tools/blob/b96293d6e6403e854097cb8c2c3d94afe747e286/src/foreman/stages/spec_check.md
+src/foreman/stages/trace_check.md:
+  kind: baseline prompt
+  description: ''
+  summary: {}
+  repository: bookout-labs/tools
+  revision: b96293d6e6403e854097cb8c2c3d94afe747e286
+src/foreman/stages/trace_write.md:
+  kind: baseline prompt
+  description: ''
+  summary: {}
+  repository: bookout-labs/tools
+  revision: b96293d6e6403e854097cb8c2c3d94afe747e286
 src/foreman/stages/triage.md:
   kind: baseline prompt
   description: Read the request and set `triage` according to the schema. Use these

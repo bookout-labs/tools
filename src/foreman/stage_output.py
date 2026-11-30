@@ -636,7 +636,8 @@ class InvalidSlicePlan(InvalidOutput):
 
 GateStage = Literal["triage", "research", "spec", "spec_check", "implement", "review"]
 # Verify dispatches a worker but has no gates, so no human question or answer names it.
-DispatchStage = GateStage | Literal["verify", "implement_tests"]
+TraceProcedure = Literal["trace_write", "trace_check"]
+DispatchStage = GateStage | TraceProcedure | Literal["verify", "implement_tests"]
 
 
 @with_config(ConfigDict(extra="forbid"))

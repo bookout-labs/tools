@@ -178,6 +178,11 @@ The parent integrates from confirmed Git trees. Each owned entry comes from its 
 
 Warp Blueprints keep a single work item and let one coordinator own a group’s internal handoffs. Warp’s parallel coding guidance uses isolated worktrees, and its platform fan-out pattern joins independent workers under one parent. Foreman performs that join inside Implement because it must reconcile local CLI reservations and checked Git refs before advancing the work item. [Warp Blueprints](https://docs.warp.dev/factories/blueprints/) · [Warp parallel coding guidance](https://docs.warp.dev/guides/agent-workflows/how-to-run-multiple-ai-coding-agents/) · [Warp fan-out and fan-in](https://docs.warp.dev/platform/orchestration/#fan-out--fan-in)
 
+#547 derives the expected trace during the build. The drawing and pinned
+synthetic inputs are the authority for both workers. A fresh checker settles
+drawing-backed corrections and binds the complete trace by digest. An undrawn
+choice uses the existing Implement question gate.
+
 #547 shows each drawing question on the parent issue as it arises. Foreman
 gates each continuation on its own question and pauses at Implement when
 the remaining work depends on answers. Warp Blueprints place gates beside

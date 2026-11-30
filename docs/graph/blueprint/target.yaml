@@ -207,8 +207,8 @@ rules:
   skills: Load each skill whole at its pinned commit (item 5). No skill is cut to a line range.
     The parent status comment shows the running drawing questions above the
     run report during active waves and at the Implement gate. Render open and
-    answered entries from the saved lane cursors and plan answers in pinned
-    lane order. Show the drawing citation, current behavior and example,
+    answered entries from the saved cursors and plan answers in pinned lane
+    order, followed by trace questions. Show the drawing citation, current behavior and example,
     options and costs, recommendation, reply marker, and any ruling with its
     source and approved revision. Attempt the rewrite after checkpoint
     settlement and before launching the next wave. An open question leaves
@@ -259,10 +259,10 @@ workers:
     conversation: Use a fresh assignment with saved questions and candidate evidence when revising.
   checker:
     title: Check the plan
-    steps: [spec.check]
-    method: Answer three fixed questions about issue fit, slice behavior and criterion proofs (#461).
-    permissions: Read the issue, pinned target_checkout, the related repository checkouts and the exact candidate. Return typed findings with citations where available.
-    conversation: Use a fresh independent session per candidate, with a qualified different family preferred.
+    steps: [spec.check, implement.lane_wave]
+    method: At spec.check, answer three fixed questions about issue fit, slice behavior and criterion proofs (#461). At implement.lane_wave, check every draft trace row against the approved drawing and synthetic inputs.
+    permissions: At spec.check, read the issue, pinned target_checkout, related repository checkouts and exact candidate. The trace checker receives the read-only drawing, fixture, starting state and writer draft.
+    conversation: Use a fresh independent session per candidate, with a qualified different family preferred at spec.check.
   builder:
     title: Build and check the change
     steps: [implement.edit]
@@ -281,8 +281,9 @@ workers:
       saved one and the chosen model is the one that holds the conversation. Otherwise start fresh from durable artifacts after reconciliation.
   verifier:
     title: Prove the change independently
-    steps: [implement.tests, verify.drive]
+    steps: [implement.tests, implement.lane_wave, verify.drive]
     method: >-
+      At implement.lane_wave, derive the expected trace from the read-only drawing, fixture and starting state.
       At implement.tests, write acceptance tests and fixtures from the plan and the base tree before any build, for each criterion proven by test or contract (item 9).
       At verify.drive, build and start the app at the exact published head with the target repository's own verify skill,
       drive the changed flow and report each acceptance criterion as passed, failed or unverified with evidence. A contract
@@ -516,7 +517,19 @@ stages:
       - Draft and check consult the verify skill at the pinned contract path when a proposed proof depends on that skill. Use an alternative covered by `rules.equivalent_proof` in the candidate. Ask through the existing Spec gate only when a concrete proof choice lies outside that rule. State the blocked proof, what the proposed method would establish, and what would remain unproved.
       - A finding blocks only if the finding table says blocking and Foreman verifies its cites value as a verbatim excerpt of the issue text or a tracked regular file in the target or a related repository at its pin. Findings without such a citation, and findings covered by settled rulings, stay with the checked candidate as advisory notes. Only a blocking finding returns the plan to draft. ready is the drafter's claim of completeness.
       - >-
-        An ordinary plan proceeds when validation and the independent check clear it. For a large plan, Spec reads the plan index and its referenced files at the exact drawing commit in `target_repository`. The index links the original brief and the whole drawing with stable step IDs, glossary and decisions. It names the starting base, the projection and keep-or-drop table, the slices and the checked synthetic trace. Spec confirms the reported base equals the admitted base. A missing index or a different base stops with `invalid_output` and names the required correction. An unsuccessful Git read uses `git_failed`.
+        An ordinary plan proceeds when validation and the independent check clear it. For a large plan, Spec reads the plan index and its referenced files at the exact drawing commit in `target_repository`. The index links the original brief and the whole drawing with stable step IDs, glossary and decisions. It names the starting base, the projection and keep-or-drop table, the slices and the pinned synthetic inputs. Spec confirms the reported base equals the admitted base. A missing index or a different base stops with `invalid_output` and names the required correction. An unsuccessful Git read uses `git_failed`.
+      - >-
+        The large-plan index pins `fixture` and `starting_state` as tracked
+        files at the approved drawing commit. The fixture names one synthetic
+        issue, its input events and observation boundaries, and the replay
+        entry point in the target's verify skill directory at the admitted
+        base. The starting-state file identifies the exact initial state and
+        any versioned fixture data needed to restore it. Spec checks the pins
+        and references before approval and filing. A plan with multiple lanes
+        derives its trace in Implement and may omit the index's `trace` path.
+        If supplied, that path carries no authority for the derived trace.
+        The existing index and Verify contract apply to a single-lane large
+        plan. An ordinary run enters no part of this workflow.
       - >-
         Before Ready, the designer prepares the drawing. The coordinator runs the projection on the named base, proves the projection detects a seeded difference, and checks source and history for differences it cannot see. The human sees every difference with its evidence, reason and keep-or-drop recommendation before building. The coordinator records the proposed dispositions in the index, folds keeps into the drawing and assigns removals to slices. The independent Spec check clears the whole candidate once. Each slice cites its drawn steps in its existing acceptance text and gives proofs, files, dependencies and non-goals. A large plan has at least two feature slices. Protected prerequisites are settled through the existing protected path before this plan is admitted.
       - >-
@@ -795,6 +808,40 @@ stages:
         existing publication halt. Confirmed heads release prerequisites
         inside this plan after the checkpoint records them.
       - >-
+        With multiple lanes, Prepare schedules one trace call alongside the
+        eligible build lanes. The writer starts fresh from a read-only export
+        of the approved drawing and synthetic inputs. It has no candidate
+        checkout, lane output, legacy trace or implementation history. It
+        states the terminal result, visible artifacts and proof first, works
+        backward from that result and returns the rows in execution order.
+        Each row identifies the stage, step and occurrence, cites the approved
+        drawing, and names the expected inputs, result, typed saved fields,
+        observable effects, next step and proposed stand-in. A stand-in states
+        the exact result, state delta and effect replacements the fixture
+        supports. A row with no drawn replacement identifies the gap.
+      - >-
+        After the writer's receipt settles, Prepare schedules a second worker
+        in a fresh session. The checker receives the same read-only inputs and
+        the writer's draft. It checks every row, the route and terminal result,
+        and each stand-in against the drawing and fixture. It returns the
+        complete checked trace. A correction names the row, the changed
+        expectation and the controlling citation. Foreman adopts only the
+        checker's full, schema-valid trace with a disposition for every draft
+        row and a citation for every final row. A disagreement the drawing
+        resolves is settled in that checker turn. An unresolved intent choice
+        becomes an Implement question. A partial check grants no authority to
+        replay. Save the accepted receipt and trace digest before integration.
+        Integration requires all confirmed lane tips and the checked trace.
+      - >-
+        One trace call may run in addition to the configured build-lane cap.
+        It uses the same parent allowance, Dispatch reservations and
+        AttemptJournal. Reserve a share for a ready trace call when allowance
+        can fund it, then admit eligible paid lane calls under the existing
+        split rule. Preserve lane order and settle the trace receipt after
+        the lane receipts. Dispatch uses its existing fallback, repair and
+        interrupted-call rules. Neither trace procedure owns a lane, a Git
+        ref or a builder session.
+      - >-
         At a wave boundary, settle receipts and charges before scheduling.
         Honor a counted stop, then a terminal halt, then an operational halt
         or cap recovery that prevents further dispatch. Before the next wave,
@@ -802,13 +849,14 @@ stages:
         work when only a reservation blocks. A question removes only its
         owner from eligibility. A consumer stays ineligible while a required
         slice SHA is unconfirmed. Slices with all their exact prerequisites
-        may continue.
+        may continue. A trace question holds the trace and integration.
       - >-
         Use the existing Implement question channel for a lane's undrawn
         choice. Require a drawing citation, current behavior and concrete
         example, options with costs, and a recommendation. Foreman saves
         the question on the lane cursor, including its owned worktree
-        fingerprint and interrupted continuation. Bind the existing reply
+        fingerprint and interrupted continuation. The trace cursor uses the
+        same question contract. Bind the existing reply
         marker to the parent admission, drawing commit, lane, child, attempt
         parent and the receipt that raised the question. A later receipt
         asking the same question has a different marker.
@@ -1228,7 +1276,7 @@ dispatch:
     Each calling step holds the shared compiled dispatch graph as a statically discoverable closure.
     Inherit the parent checkpointer. Use synchronous durability before CLI launch. Preparation before
     calling is read-only because an interrupt can re-enter the calling function.
-  callers: [triage.route, research.answer, spec.draft, spec.check, implement.tests, implement.edit, verify.drive, review.inspect]
+  callers: [triage.route, research.answer, spec.draft, spec.check, implement.tests, implement.edit, implement.lane_wave, verify.drive, review.inspect]
   warp: {equivalent: Worker invocation and conversation reuse, page: https://docs.warp.dev/factories/factory-agents/, divergence: "Local CLIs need crash recovery and token and dollar accounting at one shared boundary. Warp continues a worker's conversation for follow-ups and revisions. Foreman saves the builder's session on every accepted answer that reported its totals and resumes it when the checkout fingerprint matches. Warp's stage outputs are instructions, not typed schemas, so Foreman adds one repair turn for an answer that fails output validation."}
   implementation: {module: src/foreman/dispatch.py, entry: compile_dispatch, max_lines: 290, shared: [runner, worker, budget], never_does: [choose workflow routes, publish artifacts, guess usage]}
   steps:
@@ -1325,6 +1373,28 @@ procedures:
       context: [Slice acceptance criteria and their proofs, assumptions, pinned base tree, related repository checkouts, rejected test evidence]
     skills: []
     output: {schema: foreman.stage_output.AcceptanceTestsOutput, fields: [tests]}
+  trace_write:
+    step: implement.lane_wave
+    role: verifier
+    model_policy: nodes.verify
+    inputs: [drawing, fixture, starting_state]
+    instructions:
+      prompt: docs/graph/blueprint/prompts/trace_write.md
+      runtime_prompt: src/foreman/stages/trace_write.md
+      context: [Approved drawing, pinned fixture, pinned starting state]
+    skills: []
+    output: {schema: foreman.synthetic_trace.TraceDraft, fields: [final_result, rows, human_question]}
+  trace_check:
+    step: implement.lane_wave
+    role: checker
+    model_policy: nodes.spec
+    inputs: [drawing, fixture, starting_state, trace_draft]
+    instructions:
+      prompt: docs/graph/blueprint/prompts/trace_check.md
+      runtime_prompt: src/foreman/stages/trace_check.md
+      context: [Approved drawing, pinned fixture, pinned starting state, durable trace draft]
+    skills: []
+    output: {schema: foreman.synthetic_trace.TraceCheck, fields: [checked_trace, corrections, human_question]}
   implement: {step: implement.edit, role: builder, model_policy: nodes.implement, inputs: [run, plan, work, checks, review, verify, human_answers]}
   verify: {step: verify.drive, role: verifier, model_policy: nodes.verify, model_dependency: implement, inputs: [run, plan, work, checks]}
   review: {step: review.inspect, role: reviewer, model_policy: nodes.review, inputs: [run, plan, work, checks, verify, review]}

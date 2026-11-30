@@ -230,6 +230,7 @@ class CliWorker:
                 # Kept only once the CLI launches; every earlier exit removes it.
                 stack.callback(lambda: launched or shutil.rmtree(kept))
             directory = kept or Path(stack.enter_context(TemporaryDirectory(prefix="foreman-worker-", dir=self.scratch_root)))
+            cwd = directory if node in {"trace_write", "trace_check"} else self.cwd
             try:
                 call = Call(prompt, schema, edit=edit, checks=checks, drive=drive,
                             read_roots=tuple(Path(root) for root in plan.read_roots) if plan else (),
@@ -241,7 +242,7 @@ class CliWorker:
                     route = ExecRoute(container, self.cwd.absolute(), seconds, only=() if edit or drive else checks)
                     call = replace(call, route=route)
                 if model.family == "gpt":
-                    call = replace(call, git_dirs=tuple(path for root in (self.cwd.absolute(), *call.read_roots)
+                    call = replace(call, git_dirs=tuple(path for root in (cwd.absolute(), *call.read_roots)
                                                         for path in git_reads(root)))
                 elif call.shell:
                     call = replace(call, git_dirs=git_dirs(self.cwd.absolute()))
@@ -252,7 +253,7 @@ class CliWorker:
             env = {**adapter.env, "TMPDIR": str(call.scratch)}
             try:
                 launched = True
-                process = self.run(args, self.cwd, env)
+                process = self.run(args, cwd, env)
             except FileNotFoundError:
                 launched = False
                 return Outcome("cli_missing", detail=f"{args[0]} executable is unavailable", prompt_bytes=prompt_bytes)

@@ -2487,6 +2487,9 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         workspace.base_files.update({path: b"Keep the existing admission path." for path in paths.values()})
         workspace.base_files["plan.yaml"] = json.dumps({"base": base, **paths, **(index_fields or {})}).encode()
         workspace.base_files[paths["slices"]] = json.dumps(slices).encode()
+        replay = str(Path(VERIFY_SKILL_PATH).with_name("replay.py"))
+        workspace.base_files[paths["fixture"]] = json.dumps({"replay": replay}).encode()
+        workspace.base_files[replay] = b"# Pinned replay entry.\n"
         return workspace, {"spec": "Plan", "spec_gate": "ready", "slices": slices}
 
     def test_large_plan_lane_validation_before_approval_or_filing(self):

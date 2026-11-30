@@ -13,6 +13,7 @@ from foreman.contract import CONTRACT_PATH, parse_contract, protected
 from foreman.config import Config, ModelSpec, order_for, contributors_for, family
 from foreman.skill_rules import SkillMethod, SkillRule
 from foreman.outcomes import Halt, stopped
+from foreman.synthetic_trace import TraceCheck, TraceDraft
 from foreman.spec_check import SpecHistory, accept as accept_checked
 from foreman.slices import active, only
 from foreman.stage_output import (
@@ -537,6 +538,18 @@ class ImplementTestsStage(Stage):
     step = "implement.tests"
 
 
+class TraceWriteStage(Stage):
+    step = "implement.lane_wave"
+    model_selector = "verify"
+    model_dependency = None
+    worker = "verifier"
+
+
+class TraceCheckStage(TraceWriteStage):
+    model_selector = "spec"
+    worker = "checker"
+
+
 class VerifyStage(Stage):
     step = "verify.drive"
 
@@ -594,6 +607,10 @@ STAGES = {
                                            input_fields=("run", "plan", "work", "checks"),
                                            # It runs before any build, so no builder's family is there to avoid (workers.verifier).
                                            models=lambda name, state, config: list(config.nodes["verify"].models)),
+    "trace_write": TraceWriteStage("trace_write.md", TraceDraft, input_fields=("drawing", "fixture", "starting_state"),
+                                   models=lambda name, state, config: list(config.nodes["verify"].models)),
+    "trace_check": TraceCheckStage("trace_check.md", TraceCheck, input_fields=("drawing", "fixture", "starting_state", "trace_draft"),
+                                   models=lambda name, state, config: list(config.nodes["spec"].models)),
     "verify": VerifyStage("verify.md", VerifyOutput, (SkillRule(skill=VERIFY_SKILL),), prepare=verify_preparation,
                           accept=accept_verify, input_fields=("run", "plan", "work", "checks")),
     "review": ReviewStage("review.md", ReviewOutput, (

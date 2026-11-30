@@ -6,6 +6,7 @@ from contextvars import copy_context
 from dataclasses import dataclass, replace
 from decimal import Decimal
 import os
+from typing import TypeVar
 
 from langgraph.types import interrupt
 
@@ -16,11 +17,12 @@ from foreman.dispatch_outcome import settle
 from foreman.lane_questions import lane_questions, latest_replies, revisions, save_replies
 from foreman.lanes import BuildLane, LanePlan
 from foreman.outcomes import RESUMABLE_HALTS, Halt, stopped
-from foreman.stage_output import AttemptRecord, DispatchContinuation, DispatchStage, GateReply, HumanPrompt
-from foreman.state import DeliveryState, DeliveryUpdate, LaneBuild, LaneCall, LaneCursor, LaneHalt, LaneTurn, StartSettings
+from foreman.stage_output import AttemptRecord, DispatchContinuation, DispatchStage, GateReply, HumanPrompt, spec_digest
+from foreman.state import DeliveryState, DeliveryUpdate, LaneBuild, LaneCall, LaneCursor, LaneHalt, LaneTurn, StartSettings, TraceCursor, TraceTurn
 from foreman.report import no_rewrite
 from foreman.slices import only
 from foreman.steps import StageRun, cancel, human_stop
+from foreman.synthetic_trace import trace_dispatch
 from foreman.workspace import ContainerUnavailable, WorkspaceError
 from foreman.usd import BudgetUsd, usd_text
 from foreman.worker import WorkerResult
@@ -67,6 +69,8 @@ def _boundary(state: DeliveryState, run: StageRun, build: LaneBuild, *, comments
     if failures >= run.max_rounds:
         return stopped(Halt.failed_check_cap, f"The checks failed {failures} times.")
     halts = [cursor.halt for cursor in build.cursors.values() if cursor.halt]
+    if build.trace and build.trace.halt:
+        halts.append(build.trace.halt)
     blocking = next((halt for halt in halts if halt.code not in RESUMABLE_HALTS), None) or next(iter(halts), None)
     return stopped(blocking.code, blocking.detail) if blocking else {}
 
@@ -105,10 +109,23 @@ def prepare_wave(state: DeliveryState, run: StageRun, plan: LanePlan, steps: Lan
     unit = Decimal(1).scaleb(min(-2, int(cash.as_tuple().exponent))) if cash.is_finite() else Decimal(".01")
     cents = int(cash / unit)
     confirmed = {item for lane in plan.lanes for item in lane.slices[:cursors[lane.id].next.slice]}
-    paid: list[tuple[int, DispatchStage, DispatchRun, DispatchState, DispatchQuote]] = []
-    wave: list[LaneTurn] = []
+    paid: list[tuple[int | None, DispatchStage, DispatchRun, DispatchState, DispatchQuote, DispatchContinuation]] = []
+    wave: list[LaneTurn | TraceTurn] = []
+    trace = build.trace
     metered = 0
-    eligible = False
+    eligible = bool(trace and not trace.question and not trace.digest)
+    if trace and eligible and not blocked:
+        stage = "trace_check" if trace.writer_receipt else "trace_write"
+        dispatch = trace_dispatch(run.dispatch(stage, state, ""), state, stage)
+        inputs: DispatchState = {"caller": state, "stage": stage, **trace.dispatch}
+        offer = dispatch.quote(inputs)
+        if not isinstance(offer, DispatchQuote):
+            halt = LaneHalt(code=offer["halt"], detail=offer["detail"]) if offer else LaneHalt(
+                code=Halt.worker_unavailable, detail=f"No qualified worker available for {stage}.")
+            return {**answered, "lane_build": build.model_copy(update={"trace": trace.model_copy(update={"halt": halt})}),
+                    **stopped(halt.code, halt.detail)}
+        metered = int(ModelSpec.parse(offer.plan["models"][offer.index]).family == "claude")
+        paid.append((None, stage, dispatch, inputs, offer, trace.dispatch))
     for lane in plan.lanes:
         cursor = cursors[lane.id]
         if cursor.question or cursor.next.slice == len(lane.slices) or not confirmed.issuperset(lane.prerequisites):
@@ -135,25 +152,28 @@ def prepare_wave(state: DeliveryState, run: StageRun, plan: LanePlan, steps: Lan
             if claude and metered == cents:
                 continue
             metered += claude
-            paid.append((len(wave), stage, dispatch, inputs, offer))
+            paid.append((len(wave), stage, dispatch, inputs, offer, cursor.dispatch))
         wave.append(turn)
         if len(wave) == cap:
             break
     if not wave and blocked and eligible:
         return {**answered, "lane_build": build, **stopped(Halt.budget_exceeded, blocked)}
     shares = iter(_partition(cents, metered) if metered else [])
-    for (position, stage, dispatch, inputs, offer), tokens in zip(paid, _partition(work_left, len(paid)) if paid else [], strict=True):
+    for (position, stage, dispatch, inputs, offer, prior), tokens in zip(paid, _partition(work_left, len(paid)) if paid else [], strict=True):
         chosen, index = offer.plan, offer.index
         budget = usd_text(BudgetUsd(next(shares) * unit)) if ModelSpec.parse(chosen["models"][index]).family == "claude" else "0"
         reserve = dispatch.reserve_share(inputs, chosen, index, offer.fingerprint, tokens, budget)
-        continuation: DispatchContinuation = {**build.cursors[wave[position].lane].dispatch, "plan": chosen, "index": index}
+        continuation: DispatchContinuation = {**prior, "plan": chosen, "index": index}
         call = LaneCall(stage=stage, reservation=reserve, dispatch=continuation, start=start)
-        wave[position] = wave[position].model_copy(update={"call": call})
+        if position is None:
+            wave.append(TraceTurn(call=call))
+        else:
+            wave[position] = wave[position].model_copy(update={"call": call})
     return {**answered, "lane_build": build.model_copy(update={"wave": wave})}
 
 
 def _question(state: DeliveryState, run: StageRun, plan: LanePlan) -> DeliveryUpdate:
-    pending = HumanPrompt(stage="implement", question="The remaining lanes are waiting for drawing answers.")
+    pending = HumanPrompt(stage="implement", question="The remaining work is waiting for drawing answers.")
     reply: GateReply = interrupt(pending.model_dump())
     if reply["answer"] == "cancel":
         return cancel(state, run)
@@ -177,17 +197,23 @@ def _can_resume(halt: LaneHalt, start: StartSettings) -> bool:
             and (halt.max_budget_usd is None or Decimal(start.max_budget_usd) > Decimal(halt.max_budget_usd)))
 
 
+Cursor = TypeVar("Cursor", LaneCursor, TraceCursor)
+
+
+def _resume_cursor(cursor: Cursor, start: StartSettings) -> Cursor:
+    if (halt := cursor.halt) is None or not _can_resume(halt, start):
+        return cursor
+    dispatch = cursor.dispatch
+    if halt.code in {Halt.worker_unavailable, Halt.invalid_output}:
+        dispatch = {"fingerprint": dispatch.get("fingerprint", ""), "sessions": dispatch.get("sessions", {})}
+    return cursor.model_copy(update={"halt": None, "dispatch": dispatch})
+
+
 def resume_lane_build(build: LaneBuild, start: StartSettings) -> LaneBuild:
-    """Clear the retryable lane halts that this new start can resume."""
-    cursors = dict(build.cursors)
-    for lane, cursor in cursors.items():
-        if (halt := cursor.halt) is None or not _can_resume(halt, start):
-            continue
-        dispatch = cursor.dispatch
-        if halt.code in {Halt.worker_unavailable, Halt.invalid_output}:
-            dispatch = {"fingerprint": dispatch.get("fingerprint", ""), "sessions": dispatch.get("sessions", {})}
-        cursors[lane] = cursor.model_copy(update={"halt": None, "dispatch": dispatch})
-    return build.model_copy(update={"cursors": cursors})
+    return build.model_copy(update={
+        "cursors": {lane: _resume_cursor(cursor, start) for lane, cursor in build.cursors.items()},
+        "trace": _resume_cursor(build.trace, start) if build.trace else None,
+    })
 
 
 def run_wave(state: DeliveryState, run: StageRun, plan: LanePlan, steps: LaneSteps) -> DeliveryUpdate:
@@ -197,15 +223,20 @@ def run_wave(state: DeliveryState, run: StageRun, plan: LanePlan, steps: LaneSte
     if not build.wave:
         return _boundary(state, run, build) or _question(state, run, plan)
     assert run.start is not None
+    start = run.start
     lanes = {lane.id: lane for lane in plan.lanes}
     cursors = dict(build.cursors)
     calls: dict[str, tuple[LaneCall, DispatchRun, DispatchState, WorkerResult | bool]] = {}
     for turn in build.wave:
         if (call := turn.call) is None:
             continue
-        lane, cursor = lanes[turn.lane], cursors[turn.lane]
-        local = lane_state(state, lane, cursor)
-        dispatch = replace(steps.dispatch(lane, local, call.stage), start=call.start)
+        if isinstance(turn, TraceTurn):
+            local, dispatch = state, trace_dispatch(run.dispatch(call.stage, state, ""), state, call.stage)
+        else:
+            lane = lanes[turn.lane]
+            local = lane_state(state, lane, cursors[lane.id])
+            dispatch = steps.dispatch(lane, local, call.stage)
+        dispatch = replace(dispatch, start=call.start)
         assert dispatch.journal is not None
         inputs: DispatchState = {"caller": local, "stage": call.stage, **call.dispatch}
         evidence = dispatch.journal.read(call.reservation["id"])
@@ -222,7 +253,8 @@ def run_wave(state: DeliveryState, run: StageRun, plan: LanePlan, steps: LaneSte
                 continue
             model = ModelSpec.parse(call.reservation["model"])
             try:
-                dispatch.workspace.prepare_container(base=state["run"].base_sha, log=run.check_log)
+                if lane:
+                    dispatch.workspace.prepare_container(base=state["run"].base_sha, log=run.check_log)
                 launch = dispatch.prepare_launch(inputs, call.reservation, model)
             except (ContainerUnavailable, WorkspaceError) as exc:
                 reason = Halt.env_unavailable if isinstance(exc, ContainerUnavailable) else Halt.git_failed
@@ -237,13 +269,64 @@ def run_wave(state: DeliveryState, run: StageRun, plan: LanePlan, steps: LaneSte
     if launches:
         run.rewrite(state, None)
     charges: list[AttemptRecord] = []
+    def reconcile(key: str, cursor: Cursor) -> tuple[Cursor, DispatchUpdate | None]:
+        call, dispatch, inputs, evidence = calls[key]
+        result = results.get(key)
+        if evidence is not True:
+            caller: DeliveryState = {**inputs["caller"], "attempts": state.get("attempts", [])}
+            result = settle({**inputs, "caller": caller}, dispatch, call.reservation,
+                            evidence if isinstance(evidence, WorkerResult) else None)
+        if result is None:
+            return cursor, None
+        last = result.get("attempts", [])
+        if isinstance(cursor, LaneCursor):
+            child = lanes[key].slices[cursor.next.slice].issue
+            assert child is not None
+            for record in last:
+                record["slice_issue"] = child
+        charges.extend(last)
+        continuation: DispatchContinuation = {
+            **call.dispatch, "index": result.get("index", call.dispatch.get("index", 0)),
+            "followup": result.get("followup", call.dispatch.get("followup")),
+            "fingerprint": result.get("fingerprint", call.reservation["fingerprint"]),
+            "sessions": result.get("sessions", call.dispatch.get("sessions", {})),
+        }
+        cursor = cursor.model_copy(update={"dispatch": continuation})
+        if last and last[-1]["outcome"] in {"interrupted", "budget_exhausted"}:
+            if last[-1]["outcome"] == "interrupted":
+                continuation["followup"] = None
+                if isinstance(cursor, LaneCursor):
+                    try:
+                        dispatch.workspace.remove_leftover_containers()
+                    except ContainerUnavailable:
+                        pass  # The next prepare retries cleanup before a paid call can start.
+            halt = _cap_halt(call, result, last[-1])
+            cursor = cursor.model_copy(update={"halt": None if _can_resume(halt, start) else halt,
+                                               "dispatch": continuation})
+            if isinstance(cursor, LaneCursor) and "session" in result:
+                cursor = cursor.model_copy(update={"builder_session": None})
+            return cursor, None
+        if "halt" in result:
+            return cursor.model_copy(update={"halt": LaneHalt(code=result["halt"], detail=result.get(
+                "detail", "Dispatch could not start the call."))}), None
+        if "output" not in result:
+            return cursor, None
+        dispatch_plan = call.dispatch.get("plan")
+        assert dispatch_plan is not None
+        return cursor, {**result, "plan": dispatch_plan}
+
     failures = state["checks"].verify_failures
     with ThreadPoolExecutor(max_workers=len(build.wave)) as pool:
         checked: dict[str, tuple[LaneCursor, Future[LaneCursor]]] = {}
         for turn in build.wave:
-            if turn.call is None and turn.step in {"edit", "mutate"} and not boundary:
-                lane, cursor = lanes[turn.lane], cursors[turn.lane]
-                local = lane_state(state, lane, cursor)
+            if isinstance(turn, TraceTurn) or turn.call is not None or boundary:
+                continue
+            lane, cursor = lanes[turn.lane], cursors[turn.lane]
+            local = lane_state(state, lane, cursor)
+            if turn.step == "prepare":
+                check = steps.prepare(lane, local, cursor)
+                checked[lane.id] = cursor, pool.submit(copy_context().run, check)
+            elif turn.step in {"edit", "mutate"}:
                 checked[lane.id] = cursor, pool.submit(copy_context().run, steps.advance, lane, local, cursor, None)
         pending: dict[str, Future[WorkerResult]] = {}
         for lane, launch in launches.items():
@@ -265,60 +348,23 @@ def run_wave(state: DeliveryState, run: StageRun, plan: LanePlan, steps: LaneSte
         if errors:
             raise errors[0]
         for turn in build.wave:
+            if isinstance(turn, TraceTurn):
+                continue
             lane, cursor = lanes[turn.lane], cursors[turn.lane]
             local: DeliveryState = lane_state(state, lane, cursor)
-            result = results.get(lane.id)
+            result = None
             if turn.call is not None:
-                call, dispatch, inputs, evidence = calls[lane.id]
-                if evidence is not True:
-                    caller: DeliveryState = {**inputs["caller"], "attempts": state.get("attempts", [])}
-                    result = settle({**inputs, "caller": caller}, dispatch, call.reservation,
-                                    evidence if isinstance(evidence, WorkerResult) else None)
+                cursors[lane.id], result = reconcile(lane.id, cursor)
                 if result is None:
                     continue
-                for record in result.get("attempts", []):
-                    child = lane.slices[cursor.next.slice].issue
-                    assert child is not None
-                    record["slice_issue"] = child
-                    charges.append(record)
-                continuation: DispatchContinuation = {
-                    **call.dispatch, "index": result.get("index", call.dispatch.get("index", 0)),
-                    "followup": result.get("followup", call.dispatch.get("followup")),
-                    "fingerprint": result.get("fingerprint", call.reservation["fingerprint"]),
-                    "sessions": result.get("sessions", call.dispatch.get("sessions", {})),
-                }
-                cursor = cursor.model_copy(update={"dispatch": continuation})
-                last = result.get("attempts", [])
-                if last and last[-1]["outcome"] in {"interrupted", "budget_exhausted"}:
-                    if last[-1]["outcome"] == "interrupted":
-                        continuation["followup"] = None
-                        try:
-                            dispatch.workspace.remove_leftover_containers()
-                        except ContainerUnavailable:
-                            pass  # The next prepare retries cleanup before a paid call can start.
-                    halt = _cap_halt(call, result, last[-1])
-                    cursors[lane.id] = cursor.model_copy(update={"halt": None if _can_resume(halt, run.start) else halt,
-                                                                 "builder_session": None if "session" in result else cursor.builder_session,
-                                                                 "dispatch": continuation})
-                    continue
-                if "halt" in result:
-                    cursors[lane.id] = cursor.model_copy(update={"halt": LaneHalt(code=result["halt"], detail=result.get("detail", "Dispatch could not start the call."))})
-                    continue
-                if "output" not in result:
-                    continue
-                dispatch_plan = call.dispatch.get("plan")
-                assert dispatch_plan is not None
-                result["plan"] = dispatch_plan
+                cursor = cursors[lane.id]
             elif boundary:
                 if boundary.get("stop") != "cancelled" or turn.step not in {"commit", "publish"}:
                     continue
                 local = {**local, "stop": "cancelled"}
             if lane.id in checked:
                 continue
-            if turn.step == "prepare":
-                check = steps.prepare(lane, local, cursor)
-                checked[lane.id] = cursor, pool.submit(copy_context().run, check)
-            elif turn.step in {"tests", "edit"}:
+            if turn.step in {"tests", "edit"}:
                 checked[lane.id] = cursor, pool.submit(copy_context().run, steps.advance, lane, local, cursor, result)
             else:
                 advanced = steps.advance(lane, local, cursor, result)
@@ -330,7 +376,19 @@ def run_wave(state: DeliveryState, run: StageRun, plan: LanePlan, steps: LaneSte
                 advanced = task.result()
                 failures += advanced.checks.verify_failures - cursor.checks.verify_failures
                 cursors[turn.lane] = advanced
-    build = build.model_copy(update={"cursors": cursors, "wave": []})
+    trace = build.trace
+    if isinstance(turn := build.wave[-1], TraceTurn):
+        assert trace is not None
+        trace, result = reconcile(turn.lane, trace)
+        if result is not None and "output" in result:
+            output = result["output"]
+            receipt = turn.call.reservation["id"]
+            question = output["human_question"]
+            accepted = ({"question": question} if question else
+                        {"writer_receipt": receipt} if turn.call.stage == "trace_write" else
+                        {"checker_receipt": receipt, "digest": spec_digest(output["checked_trace"])})
+            trace = trace.model_copy(update={"dispatch": {}, **accepted})
+    build = build.model_copy(update={"cursors": cursors, "wave": [], "trace": trace})
     base = state["run"].base_sha
     baseline = state["checks"].base_tests
     if baseline is None:

@@ -10,7 +10,7 @@ from foreman.workspace import LargePlan
 
 class LaneQuestion(NamedTuple):
     lane: str
-    child: int
+    child: int | None
     prompt: HumanPrompt
     answer: str | None
 
@@ -27,6 +27,14 @@ def revisions(state: DeliveryState | DeliveryResult, lane: BuildLane, child: int
                          lane_drawing(state), lane.id, child, receipt])
             for row in state.get("attempts", [])
             if row.get("slice_issue") == child and row["stage"] == "implement" and row["outcome"] == "ran"
+            and (receipt := row.get("attempt_id"))]
+
+
+def trace_revisions(state: DeliveryState | DeliveryResult) -> list[tuple[str, str]]:
+    return [(row["stage"], spec_digest(["implement", state["review"].review_run_id, state["run"].target(),
+                                       lane_drawing(state), row["stage"], receipt]))
+            for row in state.get("attempts", [])
+            if row["stage"] in {"trace_write", "trace_check"} and row["outcome"] == "ran"
             and (receipt := row.get("attempt_id"))]
 
 
@@ -51,6 +59,15 @@ def lane_questions(state: DeliveryState | DeliveryResult, plan: LanePlan) -> lis
             if open_text:
                 prompt = HumanPrompt(stage="implement", question=open_text, revision=markers[-1])
                 questions.append(LaneQuestion(lane.id, item.issue, prompt, None))
+    if (trace := build.trace) is not None and (trace.question or answers):
+        markers = trace_revisions(state)
+        for _, revision in markers:
+            if (saved := answers.get(revision)) is not None:
+                prompt = HumanPrompt(stage="implement", question=saved["question"], revision=revision)
+                questions.append(LaneQuestion("trace", None, prompt, saved["answer"]))
+        if trace.question:
+            prompt = HumanPrompt(stage="implement", question=trace.question, revision=markers[-1][1])
+            questions.append(LaneQuestion("trace", None, prompt, None))
     return questions
 
 
@@ -66,9 +83,14 @@ def save_replies(state: DeliveryState, questions: list[LaneQuestion], replies: d
     build, plan = state.get("lane_build"), state["plan"]
     assert build is not None
     cursors, answers = dict(build.cursors), list(plan.human_qa)
-    for lane, _, prompt, saved in questions:
+    trace = build.trace
+    for lane, child, prompt, saved in questions:
         if saved is None and prompt.revision is not None and (reply := replies.get(prompt.revision)) is not None:
             answers.append(HumanAnswer(stage="implement", question=prompt.question, answer=reply, revision=prompt.revision))
-            cursors[lane] = cursors[lane].model_copy(update={"question": ""})
+            if child is None:
+                assert trace is not None
+                trace = trace.model_copy(update={"question": ""})
+            else:
+                cursors[lane] = cursors[lane].model_copy(update={"question": ""})
     return {"plan": plan.model_copy(update={"human_qa": answers}),
-            "lane_build": build.model_copy(update={"cursors": cursors})}
+            "lane_build": build.model_copy(update={"cursors": cursors, "trace": trace})}

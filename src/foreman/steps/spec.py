@@ -84,6 +84,8 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         check_assumptions(items, assumptions, state.get("related", []))
         if selection:
             index = selection.read(run.workspace, base)
+            if len(index.get("lanes", [])) > 1:
+                selection.check_replay_entry(run.workspace, base, index["fixture"], verify_skill)
         if supplied and plan.issue_kind == "slice":
             # A filed slice's files are checked in the pinned tree, and it keeps its stored record. Admit owns its blockers.
             check_files(items, run.workspace, base, verify_skill)

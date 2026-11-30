@@ -5,6 +5,8 @@ bookout-labs/tools/docs/graph/blueprint/prompts/research.md  —  Answer the que
 bookout-labs/tools/docs/graph/blueprint/prompts/review.md  —  Review the full pull request
 bookout-labs/tools/docs/graph/blueprint/prompts/spec.md  —  Draft the plan
 bookout-labs/tools/docs/graph/blueprint/prompts/spec_check.md  —  Answer three fixed questions about the plan
+bookout-labs/tools/docs/graph/blueprint/prompts/trace_check.md  —  Independently check the draft against the approved drawing, fixture and starting state. Check every row, the route and terminal result, and each stand-in or gap. Return the complete corrected trace with a drawing citation for every row. Give one disposition per draft row in corrections. For a row that stays as drawn, set expectation to null. For a correction, name the changed expectation and cite the controlling drawing. Resolve drawing-backed corrections in this turn.
+bookout-labs/tools/docs/graph/blueprint/prompts/trace_write.md  —  Derive the expected execution of the pinned fixture from the approved drawing and starting state. State the terminal result, visible artifacts and proof first. Work backward from that result, then return the rows in execution order. Cite the drawing for each row. Name its stage, step and occurrence, inputs, result, typed saved fields, observable effects and successor. Distinguish absent fields from null and empty values. Specify the exact result, saved-field delta and effect replacements the fixture supports as a stand-in, or name the gap.
 bookout-labs/tools/docs/graph/blueprint/prompts/triage.md  —  Classify the issue
 bookout-labs/tools/docs/graph/blueprint/prompts/verify.md  —  Use the change as a user would
 bookout-labs/tools/evals/corpus/README.md  —  Known-answer corpus v1
@@ -47,6 +49,8 @@ bookout-labs/tools/src/foreman/stages/research.md  —  Answer the question from
 bookout-labs/tools/src/foreman/stages/review.md  —  Review round 1 in full. Later rounds check unresolved findings and added interdiff lines also in the PR diff.
 bookout-labs/tools/src/foreman/stages/spec.md  —  Write the spec. Cover the behavior, the product decisions, and the technical design.
 bookout-labs/tools/src/foreman/stages/spec_check.md  —  Check only the supplied candidate and its proof obligations, seams, contracts, scope and failure paths. Read the repository as needed. Do not edit files, repair the candidate, start subagents or publish issues.
+bookout-labs/tools/src/foreman/stages/trace_check.md
+bookout-labs/tools/src/foreman/stages/trace_write.md
 bookout-labs/tools/src/foreman/stages/triage.md  —  Read the request and set `triage` according to the schema. Use these values for informational or unclear requests.
 bookout-labs/tools/src/foreman/stages/verify.md
 bookout-labs/tools/src/foreman/state.py  —  Delivery graph state channels and their reducers.
