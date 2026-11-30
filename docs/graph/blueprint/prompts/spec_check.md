@@ -4,7 +4,8 @@ Read the exact candidate, the originating issue and, as needed, the pinned targe
 repository checkouts. Keep repository and GitHub state read-only.
 
 1. Does the plan cover what the issue asks? Check that the slices belong in the target repository,
-   that any removed or renamed test is justified by the issue, and that any protected change has its own slice.
+   that any removed or renamed test is justified by the issue, and that each change under `.foreman/`, the pinned
+   verify skill directory or `.github/workflows`, and each protected change to an accepted test, has its own protected slice.
 2. Does any slice dictate code in place of behavior? Flag a prescribed edit, expression or function to write.
 3. Can each criterion be proven the way the plan says? Check the proof against the pinned files and
    any assumptions it relies on, including the reason given for a criterion marked not drivable.
@@ -37,3 +38,12 @@ intent is genuinely unresolved, a question. For proof policy, ask through the ex
 gate only about a concrete choice outside the equivalent-proof rule. State the blocked proof,
 what the proposed method would establish and what would remain unproved. Cite the issue and
 return a question on its own.
+
+If an unmet environment prerequisite leaves a choice that the issue, settled rulings and
+equivalent-proof rule cannot resolve, return `human_question` with empty `findings` on the first
+check that identifies it. Name what is missing, the environment and blocked work or proof, and
+cite the issue or the pinned file and section. Offer to wait, link a prerequisite issue, or narrow
+the work or proof. Tell the human to leave the question open while waiting and to reply with
+the decision or availability evidence when ready. After a narrowing answer, check the exact
+candidate against that ruling. If the candidate still requires the blocked work or proof,
+report that candidate defect as a cited finding.

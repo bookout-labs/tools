@@ -283,21 +283,11 @@ def baseline_file(repo, revision, path):
     return result.stdout if result.returncode == 0 else None
 
 
-def inventory(target, pins):
-    """List every referenced file. `pins` maps each skill repository name to a checkout holding its pinned commit."""
+def stage_sources(target):
     specs = defaultdict(list)
     sections = defaultdict(set)
-    planned = set()
     target_prompts, runtime_prompts = set(), set()
     origins = {}
-    subprocess.run(["git", "cat-file", "-e", f"{target['baseline']}^{{commit}}"],
-                   cwd=ROOT, check=True)
-    for name, checkout in pins.items():
-        revision = target["repositories"][name]["revision"]
-        actual_pin = subprocess.check_output(["git", "rev-parse", "--verify", f"{revision}^{{commit}}"],
-                                             cwd=checkout, text=True).strip()
-        if actual_pin != revision:
-            raise ValueError(f"Pinned {name} commit is unavailable")
 
     def add_skills(section, skills):
         for skill in skills:
@@ -315,11 +305,6 @@ def inventory(target, pins):
     for section, contract in {**target["stages"], "dispatch": target["dispatch"]}.items():
         owner = contract["implementation"]["module"]
         sections[section].add(owner)
-        if section != "dispatch":
-            planned.add(owner)
-            if baseline_file(ROOT, target["baseline"], owner) is None:
-                # A stage absent at the baseline also has its runtime prompt and checks planned. Stages built at the baseline stay strict.
-                planned.update([*contract["checks"].values(), contract.get("instructions", {}).get("runtime_prompt", owner)])
         sections[section].update(contract["checks"].values())
         add_skills(section, contract.get("skills", []))
     for procedure in target["procedures"].values():
@@ -328,11 +313,33 @@ def inventory(target, pins):
         prompt, runtime_prompt = instructions["prompt"], instructions["runtime_prompt"]
         target_prompts.add(prompt)
         runtime_prompts.add(runtime_prompt)
-        if target["stages"][stage]["instructions"].get("runtime_prompt") in planned:
-            # A procedure added to a stage that is absent at the baseline has its runtime prompt planned too.
-            planned.add(runtime_prompt)
         sections[stage].update([prompt, runtime_prompt, "src/foreman/models.toml"])
         add_skills(stage, procedure.get("skills", []))
+    return sections, specs, origins, target_prompts, runtime_prompts
+
+
+def inventory(target, pins):
+    """List every referenced file. `pins` maps each skill repository name to a checkout holding its pinned commit."""
+    sections, specs, origins, target_prompts, runtime_prompts = stage_sources(target)
+    subprocess.run(["git", "cat-file", "-e", f"{target['baseline']}^{{commit}}"],
+                   cwd=ROOT, check=True)
+    for name, checkout in pins.items():
+        revision = target["repositories"][name]["revision"]
+        actual_pin = subprocess.check_output(["git", "rev-parse", "--verify", f"{revision}^{{commit}}"],
+                                             cwd=checkout, text=True).strip()
+        if actual_pin != revision:
+            raise ValueError(f"Pinned {name} commit is unavailable")
+    planned = set()
+    for contract in target["stages"].values():
+        owner = contract["implementation"]["module"]
+        planned.add(owner)
+        if baseline_file(ROOT, target["baseline"], owner) is None:
+            # A stage absent at the baseline also has its runtime prompt and checks planned.
+            planned.update([*contract["checks"].values(), contract.get("instructions", {}).get("runtime_prompt", owner)])
+    for procedure in target["procedures"].values():
+        contract = target["stages"][procedure["step"].split(".")[0]]
+        if contract["instructions"].get("runtime_prompt") in planned:
+            planned.add(procedure.get("instructions", contract["instructions"])["runtime_prompt"])
 
     files = {}
     for path in sorted(set().union(*sections.values())):

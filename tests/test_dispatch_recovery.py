@@ -37,7 +37,7 @@ from publication_fixture import REPO, TOTALS, PublicationFixture, resume_id
 from test_runner import APPROVE, FakeGitHub, FakeWorkspace, refusal
 
 
-SCRIPT = '''
+SCRIPT = r'''
 import contextlib, json, os, sys
 from decimal import Decimal
 from dataclasses import replace
@@ -59,6 +59,11 @@ workspace = FakeWorkspace(Path.cwd())
 QUOTA = Usage(cache_read_input_tokens=0, cache_creation_input_tokens=0, input_tokens=9, output_tokens=1, total_cost_usd=0.1)
 def handler(node, model, state, instruction):
     calls.append([node, model.name])
+    if mode in {"success-cap", "recover-cap"}:
+        with Path(checkpoint + ".calls").open("a") as log:
+            log.write(node + "\n")
+        return Outcome("ran", {"triage": "needs_human", "work_kind": "feature", "human_question": "Which?"},
+                       usage=QUOTA)
     if node == "triage" and mode == "entry":
         os._exit(19)
     if node == "triage" and mode in {"quota", "quota-uncommitted"} and len(calls) == 1:
@@ -76,10 +81,12 @@ def crash(*args, **kwargs):
 pin = SkillPin.model_validate_json(raw_pin)
 with patch("foreman.runner.load_config", return_value=replace(load_config(), pstack=pin, matt_skills=pin.model_copy(update={"directory": "skills"}))):
     with patch("foreman.dispatch.Attempt.record", side_effect=crash) if mode == "quota-uncommitted" else contextlib.nullcontext():
-        with patch("foreman.delivery.stage_update", side_effect=crash) if mode == "success" else contextlib.nullcontext():
+        with patch("foreman.delivery.stage_update", side_effect=crash) if mode in {"success", "success-cap"} else contextlib.nullcontext():
             forge = FakeGitHub()
             if limit:
                 forge.settings["FOREMAN_MAX_BUDGET_USD"] = limit
+            if mode in {"success-cap", "recover-cap"}:
+                forge.settings["FOREMAN_MAX_TOKENS"] = "10"
             try:
                 result = run_live_delivery(repo="Example/Engine", issue=8, checkpoint=Path(checkpoint),
                     dispatcher=handler, presentation=RunPresentation(), run=LiveRun(forge, workspace))
@@ -184,11 +191,14 @@ class CodexQuotaResumeTests(PublicationFixture):
 
 class DispatchRecoveryTests(unittest.TestCase):
     def invoke(self, config, checkpoint, phase, limit="", wait=True):
-        bootstrap = f"import sys; sys.path.insert(0, {str(Path(__file__).parent.resolve())!r})\n"
+        tests = Path(__file__).parent.resolve()
+        bootstrap = f"import sys; sys.path[:0] = {[str(tests.parent), str(tests)]!r}\n"
+        checkout = checkpoint.parent / "checkout"
+        checkout.mkdir(parents=True, exist_ok=True)
         args = [sys.executable, "-c", bootstrap + SCRIPT, phase, str(checkpoint), config.pstack.model_dump_json(), limit]
         if not wait:
-            return subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        return subprocess.run(args, capture_output=True, text=True)
+            return subprocess.Popen(args, cwd=checkout, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        return subprocess.run(args, cwd=checkout, capture_output=True, text=True)
 
     def test_each_crash_point_reconciles_before_any_repeat(self):
         # Crash in the worker, after a durable result, after a committed quota, and before a quota is recorded.
@@ -236,6 +246,25 @@ class DispatchRecoveryTests(unittest.TestCase):
                             self.assertEqual((again["result"]["stop"], again["result"]["attempts"]), ("budget_exceeded", result["attempts"]))
                         else:
                             self.assertEqual(again["result"], result)
+
+    def test_reconciling_the_same_durable_answer_at_the_cap_keeps_one_attempt(self):
+        with skill_fixture() as (config, _), TemporaryDirectory() as folder:
+            checkpoint = Path(folder) / "run.sqlite3"
+            for _ in range(2):
+                crashed = self.invoke(config, checkpoint, "success-cap")
+                self.assertEqual(crashed.returncode, 19, crashed.stderr)
+            recovered = self.invoke(config, checkpoint, "recover-cap")
+            self.assertEqual(recovered.returncode, 0, recovered.stderr)
+            output = json.loads(recovered.stdout)
+            result = output["result"]
+            self.assertEqual((result["stop"], output["calls"]), ("needs_human", []))
+            self.assertEqual(checkpoint.with_suffix(".sqlite3.calls").read_text().splitlines(), ["triage"])
+            attempt, = result["attempts"]
+            self.assertEqual(attempt["outcome"], "ran")
+            self.assertEqual(work_tokens([attempt]), 10)
+            again = self.invoke(config, checkpoint, "recover-cap")
+            self.assertEqual(again.returncode, 0, again.stderr)
+            self.assertEqual(json.loads(again.stdout), output)
 
     def test_surviving_worker_blocks_a_second_writer(self):
         with skill_fixture() as (config, _), TemporaryDirectory() as folder:
@@ -613,9 +642,8 @@ class BuilderSessionTests(PublicationFixture):
                 # The saved session is Foreman's to resume and never reaches the worker's prompt.
                 self.assertNotIn(SESSIONS[0], repair[2])
 
-    def test_a_resume_adopts_only_the_edits_the_builder_returned(self):
-        # IM1: a budget stop lands after the builder returned and before edit marked the attempt built, so the resume
-        # meets the checkout before any builder call. Edits the halt does not own stop it with the tree preserved.
+    def test_verify_resumes_after_a_cap_and_requires_the_published_checkout(self):
+        # A valid build is published at the cap. Verify resumes on that published head and preserves later edits.
         spent = Usage(input_tokens=5000, output_tokens=1, cache_read_input_tokens=0, cache_creation_input_tokens=0)
         for edited in (True, False):
             with self.subTest(edited=edited):
@@ -630,6 +658,8 @@ class BuilderSessionTests(PublicationFixture):
                 self.settings["FOREMAN_MAX_TOKENS"] = "1000"
                 halted = self.walk(model_edit=edit)
                 self.assertEqual(halted["halt"], "budget_exceeded")
+                self.assertEqual(halted["steps"][-1], "verify.drive")
+                self.assertEqual(len(self.created), 1)
                 if edited:
                     (self.checkout / "items.txt").write_text("edited after the halt\n")
                 del self.settings["FOREMAN_MAX_TOKENS"]
@@ -638,9 +668,10 @@ class BuilderSessionTests(PublicationFixture):
                     self.assertEqual(result["halt"], "dirty_worktree", result.get("halt_detail"))
                     self.assertEqual(len(builds), 1)
                     self.assertEqual((self.checkout / "items.txt").read_text(), "edited after the halt\n")
-                    self.assertEqual(self.created, [])
+                    self.assertEqual(len(self.created), 1)
                 else:
                     self.assertEqual(result["stop"], "merged", result.get("halt_detail"))
+                    self.assertEqual(len(builds), 1)
                     self.assertEqual(self.git("show", f"{self.remote_head()}:items.txt"), "one")
 
     def test_resumed_publish_refuses_a_checkout_moved_off_the_attempt(self):

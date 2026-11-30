@@ -22,6 +22,8 @@ from foreman.contract import CONTRACT_PATH
 from foreman.dry_run import ScriptHandler, SCRIPTED_USAGE
 from foreman.redaction import redact
 from foreman.github import BOT_LOGIN, CLOSE_MARKER, ForgeError, LiveForge
+from foreman.pr_explanation import HEADINGS, drawings, managed_section
+from foreman.publication import publish_pr
 from foreman.delivery import LiveRun
 from foreman.stage_output import Slice, merge_marker
 from foreman.state import ChecksState
@@ -29,14 +31,200 @@ from foreman.runner import ready_resumes, issue_thread, run_live_delivery
 from foreman.steps import CANCELLATION, implement
 from foreman.workspace import WorkState, WorkspaceError, LiveWorkspace
 from foreman.container import ContainerSpec, DockerHost, Mount, TimedOut, stream
-from publication_fixture import (CHECK, EMPTY_SLICE, IMAGE, PublicationFixture, REPO, TOTALS, VERIFY_SKILL_PATH, contract_text, resume_id,
-                                 run_subprocess, slice_body)
+from publication_fixture import (CHECK, EMPTY_SLICE, IMAGE, MUTATION, PROOF_LAUNCHER, PublicationFixture, REPO, TOTALS, VERIFY_SKILL_PATH, contract_text,
+                                 proof_command, resume_id, run_subprocess, slice_body)
 from test_delivery import BaseMergeFixture
 
 BUILDER_SESSION = "00000000-0000-4000-8000-00000000b11d"
 
 
 class PublicationTest(PublicationFixture):
+    def test_pu3_review_repairs_an_inaccurate_explanation_without_a_commit(self):
+        self.check_explanation_repair("The list displays each item once.", "The list displays each item twice.")
+
+    def test_pass_a_blocks_an_explanation_missing_the_failure_example(self):
+        self.check_explanation_repair(" Failure: two rows have the same item ID.", "")
+
+    def check_explanation_repair(self, required, incorrect):
+        examples = "Success: the item appears once. Failure: two rows have the same item ID."
+        complete = ("### What changed and why\n\nThe list displays each item once.\n\n"
+                    "### Where it changes the drawing\n\nThe item list render step changes.\n\n"
+                    f"### How you can check it\n\n{examples}\n\n"
+                    "### How to stop or reverse it\n\nRevert the PR to restore the previous item list.")
+        initial = complete.replace(required, incorrect)
+        scripted = ScriptHandler.__call__
+        read_pr = LiveForge.pull_request_for
+        write_body = LiveForge.update_pull_request_body
+        observed = []
+        repair_heads = []
+
+        def edit(_model, state, _instruction):
+            if state["review"].findings:
+                self.assertFalse(self.queued)
+                self.assertEqual(self.git("status", "--porcelain"), "")
+                repair_heads.append(self.git("rev-parse", "HEAD"))
+                explanation = complete
+            else:
+                self.edit()
+                explanation = initial
+            return Outcome("ran", {"implementation": explanation, "no_change": None, "human_question": None,
+                                   "equivalent_mutations": []}, usage=SCRIPTED_USAGE)
+
+        def review(script, node, model, state, instruction):
+            result = scripted(script, node, model, state, instruction)
+            if node != "review" or "Answer pass (a) only." not in instruction:
+                return result
+            body = managed_section(self.pr_body)
+            self.assertIn(body, instruction)
+            if required not in body:
+                result.output["findings"] = [{
+                    "id": "pr-explanation", "kind": "other", "ruling_id": None,
+                    "weight": {"path": "Pass (a) reads the incomplete explanation on the published PR.",
+                               "likelihood": "some runs", "cost": "wrong merge"},
+                    "summary": "Repair the PR explanation.", "impact": "The PR may merge with incomplete or inaccurate evidence.",
+                    "evidence": incorrect or "The check section gives a success example and omits a failure example.",
+                    "location": {"side": "head", "path": "items.txt", "line": None},
+                    "demonstration": None, "cites": None,
+                }]
+            return result
+
+        def write(forge, repo, pull, body):
+            write_body(forge, repo, pull, body)
+            observed.append(("write", pull.headRefOid, body))
+
+        def read(forge, repo, branch):
+            pull = read_pr(forge, repo, branch)
+            if observed:
+                observed.append(("read", pull.headRefOid, pull.body))
+            return pull
+
+        with (patch.object(ScriptHandler, "__call__", review), patch.object(LiveForge, "pull_request_for", read),
+              patch.object(LiveForge, "update_pull_request_body", write)):
+            result = self.walk(model_edit=edit, reviews=["approve", "approve"])
+        self.assertEqual(result["stop"], "merged")
+        [head] = self.created
+        self.assertEqual(repair_heads, [head])
+        self.assertEqual(self.published_heads, [head, head])
+        self.assertEqual((self.remote_head(), self.git("rev-list", "--count", "main..HEAD")), (head, "1"))
+        self.assertEqual(observed[:2], [("write", head, self.pr_body), ("read", head, self.pr_body)])
+        self.assertEqual(sum(action == "write" for action, _, _ in observed), 1)
+        self.assertIn(examples, self.pr_body)
+        if incorrect:
+            self.assertNotIn(incorrect, self.pr_body)
+
+    def test_pu3_explanation_repair_reads_back_and_preserves_other_body_text(self):
+        self.queue_merges = False
+        state = self.walk()
+        first = managed_section(self.pr_body)
+        for heading in HEADINGS:
+            self.assertIn(f"### {heading}", first)
+        self.assertIn("changes no Foreman stage", first)
+        self.assertIn(state["work"].head_sha, first)
+        calls = [call for call in self.calls if call["node"] in {"implement", "review"}]
+        self.assertEqual([call["node"] for call in calls], ["implement", "review", "review", "review"])
+        self.assertIn(first, calls[1]["instruction"])
+
+        references = ["Closes #8", "Closes #101", "Closes #102"]
+        notes = "### Plan check notes\n\n- Keep the existing names."
+        preserved = "\n".join(references) + f"\n\n{notes}"
+        self.pr_body = f"{preserved}\n\n{first}"
+        workspace, forge = LiveWorkspace(self.checkout), LiveForge()
+        run = SimpleNamespace(workspace=workspace, forge=forge)
+        read = lambda: forge.pull_request_for(REPO, self.branch)
+        repaired = {**state, "implementation": "### What changed and why\n\nShow each item only once."}
+        original = self.subprocess
+        writes = []
+
+        def connection_drops(command, **kwargs):
+            response = original(command, **kwargs)
+            if command[:3] == ["gh", "api", "repos/Example/Engine/pulls/12"] and "PATCH" in command:
+                writes.append(command)
+                return subprocess.CompletedProcess(command, 1, "", "HTTP 504 Temporary failure")
+            return response
+
+        with patch_github.transport(connection_drops):
+            self.assertEqual(publish_pr(repaired, run, references, bool, read), {})
+            self.assertEqual(publish_pr(repaired, run, references, bool, read), {})
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(len(self.created), 1)
+        self.assertEqual(self.remote_head(), state["work"].head_sha)
+        self.assertTrue(self.pr_body.startswith(preserved + "\n\n"))
+        self.assertIn("Show each item only once.", managed_section(self.pr_body))
+        self.assertNotIn(first, self.pr_body)
+
+    def test_pu3_unobserved_body_write_does_not_publish(self):
+        self.queue_merges = False
+        state = self.walk()
+        run = SimpleNamespace(workspace=LiveWorkspace(self.checkout), forge=LiveForge())
+        read = lambda: run.forge.pull_request_for(REPO, self.branch)
+        with patch.object(run.forge, "update_pull_request_body"):
+            result = publish_pr({**state, "implementation": "Revised prose"}, run, ["Closes #8"], bool, read)
+        self.assertEqual(result["stop"], "publication_unreconciled")
+
+    def test_pu4_stage_ownership_uses_both_renamed_paths_and_reports_unknown(self):
+        from docs.graph.blueprint import pr_drawings as projector
+
+        target = projector.load_target()
+        graph = projector.project
+        with patch.object(projector, "project", side_effect=AssertionError("No stage needs projection")) as compile_graph:
+            empty = projector.render_affected(target, target, ["docs/graph/blueprint/glossary.md"], compile_graph)
+        self.assertEqual(empty, {"stages": {}, "unknown": []})
+        for path in ("src/foreman/stages/implement.md", "src/foreman/workspace.py"):
+            file = self.checkout / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(path)
+        self.git("add", "src")
+        self.git("commit", "-m", "Paths to change")
+        base = self.git("rev-parse", "HEAD")
+        self.git("mv", "src/foreman/stages/implement.md", "src/foreman/stages/unknown.md")
+        (self.checkout / "src/foreman/workspace.py").write_text("updated")
+        self.git("add", "src")
+        self.git("commit", "-m", "Change shared source and rename prompt")
+        head = self.git("rev-parse", "HEAD")
+        workspace = LiveWorkspace(self.checkout)
+        paths = sorted(workspace.changed_files(base, head))
+        result = projector.render_affected(target, target, paths, graph)
+        self.assertEqual(set(result["stages"]), {"implement", "spec", "verify"})
+        self.assertEqual(result["unknown"], ["src/foreman/stages/unknown.md"])
+        approved = "flowchart TD\n    a[Approved step]"
+        with patch.object(workspace, "run", side_effect=lambda command, *, base, log: log(json.dumps(result)) or 0), \
+                patch.object(workspace, "tracked_file", return_value=approved.encode()) as read:
+            body = drawings(workspace, "bookout-labs/tools", base, head, setup_base=base)
+        self.assertIn(f"Implement · Approved drawing · `{base}`", body)
+        self.assertIn(f"Implement · Drawing from checked code · `{head}`", body)
+        self.assertIn("Approved step", body)
+        self.assertIn("Mutations caught", body)
+        self.assertIn("could not determine which stages own src/foreman/stages/unknown.md", body)
+        read.assert_any_call(base, "docs/graph/blueprint/views/stages/implement.mmd")
+
+    def test_slice_heads_remain_pinnable_after_empty_slice_and_combined_repair(self):
+        from foreman.slices import prefix
+        from foreman.state import PlanState, ReviewState, RunState
+
+        base = self.git("rev-parse", "HEAD")
+        workspace = LiveWorkspace(self.checkout)
+        workspace.create_branch(self.branch, "main", pinned=base)
+        (self.checkout / "items.txt").write_text("First checked slice\n")
+        workspace.commit("First slice\n\nForeman-Slice: #101")
+        first = self.git("rev-parse", "HEAD")
+        self.git("push", "origin", self.branch)
+        workspace.commit("Already holds\n\nForeman-Slice: #102", allow_empty=True)
+        second = self.git("rev-parse", "HEAD")
+        self.assertEqual(workspace.tree(second), workspace.tree(first))
+        (self.checkout / "items.txt").write_text("Combined review fix\n")
+        workspace.commit("Review fix")
+        fixed = self.git("rev-parse", "HEAD")
+        self.git("push", "origin", self.branch)
+        state = {"run": RunState(base_sha=base, request=f"Issue\n\nlarge plan {base} plan.yaml"),
+                 "plan": PlanState(batch_issues=[101, 102], slices=[EMPTY_SLICE, EMPTY_SLICE]),
+                 "checks": ChecksState(), "review": ReviewState()}
+        self.assertEqual(prefix(workspace, state, fixed), [(101, first), (102, second)])
+        consumer = self.checkout.parent / "consumer"
+        self.git("init", str(consumer))
+        self.git("-C", str(consumer), "fetch", str(self.remote), first)
+        self.assertEqual(self.git("-C", str(consumer), "rev-parse", "FETCH_HEAD"), first)
+        self.assertEqual(self.git("-C", str(consumer), "show", "FETCH_HEAD:items.txt"), "First checked slice")
+
     def test_new_branch_uses_origin_with_stale_missing_or_detached_local_base(self):
         for kind in ("stale", "missing", "newer", "divergent"):
             with self.subTest(kind=kind):
@@ -224,7 +412,7 @@ class PublicationTest(PublicationFixture):
         result = self.walk(edit)
         self.assertEqual(result["stop"], "merged")
         head = result["work"].head_sha
-        self.assertEqual(self.git("ls-tree", "-r", "--name-only", head).split(), [VERIFY_SKILL_PATH, CONTRACT_PATH, "items.txt"])
+        self.assertEqual(self.git("ls-tree", "-r", "--name-only", head).split(), [VERIFY_SKILL_PATH, CONTRACT_PATH, PROOF_LAUNCHER, "items.txt"])
         self.assertIn(head, self.git("ls-remote", "origin"))
 
     def test_two_review_rounds_keep_the_checked_tree_while_origin_advances(self):
@@ -1094,9 +1282,9 @@ class PublicationTest(PublicationFixture):
 
         def run(workspace, command, seconds, log):
             code = real(workspace, command, seconds, log)
-            seen.extend([command] if command == CHECK else [])
+            seen.extend([command] if command == self.check else [])
             # Prepare's check at the base runs first, so the candidate's first check is the second.
-            if len(seen) == 2 and command == CHECK and not ran:
+            if len(seen) == 2 and command == self.check and not ran:
                 ran.append(command)
                 if move == "switch":
                     self.git("switch", "-q", "-c", "moved")
@@ -1304,7 +1492,8 @@ class PublicationTest(PublicationFixture):
         output = bytearray()
         exited = False
         try:
-            deadline = time.monotonic() + 5
+            # The deadline covers the child's Python start-up as well as Git's own 3 s limit, so it holds on a loaded host.
+            deadline = time.monotonic() + 15
             while time.monotonic() < deadline:
                 if select.select([master], [], [], 0.1)[0]:
                     try:
@@ -1703,7 +1892,7 @@ class AttemptContainerTest(PublicationFixture):
         # Prepare runs the check at the base, edit runs it on the candidate and mutate runs the sample there (:525, :527, :529).
         self.assertEqual(ran, [("test -e .git", self.checkout), (f"echo one >> {installs}", self.checkout),
                                (f"echo two >> {installs}", self.checkout), (self.check, self.checkout), (self.check, self.checkout),
-                               ("printf '%s\\n' items.txt:1 | {\ncat >/dev/null\n}", self.checkout)])
+                               (f"printf '%s\\n' items.txt:1 | {{\n{proof_command(MUTATION)}\n}}", self.checkout)])
         # The network is the container's only during setup.
         self.assertEqual(self.containers.isolated, {name})
 
@@ -1773,7 +1962,8 @@ class AttemptContainerTest(PublicationFixture):
         workspace.prepare_container(base=self.git("rev-parse", "HEAD"), log=None)
         (_, spec), = self.containers.specs.items()
         common = (self.checkout / ".git").resolve()
-        self.assertEqual(spec.mounts, (Mount(self.checkout), Mount(common, read_only=True), Mount(scratch)))
+        self.assertEqual(spec.mounts, (Mount(self.checkout), Mount(common, read_only=True), Mount(scratch),
+                                       Mount(scratch / "verify-skill", read_only=True)))
         self.assertTrue(scratch.is_dir())
         # A second use in the same process finds the container running and builds none.
         workspace.prepare_container(base=self.git("rev-parse", "HEAD"), log=None)
@@ -1841,15 +2031,17 @@ class WeakenedChecksTest(PublicationFixture):
 
     def setUp(self):
         super().setUp()
-        (self.checkout / "check.sh").write_text(WEAKENED_CHECK)
+        self.script = ".foreman/check.sh"
+        (self.checkout / self.script).write_text(WEAKENED_CHECK)
         (self.checkout / ".gitignore").write_text("reports/\n")
         (self.checkout / "cases").mkdir()
         for name in ("kept", "old"):
             (self.checkout / "cases" / f"{name}.t").write_text("always\n")
-        self.git("add", "--", "check.sh", ".gitignore", "cases")
+        self.git("add", "--", self.script, ".gitignore", "cases")
         self.git("commit", "-qm", "Check")
-        self.set_contract("sh check.sh")
+        self.set_contract(f"sh {self.script}")
         self.builds: list[tuple[str, int]] = []
+        self.writes: list[str] = []
 
     def deliver(self, item, *rounds, fixtures=()):
         """Run the issue with the slice. The builder's nth call makes the nth round's edits, then the real edit."""
@@ -1858,6 +2050,7 @@ class WeakenedChecksTest(PublicationFixture):
 
         def handler(node, model, state, instruction):
             if node == "implement_tests":
+                self.writes.append(ChecksState.model_validate(state["checks"]).failure_output)
                 (self.checkout / "accept").mkdir(exist_ok=True)
                 (self.checkout / "accept/once.t").write_text("needs-items\n")
                 paths = ["accept/once.t"]
@@ -1917,7 +2110,7 @@ class WeakenedChecksTest(PublicationFixture):
                 self.assert_weakened_once(self.deliver(EMPTY_SLICE, weaken, restore), *evidence)
 
     def test_a_passing_check_that_writes_no_report_cannot_reuse_the_bases_report(self):
-        self.set_contract("test -f skip-report || sh check.sh")
+        self.set_contract(f"test -f skip-report || sh {self.script}")
         result = self.deliver(EMPTY_SLICE, self.write("skip-report"), lambda: (self.checkout / "skip-report").unlink())
         self.assert_weakened_once(result, "is missing in the candidate's report")
 
@@ -1950,9 +2143,42 @@ fi
     def test_a_test_writer_cannot_exempt_a_protected_file_as_a_fixture(self):
         tested = {**EMPTY_SLICE, "criteria": [{"text": "List each item.", "proof": {"kind": "test"}}]}
         result = self.deliver(tested, lambda: None, self.restore(VERIFY_SKILL_PATH), fixtures=[VERIFY_SKILL_PATH])
-        self.assertIn(f"{VERIFY_SKILL_PATH} is a protected file", self.builds[1][0])
+        self.assertIn(f"{VERIFY_SKILL_PATH} is a protected file", self.writes[1])
+        self.assertEqual(self.builds, [])
+        self.assertEqual(sum(ran.command == self.check for ran in self.containers.ran), 1)
         self.assertFalse(self.created)
         self.assertEqual(result["stop"], "failed_check_cap")
+
+    def test_a_renamed_check_script_is_rejected_before_the_candidate_check(self):
+        sibling = self.checkout / ".foreman-example/check.sh"
+        sibling.parent.mkdir()
+        check_path = self.checkout / self.script
+        def restore():
+            self.assertEqual(sum(ran.command == self.check for ran in self.containers.ran), 1)
+            sibling.rename(check_path)
+            sibling.write_text("same prefix, outside the protected directory\n")
+        result = self.deliver(EMPTY_SLICE, lambda: check_path.rename(sibling), restore)
+        self.assert_weakened_once(result, f"{self.script} is a protected file")
+        self.assertNotIn(".foreman-example/check.sh is", self.builds[1][0])
+
+    def test_a_protected_slice_runs_its_edited_script(self):
+        item = {**EMPTY_SLICE, "kind": "protected", "files": [self.script]}
+        result = self.deliver(item, self.write(self.script, "exit 42\n"))
+        self.assertEqual(result["stop"], "failed_check_cap")
+        self.assertEqual(result["checks"].check_exit_code, 42)
+        self.assertEqual(self.created, [])
+
+    def test_confirmation_uses_the_protected_candidates_named_script_and_merge_sha(self):
+        path = ".foreman/confirm.sh"
+        self.write(path, "exit 1\n")()
+        self.git("add", path)
+        self.git("commit", "-qm", "Add confirmation script")
+        production = {"command": f'sh {path} "$1"', "not_deployed_exit": 3, "timeout_seconds": 60}
+        self.set_contract(production=json.dumps(production))
+        item = {**EMPTY_SLICE, "kind": "protected", "files": [path]}
+        result = self.deliver(item, self.write(path, f'test "$1" = {"e" * 40}\n'))
+        self.assertEqual(result["stop"], "merged", result.get("halt_detail"))
+        self.assertEqual(result["merge"].production_check.exit_code, 0)
 
     def test_IM7_a_listed_removed_test_may_be_missing(self):
         listed = {**EMPTY_SLICE, "removed_tests": [{"test": '["", ["check"], "cases", "old"]', "reason": "The view no longer has the old mode."}]}
@@ -1988,7 +2214,7 @@ fi
 
     def test_IM11_a_revert_deletes_exactly_its_merge_commits_tests_samples_no_mutation_and_publishes(self):
         # Every sampled line survives, so a sample of the revert's lines would return it to edit.
-        self.set_contract("sh check.sh", mutation='sed \'s/.*/{"line": "&", "id": "&", "result": "survived"}/\'')
+        self.set_contract(f"sh {self.script}", mutation='sed \'s/.*/{"line": "&", "id": "&", "result": "survived"}/\'')
         result = self.deliver(self.reverting(), lambda: (self.checkout / "cases/added.t").unlink())
         self.assertEqual(result["stop"], "merged", result.get("halt_detail"))
         # Prepare routed prepared without the acceptance test writer, edit accepted the removal and mutate sampled nothing.

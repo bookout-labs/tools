@@ -80,7 +80,7 @@ def _row(cells: Sequence[str]) -> str:
 
 
 def run_report(state: DeliveryState | DeliveryResult, start: StartSettings | None, running: Running | None = None,
-               cut_off: CutOffCall | None = None) -> str:
+               cut_off: CutOffCall | None = None, *, lane_heads: Sequence[tuple[int, str]] = ()) -> str:
     """The report of the step under way, or of the step where the run stopped, which the run's steps end with. The caps are the
     run's saved start, and a call a stop cut off after it was sent shows as interrupted with unknown spend."""
     run, plan, checks, steps = state["run"], state["plan"], state["checks"], state.get("steps", [])
@@ -102,8 +102,9 @@ def run_report(state: DeliveryState | DeliveryResult, start: StartSettings | Non
         f"Blocking rounds: {history({'rounds': state['review'].review_findings}).blocking}",
     ]
     if start is not None:
-        spent = claude_spend(attempts)
-        lines += [f"Tokens: {_cell(work_tokens(attempts))} of {start.max_tokens}",
+        active = attempts[start.budget_attempt_offset:]
+        spent = claude_spend(active)
+        lines += [f"Tokens: {_cell(work_tokens(active))} of {start.max_tokens}",
                   f"Dollars: {'unknown' if spent is None else f'${spent}'} of ${start.max_budget_usd}"]
     merge = state.get("merge", MergeState())
     pr = (merge.observation or {}).get("pr")
@@ -117,6 +118,8 @@ def run_report(state: DeliveryState | DeliveryResult, start: StartSettings | Non
         lines.append(f"Verify evidence: {evidence}")
     lines += [f"Released: {issue}" for issue in state.get("released", [])]
     repository = f"https://github.com/{run.repo}"
+    if lane_heads and (work := state.get("work")) is not None:
+        lines += [f"Lane head: #{child} on `{work.branch}` [{sha}]({repository}/commit/{sha})" for child, sha in lane_heads]
     for escape in merge.escapes:
         name = ESCAPE_KINDS[escape.kind]
         if escape.kind == "revert" and merge.revert_issue is not None:

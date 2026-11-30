@@ -63,7 +63,7 @@ class ProductionWorkspace:
     def __init__(self, command="true", not_deployed_exit=3, timeout_seconds=60):
         self.root = Path(__file__).parent
         self.contract = contract_text(production=f"{{command: {json.dumps(command)}, not_deployed_exit: {not_deployed_exit}, "
-                                                 f"timeout_seconds: {timeout_seconds}}}")
+                                                 f"timeout_seconds: {timeout_seconds}}}", wrapped=False)
 
     def tracked_file(self, base, path):
         return self.contract
@@ -389,6 +389,53 @@ class ReadinessTest(unittest.TestCase):
 class MergeWaitTest(WakeTest):
     """ME12 on the runner: mergeability not computed for more than a minute halts, and Ready added again reads the PR again. A
     required check that stays pending pauses arm without halting, and its check_suite delivery wakes the run, which arms."""
+
+    def test_merged_wake_reads_the_exact_pr_and_preserves_reviewed_head_binding(self):
+        repo = "Example/Engine"
+        wake = ["wake", "--repo", repo, "--issue", "8"]
+        branch_read, pr_read, repo_read, queue_read = (
+            "pr view", f"repos/{repo}/pulls/12", "repo view", f"repos/{repo}/rules/branches/main",
+        )
+        legacy_read = f"repos/{repo}/branches/main"
+        checks_read = f"repos/{repo}/commits/{HEAD}/check-runs?filter=latest&per_page=100"
+        statuses_read = f"repos/{repo}/commits/{HEAD}/statuses?per_page=100"
+        for hint, merged, head, expected, reads in (
+            ([], True, HEAD, "merged", [branch_read, pr_read, repo_read, queue_read]),
+            (["--merged-pr", "12"], True, HEAD, "merged", [pr_read]),
+            (["--merged-pr", "12"], True, "d" * 40, "merged_unreviewed", [pr_read]),
+            (["--merged-pr", "12"], False, HEAD, "merge_pending",
+             [pr_read, branch_read, pr_read, repo_read, queue_read, legacy_read, checks_read, statuses_read, pr_read]),
+        ):
+            with self.subTest(hint=hint, merged=merged, head=head):
+                self.checkpoint = self.cwd.parent / f"wake-{expected}-{bool(hint)}.sqlite3"
+                self.github = test_runner.FakeGitHub()
+                self.github.queue_merges = False
+                queued = self.walk([{"triage": "plan"}, {"implementation": "built"}, test_runner.APPROVE])
+                self.assertEqual(queued["stop"], "merge_pending")
+                branch = queued["work"].branch
+                reading = {**READINESS, "state": "closed" if merged else "open", "merged": merged,
+                           "head": {"sha": head, "ref": branch}, "mergeable_state": "clean", "merge_commit_sha": MERGE if merged else None}
+                replies = {
+                    branch_read: {**PR, "headRefName": branch},
+                    pr_read: reading,
+                    repo_read: {"default_branch": "main"},
+                    queue_read: RULES,
+                    legacy_read: {"commit": {"sha": BASE}, "protection": {"required_status_checks": {"contexts": [], "checks": []}}},
+                    checks_read: [{"check_runs": []}],
+                    statuses_read: [[]],
+                }
+                seen = []
+
+                def reply(_, command):
+                    route = command[2] if command[1] == "api" else " ".join(command[1:3])
+                    seen.append(route)
+                    return json.dumps(replies[route])
+
+                with (projected_github(repo, side_effect=reply),
+                      patch.object(self.github, "readiness", LiveForge().readiness)):
+                    _, _, result = self.command([*wake, *hint])
+                self.assertEqual(result["stop"], expected)
+                self.assertEqual(seen, reads)
 
     def test_a_pending_check_waits_for_its_delivery_and_uncomputed_mergeability_halts(self):
         replies = [{"triage": "plan"}, {"implementation": "built"}, test_runner.APPROVE]

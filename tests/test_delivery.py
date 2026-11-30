@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
+from typing import get_args
 
 from foreman.adapters import Outcome
 from foreman.check_output import CheckEvidence
@@ -16,6 +17,7 @@ from foreman.config import PSTACK_PIN, ModelSpec, NodeConfig, load_config
 from foreman.cli import run_exit_code
 from foreman.delivery import LiveRun, compile_delivery, run_delivery, stage_text
 from foreman.runner import run_live_delivery
+from foreman.stage_output import WorkKind
 from foreman.stages import STAGES
 from foreman.worker import assignment
 from foreman.state import ChecksState
@@ -23,8 +25,7 @@ from foreman.workspace import LiveWorkspace, WorktreeState
 from unittest.mock import patch
 from foreman.dry_run import DryRun, ScriptHandler, SCRIPTED_USAGE
 from skill_fixture import FixtureSkills, skill_fixture
-from foreman.contract import CONTRACT_PATH
-from publication_fixture import TEST_REPORT, PublicationFixture, contract_text, run_subprocess, slice_body
+from publication_fixture import PROOF_LAUNCHER, TEST_REPORT, VERIFY_SKILL_PATH, PublicationFixture, contract_text, proof_command, run_subprocess, slice_body
 
 
 SLICES = [
@@ -64,7 +65,7 @@ def walk(handler, check="npm run check", config=None, *, slice=EMPTY_SLICE, comm
     with skill_fixture(config) as (fixture_config, scratch):
         return run_delivery(
             handler, repo="DoctorCRE/doctorcre-engine", request="Add a field",
-            contract=contract_text(check), slice=slice, config=fixture_config, scratch=scratch, commands=commands, checkout=checkout,
+            contract=contract_text(check, wrapped=False), slice=slice, config=fixture_config, scratch=scratch, commands=commands, checkout=checkout,
         )
 
 
@@ -324,7 +325,8 @@ class DeliveryTest(unittest.TestCase):
                          "Ask a question that cites the plan fact and the code.",
                          "On a first attempt whose acceptance already holds on the pinned base, edit nothing and set no_change "
                          "to the checks you ran and what they showed.",
-                         "A clean tree without that evidence is an invalid answer."):
+                         "When the published explanation is the only review blocker, rewrite it in `implementation` "
+                         "and leave the checked tree clean."):
             self.assertIn(sentence, instruction)
         self.assertEqual(result["stop"], "needs_human")
         self.assertIn(question, result["halt_detail"])
@@ -505,7 +507,7 @@ class DeliveryTest(unittest.TestCase):
         self.assertNotIn("gpt-6.2-sol-high", " ".join(by_node.values()))
 
     def test_work_kind_selects_implement_and_research_methods(self):
-        for kind in ("feature", "bug_fix", "refactoring", "perf_issue"):
+        for kind in get_args(WorkKind):
             with self.subTest(kind=kind):
                 # A refactor or perf slice's criteria already hold at the base, so a drive proves them.
                 driven = {**EMPTY_SLICE, "criteria": [{"text": "A move is stored.", "proof": {"kind": "drive", "not_drivable": None}}]}
@@ -513,6 +515,8 @@ class DeliveryTest(unittest.TestCase):
                 methods = next(record["methods"] for record in built["attempts"] if record["stage"] == "implement")
                 self.assertEqual("tdd/SKILL.md" in methods, kind == "bug_fix")
                 self.assertEqual("benchmark-checklist/SKILL.md" in methods, kind == "perf_issue")
+                for method in ("no-comments/SKILL.md", "unslop/SKILL.md", "technical-writing/SKILL.md"):
+                    self.assertEqual(methods.count(method), 1, methods)
 
                 researched = walk(ScriptHandler(triage="question", work_kind=kind), slice=None)
                 research = researched["attempts"][-1]["methods"]
@@ -525,7 +529,44 @@ class DeliveryTest(unittest.TestCase):
             with self.subTest(item=item):
                 result = walk(ScriptHandler(triage="plan", slices=[{**EMPTY_SLICE, "stateful": True}]), slice=item)
                 methods = next(record["methods"] for record in result["attempts"] if record["stage"] == "spec")
-                self.assertEqual("statechart/SKILL.md" in methods, item is not None and item["stateful"])
+                self.assertEqual(methods.count("statechart/SKILL.md"), 1)
+
+    def test_every_spec_draft_receives_the_full_statechart_skill(self):
+        statechart = "statechart/SKILL.md"
+        to_tickets = "engineering/to-tickets/SKILL.md"
+        invalid = {**EMPTY_SLICE, "files": ["/policy.py"]}
+        for name, item in (("fresh parent", None), ("stateless slice", invalid),
+                           ("stateful slice", {**invalid, "stateful": True})):
+            script = ScriptHandler(triage="plan", spec_gate="needs_human")
+            dispatched_methods = []
+            with skill_fixture() as (config, scratch):
+                skill_path = (scratch / "skills" / statechart).resolve()
+
+                def worker(node, model, state, instruction):
+                    if node == "spec":
+                        plan = state["plan"]
+                        if item is None:
+                            self.assertIsNone(plan.slice)
+                            self.assertIsNone(plan.spec_rejection)
+                        else:
+                            self.assertEqual(plan.slice["stateful"], item["stateful"], name)
+                            self.assertEqual(plan.spec_rejection["kind"], "file_path")
+                            self.assertIn("/policy.py", plan.spec_rejection["detail"])
+                        methods = state["dispatch_plan"]["methods"]
+                        self.assertEqual(methods.count(statechart), 1, f"{name}: {methods}")
+                        self.assertEqual(methods.count(to_tickets), int(item is None), name)
+                        self.assertTrue(skill_path.is_file(), skill_path)
+                        self.assertIn(f"Read {skill_path} in full and follow it.", instruction.splitlines())
+                        dispatched_methods.append(list(methods))
+                    return script(node, model, state, instruction)
+
+                result = run_delivery(worker, repo="DoctorCRE/doctorcre-engine", request="Add a field",
+                                      slice=item, config=config, scratch=scratch)
+
+            self.assertEqual(result["stop"], "needs_human", name)
+            self.assertEqual(len(dispatched_methods), 1, name)
+            self.assertEqual([record["methods"] for record in result["attempts"] if record["stage"] == "spec"],
+                             dispatched_methods, name)
 
     def test_worker_gets_absolute_read_only_method_paths(self):
         script = ScriptHandler(triage="plan")
@@ -574,7 +615,7 @@ class WorkerInputTests(unittest.TestCase):
                 real_check = workspace._run_prepared
 
                 def check(command, seconds, log):
-                    if command == "exit 0" and (workspace.root / "tests/test_acceptance.py").exists():
+                    if command == proof_command("exit 0") and (workspace.root / "tests/test_acceptance.py").exists():
                         report = workspace.root / TEST_REPORT
                         report.parent.mkdir(exist_ok=True)
                         red = "<failure/>" if workspace.current.clean else ""
@@ -637,7 +678,9 @@ class BaseMergeFixture(PublicationFixture):
         for args in (("fetch", "-q", "origin"), ("checkout", "-q", "-B", self.base, f"origin/{self.base}")):
             run_subprocess(["git", *args], cwd=other, check=True)
         for name, text in files.items():
-            (other / name).write_text(text)
+            path = other / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
         for name in deleted:
             (other / name).unlink()
         for args in (("add", "--all"), ("-c", "user.name=Base", "-c", "user.email=base@example.com", "-c", "commit.gpgsign=false",
@@ -713,16 +756,16 @@ class BaseMergeTest(BaseMergeFixture):
         self.assertEqual(self.merge_parents(), [self.published_heads[0], seen["base"]])
         self.assertEqual(self.later_stages(result), ["verify", "review"])
 
-    def test_IM16_a_base_that_changed_the_contract_file_merges_nothing(self):
+    def test_IM16_a_base_that_changed_a_foreman_script_merges_nothing(self):
         """The run keeps its admitted contract. Ready checks the base again without a worker. A stop older than the latest
         Ready no longer counts. A stop after it ends the run cancelled and closes the PR, leaving the branch. Waking a halted
         run on the stop comment is B2's, so here the stop is read when the run resumes."""
-        contract = (self.checkout / CONTRACT_PATH).read_text() + "# The base's new contract\n"
-        edit, _ = self.builder({CONTRACT_PATH: contract, "items.txt": "main\n"},
-                               lambda: self.fail("No worker runs when the base changed the contract file"))
+        script = (self.checkout / PROOF_LAUNCHER).read_text() + "# Base script change\n"
+        edit, _ = self.builder({PROOF_LAUNCHER: script, "items.txt": "main\n"},
+                               lambda: self.fail("No worker runs when the base changed a protected script"))
         halted = self.walk(model_edit=edit, reviews=["approve", "approve"])
         self.assertEqual((halted["stop"], halted["steps"][-1]), ("base_protected_changed", "implement.prepare"))
-        self.assertIn(CONTRACT_PATH, halted["halt_detail"])
+        self.assertIn(PROOF_LAUNCHER, halted["halt_detail"])
         published = self.remote_head()
         self.assertEqual([attempt["stage"] for attempt in halted["attempts"]].count("implement"), 1)
         # The checkout is unchanged: clean, at the published head, with no merge started.
@@ -746,6 +789,28 @@ class BaseMergeTest(BaseMergeFixture):
         cancelled = self.walk(self.no_worker)
         self.assertEqual((cancelled["stop"], self.closed, self.remote_head()), ("cancelled", True, published))
         self.assertEqual(cancelled["attempts"], halted["attempts"])
+
+    def test_IM17_a_base_that_changed_the_named_verify_recipe_merges_nothing(self):
+        recipe = str(Path(VERIFY_SKILL_PATH).with_name("recipe.md"))
+        (self.checkout / recipe).write_text("Pinned recipe\n")
+        self.git("add", recipe)
+        self.git("commit", "-qm", "Add verify recipe")
+        self.git("push", "origin", self.base)
+        self.slice = {**self.slice, "kind": "protected", "files": [recipe]}
+        edit, _ = self.builder({recipe: "Main recipe\n"}, lambda: self.fail("No worker runs after named-path drift"))
+        halted = self.walk(model_edit=edit, reviews=["approve", "approve"])
+        self.assertEqual(halted["stop"], "base_protected_changed")
+        self.assertIn(recipe, halted["halt_detail"])
+        self.assertEqual(self.published_heads, [self.remote_head()])
+
+    def test_IM17_a_base_that_changed_only_an_unrelated_workflow_can_merge(self):
+        recipe = str(Path(VERIFY_SKILL_PATH).with_name("recipe.md"))
+        self.slice = {**self.slice, "kind": "protected", "files": [recipe]}
+        edit, seen = self.builder({".github/workflows/extra.yml": "name: Extra\n"},
+                                  lambda: self.fail("Git merged every file"))
+        result = self.walk(model_edit=edit, reviews=["approve", "approve"])
+        self.assertEqual(result["stop"], "merged", result.get("halt_detail"))
+        self.assertEqual(self.merge_parents(), [self.published_heads[0], seen["base"]])
 
 
 class ContainerLimitTest(PublicationFixture):

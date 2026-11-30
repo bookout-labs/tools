@@ -212,6 +212,7 @@ def main(
     wake = commands.add_parser("wake", help="wake an issue's open run: it reads the issue for a stop, then continues a run that waits")
     wake.add_argument("--repo", required=True)
     wake.add_argument("--issue", type=int, required=True)
+    wake.add_argument("--merged-pr", type=int, help=argparse.SUPPRESS)
 
     accept = commands.add_parser("accept", help="decide whether a GitHub delivery starts or wakes a run")
     accept.add_argument("--event", required=True, help="the delivery's X-GitHub-Event header")
@@ -220,6 +221,7 @@ def main(
     receive = commands.add_parser("receive", help="receive the App's webhook deliveries and run what accept answers")
     receive.add_argument("--port", type=int, default=PORT)
     receive.add_argument("--host", default="127.0.0.1")
+    receive.add_argument("--managed", action="store_true", help="wait for delivery completion on the Studio's private listener")
 
     args = parser.parse_args(argv)
     store = checkpoint or checkpoint_store()
@@ -290,8 +292,11 @@ def main(
             secret = webhook_secret()
             runs.fill()
             forge = live_run.forge if live_run is not None else LiveForge()
-            server = listener((args.host, args.port), secret, runs, run_foreman,
-                              lambda answer: started_by(answer, forge, store), forge)
+            address = (args.host, args.port)
+            def released(answer: Accepted) -> list[str]:
+                return started_by(answer, forge, store)
+            server = (listener(address, secret, runs, run_foreman, released, forge, managed=True) if args.managed
+                      else listener(address, secret, runs, run_foreman, released, forge))
         except (OSError, ValueError) as exc:
             print(f"cannot receive deliveries: {exc}", file=sys.stderr)
             return 1
@@ -307,7 +312,7 @@ def main(
     presentation = RunPresentation()
 
     def live(repo: str, issue: int, workspace: LiveWorkspace, *, answer: str | None = None, request: str | None = None,
-             wake: bool = False) -> int:
+             wake: bool = False, merged_pr: int | None = None) -> int:
         target = replace(live_run or LiveRun(LiveForge(), workspace), check_log=_write_check_log)
 
         def reported(result: DeliveryResult) -> None:
@@ -332,6 +337,7 @@ def main(
                         presentation=presentation,
                         score=dispatcher.ask,
                         wake=wake,
+                        merged_pr=merged_pr,
                         report=reported,
                         log=lambda message: _write_run_log(message, file=sys.stderr),
                     )
@@ -388,7 +394,9 @@ def main(
                 saved = saved_workspace(store, thread)
                 # Ready added again resumes a halted or interrupted run in its saved checkout. The runner reads the repository's settings.
                 workspace = LiveWorkspace.for_run(state_home(), args.repo, args.issue, saved=saved)
-                return live(args.repo, args.issue, workspace, wake=args.command == "wake")
+                if args.command == "wake":
+                    return live(args.repo, args.issue, workspace, wake=True, merged_pr=args.merged_pr)
+                return live(args.repo, args.issue, workspace)
         except (CredentialFailure, ForgeError, OSError, ValueError) as exc:
             _write_run_log(str(exc), file=sys.stderr)
             return 1
@@ -455,7 +463,7 @@ def doctor_command(repo: str, forge: Forge, store: Path) -> int:
                                       clones=Path(scratch) / "clones", related=Path(scratch) / "related")
             workspace.validate_origin(repo)
             base = workspace.pin_base(forge.default_branch(repo))
-            full(workspace, forge, repo, base, contract(workspace, base), None)
+            full(workspace, forge, repo, base, contract(workspace, base), _write_check_log)
             store.parent.mkdir(parents=True, exist_ok=True)
             with closing(sqlite3.connect(store)) as connection:
                 GreenChecks(connection).record(repo, contract_digest(workspace, base))

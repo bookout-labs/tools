@@ -11,7 +11,7 @@ from foreman.outcomes import Halt, stopped
 from foreman.stage_output import load_stored_slice, merge_marker
 from foreman.state import DeliveryState, DeliveryUpdate
 from foreman.steps import StageInput, StageRun, human_stop
-from foreman.workspace import WorkspaceError
+from foreman.workspace import WorkspaceError, LargePlan
 
 HALTS = [Halt.missing_slice, Halt.skill_missing, Halt.invalid_output, Halt.git_failed, Halt.not_ready]
 ROUTES = ("question", "plan", "supplied_slice", "cancelled", "halted")
@@ -35,16 +35,19 @@ def admit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         if is_batch_child(issue["author"], issue["body"]):
             return {"stop": "blocked", "halt_detail": f"#{number} is built by its parent run."}
         if READY_LABEL not in issue["labels"]:
-            # Only an issue that carries Ready is admitted, so a delivery that outlived its label leaves it unadmitted.
             return {"stop": "blocked", "halt_detail": f"#{number} does not carry the {READY_LABEL} label."}
         plan = state["plan"].model_copy(update={"issue_kind": "slice" if "slice" in issue["labels"] else "parent"})
+        if LargePlan.from_body(issue["body"]):
+            assert run.start is not None
+            if plan.issue_kind != "parent" or issue["author"].casefold() != run.start.human_login.casefold():
+                raise InvalidOutput("Select a large plan on a parent issue authored by the configured human.")
+            plan = plan.model_copy(update={"triage": "plan"})
         item = None
         if plan.issue_kind == "slice":
             try:
                 item = load_stored_slice(issue["body"])
             except InvalidOutput as exc:
                 return stopped(Halt.missing_slice, str(exc))
-            # Only merge.revert files a revert: the App's issue, marked for the merge commit a saved run recorded it for (TR8).
             if item.kind == "revert" and not (app_filed and (sha := run.reverts(repo, number))
                                               and sha == item.merge_commit_sha and merge_marker("revert", repo, sha) in issue["body"]):
                 return stopped(Halt.invalid_output, f"#{number} carries a revert slice that no Foreman run filed for its merge commit.")
@@ -55,12 +58,13 @@ def admit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         workspace.validate_origin(issue["repo"])
         blockers = forge.blockers(repo, number)
         if detail := unmet_prerequisites(forge, repo, blockers, item, run.production_confirmation):
-            # A later recheck can admit the issue once its prerequisites are satisfied.
             return {"stop": "blocked", "halt_detail": detail}
         base = forge.default_branch(repo)
         pinned = workspace.pin_base(base, observe=reread_git)
         assert run.greens is not None
         pinned_contract, related = admitted(workspace, forge, repo, pinned, run.greens, run.check_log)
+    except InvalidOutput as exc:
+        return stopped(Halt.invalid_output, str(exc))
     except NotReady as exc:
         return stopped(Halt.not_ready, exc.halt_detail())
     except (ForgeError, WorkspaceError) as exc:
@@ -82,7 +86,6 @@ def route(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     update, _ = run.consult(DISPATCH, "triage", state, lambda plan: [target.repo.lower(), target.issue, target.base_sha])
     plan = update.get("plan", state["plan"])
     if not (update.get("halt") or update.get("stop")):
-        # A rejected slice returns to drafting. An accepted slice goes through common validation.
         if plan.spec_rejection:
             update["plan"] = plan.model_copy(update={"triage": "plan"})
         elif plan.slice is not None:
@@ -98,12 +101,10 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
             return "halted"
         return "cancelled" if state.get("stop") == "cancelled" else state["plan"].triage
 
-    declarations: dict[str, object] = {"halts": [halt.value for halt in HALTS], "retries": {}}
     graph = (StateGraph[DeliveryState, None, StageInput, DeliveryState](DeliveryState, input_schema=StageInput, output_schema=DeliveryState)
             .add_node("admit", run.bind(admit))
             .add_node("route", run.bind(route))
             .add_conditional_edges("admit", lambda state: ended if (ended := outcome(state)) in ("not_ready", "cancelled", "halted") else "admitted",
                                    {"admitted": "route", "not_ready": END, "cancelled": END, "halted": END})
-            .add_conditional_edges("route", outcome, dict.fromkeys(ROUTES, END))
-            )
-    return run.compile("triage", graph, declarations)
+            .add_conditional_edges("route", outcome, dict.fromkeys(ROUTES, END)))
+    return run.compile("triage", graph, {"halts": [halt.value for halt in HALTS], "retries": {}})

@@ -12,21 +12,24 @@ from pathlib import Path, PurePosixPath
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
 import time
 from typing import TYPE_CHECKING, Annotated, Literal, NewType, Protocol, TextIO
 from uuid import uuid4
-from typing_extensions import TypedDict
-from pydantic import BaseModel, BeforeValidator, ConfigDict, TypeAdapter, with_config
+from typing_extensions import Self, TypedDict
+from pydantic import BaseModel, BeforeValidator, ConfigDict, TypeAdapter, ValidationError, with_config
 from unidiff.errors import UnidiffParseError
 from unidiff.patch import PatchSet
+import yaml
 
 from foreman.check_output import CheckEvidence, CheckOutput, check_reports
 from foreman.container import (CheckLog as CheckLog, ContainerHost, ContainerSpec, ContainerUnavailable as ContainerUnavailable,
                                DockerHost, Mount, SETUP_SECONDS, SetupFailed as SetupFailed, TimedOut as TimedOut, ended as ended)
-from foreman.contract import CONTRACT_PATH, Contract, parse_contract
+from foreman.contract import CONTRACT_PATH, Contract, parse_contract, verify_directory
+from foreman.contracts import InvalidOutput
 from foreman.credentials import CredentialFailure, COMMAND_TIMEOUT, credentials, failure, git_auth, validate_remote
 from foreman.redaction import redact, register_test_values
 from foreman.review_context import ReviewContext, ReviewSide
@@ -35,6 +38,7 @@ if TYPE_CHECKING:
     from foreman.github import GitRead
 
 FULL_SHA = re.compile(r"[0-9a-fA-F]{40}")
+VERIFY_SKILL_MOUNT = "verify-skill"
 # How often a health command is asked again while its service comes up.
 HEALTH_INTERVAL_SECONDS = 1
 CommitSHA = NewType("CommitSHA", str)
@@ -63,6 +67,10 @@ def head_mismatch_detail(observed: str, verified: str) -> str:
 
 class WorkspaceError(RuntimeError):
     pass
+
+
+class InvalidVerifySkill(WorkspaceError):
+    """The pinned verify skill directory cannot be supplied to a worker."""
 
 
 class ImplementationRejected(WorkspaceError):
@@ -107,7 +115,7 @@ class WorkState(BaseModel, frozen=True, extra="forbid"):
 
     def moved_to(self, head: str | None, *, conflict: bool = False) -> "WorkState":
         """The handoff to Implement for a repair: it fetches a moved PR head and rebuilds on it, or merges the base on a conflict."""
-        return WorkState(branch=self.branch, base=self.base, repair_head=head, base_merge=BaseMerge() if conflict else self.base_merge)
+        return WorkState(branch=self.branch, base=self.base, published_head=self.published_head, repair_head=head, base_merge=BaseMerge() if conflict else self.base_merge)
 
     def misplaced(self, root: Path, worktree: "WorktreeState") -> str | None:
         """The dirty_worktree report of a checkout that is not on the owned branch at the attempt's parent, or None when it is."""
@@ -240,8 +248,90 @@ def repository_parts(path: str) -> list[str] | None:
     return None if "\\" in path or "\0" in path or any(part in {"", ".", ".."} for part in parts) else parts
 
 
+class LargePlanIndex(TypedDict):
+    base: str
+    brief: str
+    drawing: str
+    glossary: str
+    decisions: str
+    projection: str
+    keep_or_drop: str
+    slices: str
+    trace: str
+    fixture: str
+    starting_state: str
+
+
+@dataclass(frozen=True)
+class LargePlan:
+    drawing: str
+    index: str
+
+    @classmethod
+    def from_body(cls, body: str) -> Self | None:
+        fields = body.partition("\n")[0].split()
+        if fields[:2] != ["large", "plan"]:
+            return None
+        if len(fields) != 4 or commit_sha(fields[2]) is None or repository_parts(fields[3]) is None:
+            raise InvalidOutput("Use large plan <full commit SHA> <plan index path> on the issue body's first line.")
+        return cls(fields[2].lower(), fields[3])
+
+    @classmethod
+    def from_request(cls, request: str) -> Self | None:
+        return cls.from_body(request.partition("\n\n")[2])
+
+    def read(self, workspace: "Workspace", base: str) -> LargePlanIndex:
+        index, _ = self._read(workspace, base)
+        return index
+
+    def _read(self, workspace: "Workspace", base: str) -> tuple[LargePlanIndex, dict[str, bytes]]:
+        data = workspace.tracked_file(self.drawing, self.index)
+        if data is None:
+            raise InvalidOutput(f"Add a plan index at {self.index} in the drawing commit {self.drawing}.")
+        try:
+            index = TypeAdapter(LargePlanIndex).validate_python(yaml.safe_load(data), strict=True)
+        except (UnicodeError, yaml.YAMLError, ValidationError) as exc:
+            raise InvalidOutput(f"Correct the large-plan index at {self.drawing}:{self.index}: {exc}") from exc
+        if index["base"] != base:
+            raise InvalidOutput(f"Reconcile the drawing against the admitted base {base} and submit a corrected index.")
+        files = {self.index: data}
+        for key, path in index.items():
+            if key == "base" or not isinstance(path, str) or path in files:
+                continue
+            content = workspace.tracked_file(self.drawing, path)
+            if content is None:
+                raise InvalidOutput(f"Correct {key} in {self.index}: {path} must be a tracked file at {self.drawing}.")
+            files[path] = content
+        return index, files
+
+    def export(self, workspace: "Workspace", base: str) -> tuple[Path, tuple[Path, ...]]:
+        """Publish the exact indexed blobs together, without checking out any other files or running Git filters."""
+        assert workspace.scratch is not None
+        root = workspace.scratch.resolve() / "large-plan" / self.drawing
+        _, files = self._read(workspace, base)
+        try:
+            if not root.is_dir():
+                root.parent.mkdir(parents=True, exist_ok=True)
+                with TemporaryDirectory(dir=root.parent) as directory:
+                    pending = Path(directory) / "tree"
+                    for relative, content in files.items():
+                        path = pending / relative
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(content)
+                        path.chmod(0o444)
+                    pending.replace(root)
+        except OSError as exc:
+            raise WorkspaceError(f"Could not export the drawing at {self.drawing}: {exc}") from exc
+        return root, tuple(root / path for path in files)
+
+    def instructions(self, root: Path | None = None) -> str:
+        index = f"{self.drawing}:{self.index}" if root is None else f"{root / self.index} (read-only export of {self.drawing})"
+        return f"\n\nLarge plan. Read the index and its referenced files at the pinned drawing: {index}."
+
+
 class Workspace(Protocol):
     root: Path
+    scratch: Path | None
 
     def prepare_container(self, *, base: str, log: CheckLog | None) -> None: ...
     def container_route(self, base: str) -> tuple[str, float]: ...
@@ -263,8 +353,9 @@ class Workspace(Protocol):
     def base_head(self, base: str) -> str: ...
     def merge(self, head: str) -> list[str]: ...
     def abandon_merge(self, branch: str, parent: str, base_branch: str) -> None: ...
-    def commit(self, message: str) -> None: ...
+    def commit(self, message: str, *, allow_empty: bool = False) -> None: ...
     def committed(self, parents: Sequence[str], message: str) -> bool: ...
+    def slice_history(self, base: str, head: str) -> list[tuple[str, str, str]]: ...
     def reconcile(self, parent: str, branch: str, base_branch: str, *, base: str | None = None) -> ImplementationCandidate | None: ...
     def tree(self, head: str | None) -> str: ...
     def changed_files(self, base: str, tree: str) -> frozenset[str]: ...
@@ -276,6 +367,9 @@ class Workspace(Protocol):
     def push(self, branch: str, repo: str) -> None: ...
     def tracked_path(self, base: str, path: str) -> PathKind | None: ...
     def tracked_file(self, base: str, path: str) -> bytes | None: ...
+    def verify_skill_tree(self, base: str, entry: str) -> dict[str, bool]: ...
+    def pin_verify_skill(self, base: str, entry: str) -> Path | None: ...
+    def fetch_commit(self, revision: str) -> None: ...
     def contains_commit(self, base: str, commit: str) -> bool: ...
     def review_diff(self, base: str, head: str) -> ReviewDiff: ...
     def review_scope(self, base: str, head: str) -> ReviewScope: ...
@@ -285,8 +379,9 @@ def branch_command(branch: str, base: str) -> list[str]:
     return ["git", "switch", "-c", redact(branch), base]
 
 
-def commit_commands(message: str) -> list[list[str]]:
-    return [["git", "add", "--all"], ["git", "commit", "-m", redact(message)]]
+def commit_commands(message: str, *, allow_empty: bool = False) -> list[list[str]]:
+    options = ["--allow-empty"] if allow_empty else []
+    return [["git", "add", "--all"], ["git", "commit", *options, "-m", redact(message)]]
 
 
 def push_command(remote: str, branch: str) -> list[str]:
@@ -327,6 +422,31 @@ def subcommand(args: Sequence[str]) -> str:
         elif not arg.startswith("-"):
             return arg
     return ""
+
+
+def _remove_scratch(path: Path | str, *, parent_fd: int | None = None) -> None:
+    # Open only real directories and keep child operations relative to the open
+    # parent so a symlink cannot redirect traversal or chmod outside scratch.
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+    except FileNotFoundError:
+        if parent_fd is None:
+            return
+        raise
+    try:
+        with os.scandir(fd) as scan:
+            entries = list(scan)
+        if entries and not os.access(".", os.W_OK | os.X_OK, dir_fd=fd):
+            mode = stat.S_IMODE(os.fstat(fd).st_mode)
+            os.fchmod(fd, mode | stat.S_IWUSR | stat.S_IXUSR)
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                _remove_scratch(entry.name, parent_fd=fd)
+            else:
+                os.unlink(entry.name, dir_fd=fd)
+    finally:
+        os.close(fd)
+    os.rmdir(path, dir_fd=parent_fd)
 
 
 class LiveWorkspace:
@@ -409,11 +529,18 @@ class LiveWorkspace:
         register_test_values(values.values())
         # Each related repository's checkout, pinned at admission, is mounted read-only with its Git directory (item 4).
         related = [(item, self._related_root(item.repository)) for item in contract.related_repositories]
-        mounts = (Mount(checkout), Mount(self._common_dir(checkout), read_only=True), *((Mount(self.scratch),) if self.scratch else ()),
-                  *(mount for _, root in related for mount in (Mount(root, read_only=True), Mount(self._common_dir(root), read_only=True))))
+        mounts = [Mount(checkout), Mount(self._common_dir(checkout), read_only=True)]
         if self.scratch:
             self.scratch.mkdir(parents=True, exist_ok=True)
-        name = self.containers.create(ContainerSpec(self._label, contract.image, checkout, mounts, values), deadline - time.monotonic())
+            mounts.append(Mount(self.scratch))
+            if checkout == self.root:
+                skill_root = self.scratch / VERIFY_SKILL_MOUNT
+                skill_root.mkdir(exist_ok=True)
+                mounts.append(Mount(skill_root, read_only=True))
+        mounts.extend(mount for _, root in related for mount in (Mount(root, read_only=True), Mount(self._common_dir(root), read_only=True)))
+        if self.scratch and (drawings := self.scratch / "large-plan").is_dir():
+            mounts.append(Mount(drawings, read_only=True))
+        name = self.containers.create(ContainerSpec(self._label, contract.image, checkout, tuple(mounts), values), deadline - time.monotonic())
         try:
             # The container host shares only some host paths, such as the home directory under colima. Docker refuses a path
             # it cannot see, or mounts it empty.
@@ -582,6 +709,59 @@ class LiveWorkspace:
             return None
         return self._git("--no-replace-objects", "cat-file", "blob", f"{base}:{path}")
 
+    def verify_skill_tree(self, base: str, entry: str) -> dict[str, bool]:
+        """The regular files in the pinned skill directory, keyed by path with their executable bit."""
+        directory = verify_directory(entry)
+        if not directory:
+            raise InvalidVerifySkill(f"the verify skill {entry} must be in a dedicated directory below the checkout root")
+        if self.tracked_path(base, entry) != "file":
+            raise InvalidVerifySkill(f"the verify skill {entry} that the contract names is not a tracked regular file at the base commit {base}")
+        listing = self._git("--no-replace-objects", "--literal-pathspecs", "ls-tree", "-rz", "--full-tree", base, "--", directory)
+        files: dict[str, bool] = {}
+        for record in filter(None, listing.split(b"\0")):
+            metadata, _, name = record.partition(b"\t")
+            mode = metadata.split(b" ", 1)[0]
+            path = os.fsdecode(name)
+            if TREE_MODES[mode] != "file":
+                raise InvalidVerifySkill(f"the verify skill directory contains {path}, a tracked {TREE_MODES[mode]} at {base}")
+            files[path] = mode == b"100755"
+        return files
+
+    def pin_verify_skill(self, base: str, entry: str) -> Path:
+        """Materialize the pinned skill atomically in the run's read-only container mount."""
+        if self.scratch is None:
+            raise InvalidVerifySkill("Verify needs the run's scratch directory for its pinned skill.")
+        mount = self.scratch.resolve() / VERIFY_SKILL_MOUNT
+        root = mount / base
+        try:
+            if not root.exists():
+                files = self.verify_skill_tree(base, entry)
+                mount.mkdir(parents=True, exist_ok=True)
+                with TemporaryDirectory(dir=mount) as temp:
+                    export = Path(temp) / "tree"
+                    for path, executable in files.items():
+                        blob = self.tracked_file(base, path)
+                        if blob is None:
+                            raise InvalidVerifySkill(f"The pinned verify skill file {path} is missing at {base}.")
+                        copy = export / path
+                        copy.parent.mkdir(parents=True, exist_ok=True)
+                        copy.write_bytes(blob)
+                        copy.chmod(0o555 if executable else 0o444)
+                    for directory in export.rglob("*"):
+                        if directory.is_dir():
+                            directory.chmod(0o555)
+                    export.rename(root)
+            root.chmod(0o555)
+        except OSError as exc:
+            raise InvalidVerifySkill(f"Could not copy the verify skill {entry} at {base}: {exc}") from exc
+        return root
+
+    def fetch_commit(self, revision: str) -> None:
+        if commit_sha(revision) is None:
+            raise WorkspaceError(f"Expected a full drawing commit SHA, got {revision!r}.")
+        self._git("fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "origin", revision, cwd=self._home)
+        self._git("--no-replace-objects", "rev-parse", "--verify", f"{revision}^{{commit}}", cwd=self._home)
+
     def contains_commit(self, base: str, commit: str) -> bool:
         if commit_sha(commit) is None:
             return False
@@ -646,8 +826,11 @@ class LiveWorkspace:
             return False
         with self._shared():
             self._git("worktree", "remove", str(self.root), cwd=self.clone)
-        if self.scratch is not None and self.scratch.exists():
-            shutil.rmtree(self.scratch)
+        if self.scratch is not None:
+            try:
+                _remove_scratch(self.scratch)
+            except OSError as exc:
+                raise WorkspaceError(f"could not remove scratch {self.scratch}: {exc}") from exc
         return True
 
     def create_branch(self, branch: str, base: str, *, pinned: str = "") -> None:
@@ -744,8 +927,8 @@ class LiveWorkspace:
                 digest.update(os.fsencode(os.readlink(path)) if path.is_symlink() else path.read_bytes())
         return digest.hexdigest()
 
-    def commit(self, message: str) -> None:
-        for command in commit_commands(message):
+    def commit(self, message: str, *, allow_empty: bool = False) -> None:
+        for command in commit_commands(message, allow_empty=allow_empty):
             self._git(*command[1:])
 
     def _bot_identity(self) -> dict[str, str]:
@@ -766,6 +949,15 @@ class LiveWorkspace:
                 return False
         return (os.fsdecode(self._git("show", "-s", "--format=%P%n%B", "HEAD")).strip()
                 == f"{' '.join(parents)}\n{redact(message)}".strip())
+
+    def slice_history(self, base: str, head: str) -> list[tuple[str, str, str]]:
+        log = self._git("log", "--no-show-signature", "--reverse", "--first-parent", "--format=%H%x00%P%x00%(trailers:key=Foreman-Slice,valueonly,separator=%x1f)",
+                        f"{base}..{head}", "--")
+        rows: list[tuple[str, str, str]] = []
+        for line in os.fsdecode(log).splitlines():
+            sha, parents, trailer = line.split("\0", 2)
+            rows.append((sha, parents, trailer))
+        return rows
 
     def tree(self, head: str | None) -> str:
         """Resolve a revision, or snapshot the next commit tree through a private index."""

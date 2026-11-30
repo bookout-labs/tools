@@ -341,6 +341,13 @@ class ReviewReceipt(TypedDict):
     commit_id: str
 
 
+class PullApproval(BaseModel, strict=True):
+    headRefOid: str
+    baseRefOid: str
+    state: Literal["OPEN", "CLOSED", "MERGED"]
+    reviewDecision: Literal["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"] | None
+
+
 class PostedReview(BaseModel, strict=True):
     id: PositiveInt
     state: str
@@ -398,6 +405,7 @@ class RepositoryPermission(BaseModel, strict=True):
 class Forge(Protocol):
     def default_branch(self, repo: str) -> str: ...
     def open_pull_request(self, repo: str, head: str, base: str, title: str, body: str) -> None: ...
+    def update_pull_request_body(self, repo: str, pull: PublishedPullRequest, body: str) -> None: ...
     def pull_request_for(self, repo: str, branch: str) -> PublishedPullRequest | None: ...
     def close_pull_request(self, repo: str, number: int, comment: str) -> None: ...
     def load_issue(self, repo: str, number: int) -> Issue: ...
@@ -423,7 +431,8 @@ class Forge(Protocol):
     def edit_labels(self, repo: str, number: int, add: list[str], remove: list[str]) -> None: ...
     def review_target(self, repo: str, issue: int, branch: str, sha: str) -> PullRequest: ...
     def post_review(self, repo: str, target: PullRequest, body: str, comments: list[ReviewComment], *, marker: str) -> ReviewReceipt: ...
-    def readiness(self, repo: str, issue: int, branch: str, sha: str) -> Observation: ...
+    def readiness(self, repo: str, issue: int, branch: str, sha: str, *, merged_pr: int | None = None) -> Observation: ...
+    def approved_for_merge(self, repo: str, number: int, head: str, base: str) -> bool: ...
     def reconcile_merge(self, receipt: MergeReceipt) -> MergeReceipt: ...
     def variables(self, repo: str) -> dict[str, str]: ...
     def app_installation(self, repo: str) -> AppInstallation: ...
@@ -465,7 +474,8 @@ def merge_queue_policy(rules: Rules) -> QueuePolicy | None:
 
 
 def pull_request_payload(head: str, base: str, title: str, body: str) -> dict[str, str]:
-    return {"head": redact(head), "base": redact(base), "title": redact(" ".join(title.split())), "body": redact(body)}
+    return {"head": redact(head), "base": redact(base), "title": redact(" ".join(title.split())),
+            "body": redact(body, credentials_only=True)}
 
 
 ARM_QUERY = """mutation enablePullRequestAutoMerge($id:ID!, $head:GitObjectID!) {
@@ -652,6 +662,20 @@ class LiveForge:
         repo = redact(repo)
         payload = pull_request_payload(head, base, title, body)
         self._write(repo, "POST", f"repos/{repo}/pulls", payload, lambda: self.pull_request_for(repo, head) is not None)
+
+    def update_pull_request_body(self, repo: str, pull: PublishedPullRequest, body: str) -> None:
+        def landed() -> bool:
+            current = self.pull_request_for(repo, pull.headRefName)
+            if (current is None or current.number != pull.number or current.headRefOid != pull.headRefOid
+                    or current.baseRefName != pull.baseRefName or current.state != "OPEN" or current.isCrossRepository):
+                raise ForgeError("The pull request moved while its explanation was being updated.")
+            if current.body == body:
+                return True
+            if current.body != pull.body:
+                raise ForgeError("The pull request body changed while its explanation was being updated.")
+            return False
+
+        self._write(repo, "PATCH", f"repos/{repo}/pulls/{pull.number}", {"body": body}, landed)
 
     def pull_request_for(self, repo: str, branch: str) -> PublishedPullRequest | None:
         owner, name = repo.split("/", 1)
@@ -1051,9 +1075,13 @@ class LiveForge:
     def merge_queue(self, repo: str, branch: str) -> QueuePolicy | None:
         return merge_queue_policy(self._rest(repo, Rules, f"repos/{repo}/rules/branches/{quote(branch, safe='')}"))
 
-    def readiness(self, repo: str, issue: int, branch: str, sha: str) -> Observation:
-        target = self._view_pr(repo, branch)
+    def readiness(self, repo: str, issue: int, branch: str, sha: str, *, merged_pr: int | None = None) -> Observation:
         endpoint = f"repos/{repo}"
+        if merged_pr is not None:
+            pr = self._rest(repo, PullSnapshot, f"{endpoint}/pulls/{merged_pr}")
+            if pr.merged and pr.number == merged_pr:
+                return Observation(repo=repo, pr=pr, checks=[], outcome="ready", recovery="GitHub reports the PR merged.")
+        target = self._view_pr(repo, branch)
         pr = self._rest(repo, PullSnapshot, f"{endpoint}/pulls/{target.number}")
         queue_policy: QueuePolicy | None = None
         def observed(outcome: Outcome, recovery: str,
@@ -1118,6 +1146,18 @@ class LiveForge:
         if any(c.state != "success" for c in effective):
             return observed("pending", "Wait for required checks, then resume.", effective)
         return observed("ready", "Eligible for merge arming.", effective)
+
+    def approved_for_merge(self, repo: str, number: int, head: str, base: str) -> bool:
+        owner, name = repo.split("/", 1)
+        query = """query pullApproval($owner:String!, $name:String!, $number:Int!) {
+          repository(owner:$owner, name:$name) { pullRequest(number:$number) {
+            headRefOid baseRefOid state reviewDecision
+          } }
+        }"""
+        approval = self._graphql(repo, PullApproval, query, {"owner": owner, "name": name, "number": number},
+                                 "repository", "pullRequest")
+        return ((approval.state, approval.headRefOid, approval.baseRefOid) == ("OPEN", head, base)
+                and approval.reviewDecision in (None, "APPROVED"))
 
     def arm_auto_merge(self, repo: str, issue: int, branch: str, sha: str, observation: Observation) -> MergeReceipt:
         try:

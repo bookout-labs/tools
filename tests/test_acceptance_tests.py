@@ -64,7 +64,7 @@ class ProofTest(unittest.TestCase):
                 self.assertIn(f"{test} ({result})", evidence)
 
     def test_partial_and_missing_reports_cannot_reuse_earlier_cases(self):
-        root = Path(self.enterContext(TemporaryDirectory()))
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
         xml = '<testsuite name="outer"><testsuite name="inner">{}</testsuite></testsuite>'
         same = '<testcase file="{}" classname="c" name="n">{}</testcase>'
 
@@ -111,10 +111,10 @@ class ProofTest(unittest.TestCase):
 class AcceptanceTestsTest(PublicationFixture):
     def setUp(self):
         super().setUp()
-        (self.checkout / "check.sh").write_text(CHECK_SCRIPT)
+        (self.checkout / ".foreman/check.sh").write_text(CHECK_SCRIPT)
         (self.checkout / ".gitignore").write_text("reports/\n")
-        (self.checkout / CONTRACT_PATH).write_bytes(contract_text("sh check.sh"))
-        self.git("add", "--", "check.sh", ".gitignore", CONTRACT_PATH)
+        (self.checkout / CONTRACT_PATH).write_bytes(contract_text("sh .foreman/check.sh"))
+        self.git("add", "--", ".foreman/check.sh", ".gitignore", CONTRACT_PATH)
         self.git("commit", "-qm", "Check")
         self.git("push", "-q", "origin", self.base)
         self.calls: list[tuple[str, ChecksState]] = []
@@ -177,7 +177,7 @@ class AcceptanceTestsTest(PublicationFixture):
         self.assertEqual(self.created, [])
 
     def test_IM22_the_writer_gets_the_exact_proof_before_edit(self):
-        criterion = "In sh check.sh, compare the exact bytes of items.txt to smoke 72 followed by LF (eight bytes before the LF)."
+        criterion = "In sh .foreman/check.sh, compare the exact bytes of items.txt to smoke 72 followed by LF (eight bytes before the LF)."
         item = {**TESTED, "criteria": [{"text": criterion, "proof": {"kind": "test"}}]}
         expected = "smoke 72\n"
         result = self.deliver(item, [("notes/smoke.bytes", expected), ("accept/smoke.bytes", expected)], built_content=expected)

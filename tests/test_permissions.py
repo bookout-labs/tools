@@ -57,7 +57,6 @@ class PermissionsTest(unittest.TestCase):
     def test_method_paths_are_covered_by_precise_roots(self):
         with skill_fixture() as (config, scratch), TemporaryDirectory() as directory:
             root = export_skills(config.pstack, config.matt_skills, scratch)
-            # The worker runs in the target checkout, so its own verify skill needs no extra read root.
             checkout = Path(directory)
             # A repository opts in to each target skill by tracking it: verify-<app> and formal-<area>.
             git(checkout, "init", "--quiet")
@@ -73,16 +72,19 @@ class PermissionsTest(unittest.TestCase):
                 for kind in ("feature", "bug_fix", "perf_issue"):
                     state = {"run": RunState(workspace=str(checkout), base_sha=git(checkout, "rev-parse", "HEAD")),
                              "checks": ChecksState(verify_skill=".claude/skills/verify-board/SKILL.md"), "plan": PlanState(work_kind=kind, issue_kind="slice", slice={**EMPTY_SLICE, "stateful": True})}
-                    text, methods, roots = stage_methods(stage, state, root, LiveWorkspace(checkout))
+                    workspace = LiveWorkspace(checkout, scratch=scratch)
+                    text, methods, roots = stage_methods(stage, state, root, workspace)
                     self.assertEqual(len(roots), len(set(roots)))
-                    self.assertTrue(set(roots) <= {str(root.resolve()), str(PACKAGE_SKILLS.resolve())})
                     instructions = text.split('\n\n') if text else []
                     self.assertEqual(len(instructions), len(methods))
                     for instruction in instructions:
-                        if instruction.startswith("Follow the repository's verify skill"):
-                            # The verify skill is carried as the base's text, so it needs no read root.
+                        if stage == "verify":
+                            (skill_root,) = map(Path, roots)
+                            self.assertTrue(skill_root.is_relative_to(scratch.resolve() / "verify-skill"))
+                            self.assertIn(str(skill_root / "SKILL.md"), instruction)
                             self.assertIn("Run the board checks.", instruction)
                             continue
+                        self.assertTrue(set(roots) <= {str(root.resolve()), str(PACKAGE_SKILLS.resolve())})
                         path = instruction.split(' of ')[-1].split(' as the method.')[0] if ' of ' in instruction else instruction.removeprefix('Read ').split(' in full')[0]
                         self.assertTrue(Path(path).is_file())
                         self.assertTrue(any(Path(path).is_relative_to(Path(r)) for r in (*roots, checkout)))
@@ -260,7 +262,7 @@ class PermissionsTest(unittest.TestCase):
             return script(node, model, state, instruction)
         with skill_fixture() as (config, scratch):
             run_delivery(handler, repo="org/repo", request="Change", config=config, scratch=scratch)
-        for rule in ("Read the target checkout at the named base", "pinned base:", "grounded questions", "target_repository: org/repo"):
+        for rule in ("Read the target checkout at the named base", "pinned base:", "ask a grounded question instead", "target_repository: org/repo"):
             self.assertIn(rule, instructions[0])
 
     def test_the_reviewer_runs_only_its_diff_command_and_the_contract_s_check_in_the_container(self):

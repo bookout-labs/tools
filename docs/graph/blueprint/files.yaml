@@ -18,14 +18,14 @@ docs/graph/blueprint/prompts/implement.md:
       check command, which includes the accepted tests, and fix concrete failures
       within the allowance.
 
-      Never edit, delete or skip the accepted tests or an existing test, and never
-      change the check
+      Leave accepted tests and existing tests intact. A revert slice may delete the
+      tests its merge commit
 
-      command, CI workflows, the verify skill or the contract file, except the protected
-      files your slice
+      added. Leave `.foreman/` and the pinned verify skill directory intact except
+      for individual files
 
-      names. A revert slice may delete the tests its merge commit added. If the code
-      contradicts a fact the
+      named by a protected slice. Never change a CI workflow. If the code contradicts
+      a fact the
 
       plan states, do not build it. Ask a question that cites the plan fact and the
       code. On a first
@@ -36,17 +36,38 @@ docs/graph/blueprint/prompts/implement.md:
       checks you ran and what they showed. With any edit, a repair or a human_question,
       leave no_change
 
-      null. A clean tree without that evidence is an invalid answer. On a repair,
-      address the evidenced
+      null. When the published explanation is the only review blocker, rewrite it
+      in `implementation`
 
-      findings, failed checks, failed criteria or surviving mutations on the existing
-      PR. For a surviving
+      and leave the checked tree clean. On other repairs, address the evidenced findings,
+      failed checks,
+
+      failed criteria or surviving mutations on the existing PR with edits. For a
+      surviving
 
       mutation, add a test that notices it, or name it as equivalent with the reason
       no test can notice
 
-      it. Summarize the actual edits and checks. Foreman verifies the final tree,
-      commits and publishes.'
+      it. In `implementation`, explain the full proposed change in words Joe can read.
+      Use the headings
+
+      `### What changed and why`, `### Where it changes the drawing`, `### How you
+      can check it`,
+
+      and `### How to stop or reverse it`. Take the reason from the cleared issue
+      or plan, name the
+
+      affected boxes in words, and give one visible success and one visible failure
+      with evidence for
+
+      each. Say when an outcome is expected. Give a specific way to stop or reverse
+      the change.
+
+      Rewrite the explanation for the whole PR after a repair, and describe the combined
+      change in
+
+      the final answer for a parent batch or large plan. Foreman verifies the final
+      tree, commits and publishes. Foreman adds the drawings.'
   repository: bookout-labs/tools
   revision: target
   url: prompts/implement.md
@@ -64,10 +85,10 @@ docs/graph/blueprint/prompts/implement_tests.md:
       by test or contract,
 
       following the repository''s test conventions. Write only test and fixture files.
-      Do not edit source,
+      Leave source,
 
-      the check command, CI workflows, the verify skill or the contract file. A contract
-      criterion tests
+      `.foreman/`, the pinned verify skill directory and `.github/workflows/` untouched.
+      A contract criterion tests
 
       against the related repository''s real service, started as the contract says,
       or its recorded
@@ -134,7 +155,30 @@ docs/graph/blueprint/prompts/review.md:
       Pass (a): against the issue text, not the plan, does the change deliver the
       issue, and only the
 
-      issue? Pass (b): what does it break beyond the diff, in callers, data and security?
+      issue? Read all four required sections of the published explanation. Check that
+      they explain the
+
+      change and its reason, the affected drawing, how to check the change, and how
+      to stop or reverse it.
+
+      The check section must give both a visible success example and a visible failure
+      example, each with
+
+      evidence. For missing sections, missing examples or inaccurate, vague or unclear
+      required content,
+
+      return one finding with ID `pr-explanation`. In its evidence, quote the relevant
+      PR body text or
+
+      name exactly what is missing. Use a changed file for the location and leave
+      the line, demonstration
+
+      and cites null. The published body is the evidence. Use a concrete path and
+      cost `wrong merge`
+
+      because the PR would merge without the required explanation.
+
+      Pass (b): what does it break beyond the diff, in callers, data and security?
       Pass (c): is
 
       it a fix or a patch? Does it remove the cause, or add a guard, retry, wrapper
@@ -184,27 +228,22 @@ docs/graph/blueprint/prompts/spec.md:
   description: Draft the plan
   summary:
     What it instructs: 'Read the target checkout at the named base and the related
-      repository checkouts. Draft slices for
+      repository checkouts.
 
-      the admitted repository and issue only. Each slice states observable behavior:
-      acceptance criteria,
+      Before writing slices, read the admitted issue, settled rulings and relevant
+      pinned decisions,
 
-      non-goals and how each criterion is proven, by test, drive or contract. A test
-      or contract proof
+      contract, verify skill and deploy configuration for the behavior and proofs
+      the issue requires.
 
-      names behavior the base lacks, so its acceptance test fails at the base. In
-      the criterion text,
+      Check whether a required database or service binding, secret, deploy or release
+      decision is still
 
-      name the repository check that will collect the test and state exactly what
-      it must observe.
+      pending in the environment the proof needs. A declaration alone establishes
+      intended setup. Use a
 
-      Include the literal, fixture values and boundaries that distinguish the required
-      behavior from a
-
-      wrong result. Prove a criterion the base already meets, as in a refactor or
-      a perf change, by
-
-      drive. Mark a drive criterion that cannot be driven, with the reason.'
+      linked dependency, in-scope setup or equivalent proof where the existing rules
+      cover it.'
   repository: bookout-labs/tools
   revision: target
   url: prompts/spec.md
@@ -251,11 +290,16 @@ docs/graph/blueprint/prompts/verify.md:
       contract starts. Write captures and scratch files to your attempt scratch, never
       to the
 
-      checkout. Follow the target repository''s verify skill to build and start the
-      app with test values
+      checkout. Follow the verify skill from the read-only copy Foreman supplies.
+      Open its recipes and helpers in
 
-      and test accounts. Use the named proof when it can run, including any real user
-      path it requires.
+      that copy. Use the published checkout for files outside the skill directory.
+      Build and start the app
+
+      with test values and test accounts, then drive each acceptance criterion through
+      the real user path.
+
+      Use the named proof when it can run.
 
       Use Foreman''s facts for the skill''s Git checks of the head and changed paths.
       Leave the skill''s Git check of
@@ -339,6 +383,16 @@ pstack/skills/how/SKILL.md:
   repository: cursor/plugins
   revision: d42aff08aa58965d2735c4ead61a9af82b89d0d0
   url: https://github.com/cursor/plugins/blob/d42aff08aa58965d2735c4ead61a9af82b89d0d0/pstack/skills/how/SKILL.md
+pstack/skills/no-comments/SKILL.md:
+  kind: skill
+  description: Spawn Comment Sicko, fix accepted findings, and offer encodings for
+    claimed constraints.
+  summary:
+    Method steps: Review comments in the diff and fix the findings you accept. (whole
+      file)
+  repository: cursor/plugins
+  revision: d42aff08aa58965d2735c4ead61a9af82b89d0d0
+  url: https://github.com/cursor/plugins/blob/d42aff08aa58965d2735c4ead61a9af82b89d0d0/pstack/skills/no-comments/SKILL.md
 pstack/skills/statechart/SKILL.md:
   kind: skill
   description: Check a TLA+ model of a system that moves between states, such as a
@@ -361,6 +415,24 @@ pstack/skills/tdd/SKILL.md:
   repository: cursor/plugins
   revision: d42aff08aa58965d2735c4ead61a9af82b89d0d0
   url: https://github.com/cursor/plugins/blob/d42aff08aa58965d2735c4ead61a9af82b89d0d0/pstack/skills/tdd/SKILL.md
+pstack/skills/technical-writing/SKILL.md:
+  kind: skill
+  description: 'Layered technical-writing standard: Diátaxis structure, Google developer
+    style sentences, STE instruction rules, Global English syntax. Use for /technical-writing
+    or when writing or reviewing docs, RFCs, readmes, PR descriptions, or commit messages.'
+  summary:
+    Method steps: Write the pull request explanation in plain English. (whole file)
+  repository: cursor/plugins
+  revision: d42aff08aa58965d2735c4ead61a9af82b89d0d0
+  url: https://github.com/cursor/plugins/blob/d42aff08aa58965d2735c4ead61a9af82b89d0d0/pstack/skills/technical-writing/SKILL.md
+pstack/skills/unslop/SKILL.md:
+  kind: skill
+  description: Cut AI tells from any writing.
+  summary:
+    Method steps: Edit prose for clarity and remove filler. (whole file)
+  repository: cursor/plugins
+  revision: d42aff08aa58965d2735c4ead61a9af82b89d0d0
+  url: https://github.com/cursor/plugins/blob/d42aff08aa58965d2735c4ead61a9af82b89d0d0/pstack/skills/unslop/SKILL.md
 pstack/skills/why/SKILL.md:
   kind: skill
   description: Use for 'why does X work this way', 'why we picked Y', design rationale,

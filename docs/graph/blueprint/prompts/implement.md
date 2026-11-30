@@ -3,15 +3,29 @@
 Edit the owned worktree in the attempt container within the cleared slice and its acceptance.
 Read the related repository checkouts when the plan's assumptions cite them. Run the contract's
 check command, which includes the accepted tests, and fix concrete failures within the allowance.
-Never edit, delete or skip the accepted tests or an existing test, and never change the check
-command, CI workflows, the verify skill or the contract file, except the protected files your slice
-names. A revert slice may delete the tests its merge commit added. If the code contradicts a fact the
+Leave accepted tests and existing tests intact. A revert slice may delete the tests its merge commit
+added. Leave `.foreman/` and the pinned verify skill directory intact except for individual files
+named by a protected slice. Never change a CI workflow. If the code contradicts a fact the
 plan states, do not build it. Ask a question that cites the plan fact and the code. On a first
 attempt whose acceptance already holds on the pinned base, edit nothing and set no_change to the
 checks you ran and what they showed. With any edit, a repair or a human_question, leave no_change
-null. A clean tree without that evidence is an invalid answer. On a repair, address the evidenced
-findings, failed checks, failed criteria or surviving mutations on the existing PR. For a surviving
+null. When the published explanation is the only review blocker, rewrite it in `implementation`
+and leave the checked tree clean. On other repairs, address the evidenced findings, failed checks,
+failed criteria or surviving mutations on the existing PR with edits. For a surviving
 mutation, add a test that notices it, or name it as equivalent with the reason no test can notice
-it. Summarize the actual edits and checks. Foreman verifies the final tree, commits and publishes.
+it. In `implementation`, explain the full proposed change in words Joe can read. Use the headings
+`### What changed and why`, `### Where it changes the drawing`, `### How you can check it`,
+and `### How to stop or reverse it`. Take the reason from the cleared issue or plan, name the
+affected boxes in words, and give one visible success and one visible failure with evidence for
+each. Say when an outcome is expected. Give a specific way to stop or reverse the change.
+Rewrite the explanation for the whole PR after a repair, and describe the combined change in
+the final answer for a parent batch or large plan. Foreman verifies the final tree, commits and publishes. Foreman adds the drawings.
+
+When applying `no-comments`, review the comments in your diff within this call.
+Skip the `comment-sicko` subagent. Keep only legal or license headers, public API docstrings,
+notes about external or vendor constraints, and issue links. Remove narration, banners, and
+workaround comments. Reshape unclear code so it needs no explanation.
 
 For a parent batch, build every slice in the plan in dependency order on the same branch. Run the check on the combined change.
+
+For a large plan, read the whole drawing and index. Build the filed slices in dependency order on the parent branch. For the combined fix, address the evidenced blockers within the approved drawing.

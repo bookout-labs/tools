@@ -10,11 +10,13 @@ from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
+import shlex
 import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+import yaml
 
 from foreman.adapters import NativeUsage, NativeUsageTokens, Outcome
 from foreman.config import load_config
@@ -69,16 +71,31 @@ CHECK = 'test -f items.txt || test -z "$(git status --porcelain)"'
 
 # The fixture's mutation tool reads the sample and reports no mutation, so every sampled mutation fails a test.
 MUTATION = "cat >/dev/null"
+PROOF_LAUNCHER = ".foreman/run.sh"
+PROOF_SCRIPT = "command=$1\nshift\nexec sh -c \"$command\" foreman \"$@\"\n"
+
+
+def proof_command(command):
+    return f'sh {PROOF_LAUNCHER} {shlex.quote(command)} "$@"'
+
+
+def write_proof_launcher(root):
+    script = Path(root) / PROOF_LAUNCHER
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(PROOF_SCRIPT)
 
 
 def contract_text(check="exit 0", *, setup=(), secrets=(), mutation=MUTATION, sample_cap=20, extra="",
-                  production="{command: 'true', not_deployed_exit: 3, timeout_seconds: 60}"):
+                  production="{command: 'true', not_deployed_exit: 3, timeout_seconds: 60}", wrapped=True):
     """A target repository's contract file naming the check, the verify skill, the container image, its setup commands, the
     secrets the app needs, the production check and the mutation tool."""
+    terms = yaml.safe_load(production)
+    if wrapped:
+        check, mutation, terms["command"] = map(proof_command, (check, mutation, terms["command"]))
     return (f"check: {json.dumps(check)}\nverify_skill: {VERIFY_SKILL_PATH}\ntest_report: {TEST_REPORT}\nimage: {IMAGE}\n"
             f"setup: {json.dumps(list(setup))}\n"
             f"secrets: {json.dumps(list(secrets))}\nstart: {{command: 'true', health: 'true', timeout_seconds: 60}}\n"
-            f"production_check: {production}\n"
+            f"production_check: {json.dumps(terms)}\n"
             f"mutation: {json.dumps({"command": mutation, "sample_cap": sample_cap})}\n{extra}").encode()
 
 
@@ -115,7 +132,7 @@ class PublicationFixture(unittest.TestCase):
         self.slice = EMPTY_SLICE
         # GitHub's view of the run's issue beyond its slice: who filed it, and a body that replaces the slice's.
         self.issue_view: dict[str, object] = {"user": {"login": "octocat"}}
-        self.check = check
+        self.check_source, self.check = check, proof_command(check)
         self.containers = HostContainers()
         root = Path(self.fixture.enter_context(TemporaryDirectory()))
         self.checkout = root / "checkout"
@@ -129,9 +146,10 @@ class PublicationFixture(unittest.TestCase):
         # The base carries the repository's contract file and the verify skill it names.
         (self.checkout / CONTRACT_PATH).parent.mkdir()
         (self.checkout / CONTRACT_PATH).write_bytes(contract_text(check))
+        write_proof_launcher(self.checkout)
         (self.checkout / VERIFY_SKILL_PATH).parent.mkdir(parents=True)
         (self.checkout / VERIFY_SKILL_PATH).write_text("# Verify the change\n")
-        self.git("add", "--", CONTRACT_PATH, VERIFY_SKILL_PATH)
+        self.git("add", "--", CONTRACT_PATH, PROOF_LAUNCHER, VERIFY_SKILL_PATH)
         self.git("commit", "-m", "Base")
         self.git("init", "--bare", str(self.remote))
         self.git("remote", "add", "origin", str(self.remote))
@@ -218,13 +236,15 @@ class PublicationFixture(unittest.TestCase):
                 response = {"number": 8, "repository_url": f"https://api.github.com/repos/{REPO}", "title": self.slice["title"], "body": slice_body(self.slice),
                             "labels": [{"name": label} for label in self.labels], **self.issue_view}
             case ["pr", "create"]:
-                self.assertEqual(command[3:], [
+                self.assertEqual(command[3:-1], [
                     "--repo", REPO, "--base", self.base, "--head", self.branch,
-                    "--title", " ".join(redact(self.slice["title"]).split()), "--body", "Closes #8",
+                    "--title", " ".join(redact(self.slice["title"]).split()), "--body",
                 ])
+                self.assertEqual(command[-1].splitlines()[0], "Closes #8")
                 if self.create_error:
                     return subprocess.CompletedProcess(command, 1, "", "HTTP 504 Temporary failure")
                 self.created.append(self.remote_head())
+                self.pr_body = command[-1]
                 return subprocess.CompletedProcess(command, 0, f"https://github.com/{REPO}/pull/12\n", "")
             case ["variable", "list"]:
                 response = [{"name": name, "value": value} for name, value in self.settings.items()]
@@ -252,6 +272,9 @@ class PublicationFixture(unittest.TestCase):
                 response = ({"id": 1, "state": "COMMENTED", "commit_id": self.remote_head(), "body": "posted"}
                             if "POST" in command else [[]])
             case ["api", "repos/Example/Engine/pulls/12"] if "PATCH" in command:
+                if body := next((arg.removeprefix("body=") for arg in command if arg.startswith("body=")), None):
+                    self.pr_body = body
+                    return subprocess.CompletedProcess(command, 0, "{}", "")
                 self.closed = True
                 response = {"state": "closed"}
             case ["api", "repos/Example/Engine/pulls/12"]:
@@ -278,8 +301,10 @@ class PublicationFixture(unittest.TestCase):
     def set_contract(self, check=None, **terms):
         """The base's contract with these terms and the fixture's check, or this one, committed and pushed before the run pins
         the base."""
-        self.check = check or self.check
-        (self.checkout / CONTRACT_PATH).write_bytes(contract_text(self.check, **terms))
+        check = self.check_source if check is None else check
+        self.check_source = check
+        self.check = proof_command(check)
+        (self.checkout / CONTRACT_PATH).write_bytes(contract_text(check, **terms))
         self.git("commit", "-qm", "Contract", "--", CONTRACT_PATH)
         self.git("push", "-q", "origin", self.base)
 
@@ -292,6 +317,7 @@ class PublicationFixture(unittest.TestCase):
     def walk(self, edit=None, reviews=None, family=None,
              answer=None, check_log=None, ask=None, model_edit=None, no_change=None):
         script = ScriptHandler(reviews=reviews)
+        self.calls = script.calls
         workspace = LiveWorkspace(self.checkout, scratch=self.checkout.with_suffix(".scratch"), containers=self.containers)
         self.doctor_passed()
 

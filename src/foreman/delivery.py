@@ -24,7 +24,7 @@ from foreman.stage_output import (
     PlanState, DispatchStage, DispatchPlan, DispatchPlanRecord, AttemptRecord, StageOutput, StoredSlice, parse_output, spec_digest,
 )
 from foreman.stages import STAGES, Acceptance, InvalidSlicePlan, reject_candidate
-from foreman.steps import Reverts, StageRun, implement, merge, no_production_confirmation, no_reverts, research, review, spec, triage, verify
+from foreman.steps import Reverts, StageRun, StepResume, implement, merge, no_production_confirmation, no_reverts, research, review, spec, triage, verify
 from foreman.state import (BuilderSession, ReviewState, ChecksState, RunState, StartSettings, SCHEMA_VERSION, checkpoint_serializer,
                            DeliveryGraphState, DeliveryState, DeliveryUpdate, DeliveryResult)
 from foreman.outcomes import Halt, halted
@@ -58,6 +58,7 @@ class LiveRun:
     # The reverts that the host's saved runs recorded, which admission reads. A run outside the run store sees none.
     reverts: Reverts = no_reverts
     production_confirmation: ProductionConfirmation = no_production_confirmation
+    merged_pr: int | None = None
 
 
 def run_tokens(attempts: list[AttemptRecord]) -> int:
@@ -104,7 +105,8 @@ def compile_delivery(
     run: LiveRun,
     scratch: Path | None = None,
     checkpointer: BaseCheckpointSaver[str] | None = None,
-    resumed_step: tuple[str, tuple[str, ...]] | None = None,
+    resumed_step: StepResume | None = None,
+    slice_count: int = 1,
 ) -> CompiledStateGraph[DeliveryState, LiveRun, DeliveryGraphState, DeliveryResult]:
     missing = [name for name in MODEL_STAGES if name not in config.nodes]
     if missing:
@@ -119,16 +121,16 @@ def compile_delivery(
     def dispatch_run(name: DispatchStage, state: DeliveryState, owned: str = "") -> DispatchRun:
         def prepare_plan() -> DispatchPlanRecord:
             models = STAGES[name].models(name, state, config)
-            suffix, target, scope = STAGES[name].prepare(state, run.workspace, run.forge)
+            prepared = STAGES[name].prepare(state, run.workspace, run.forge)
             methods_text, methods, read_roots = stage_methods(name, state, methods_root, run.workspace) if methods_root is not None else ("", [], [])
             # Every worker reads the related checkouts and none writes them.
-            read_roots = [*read_roots, *(related.checkout for related in state.get("related", []))]
+            read_roots += [*(str(root) for root in prepared.read_roots), *(related.checkout for related in state.get("related", []))]
             instruction = prompts[name]
             if methods_text:
                 instruction += f"\n\nApply the methods listed below. Do not start subagents.\n\n{methods_text}"
-            return DispatchPlan(models=[model.name for model in models], instruction=instruction + suffix,
-                                methods=methods, read_roots=read_roots, target=target,
-                                scope=scope.record() if scope else None).record()
+            return DispatchPlan(models=[model.name for model in models], instruction=instruction + prepared.instruction,
+                                methods=methods, read_roots=read_roots, target=prepared.target,
+                                scope=prepared.scope.record() if prepared.scope else None).record()
 
         def validate(plan: DispatchPlanRecord, model: str, output: dict[str, object]) -> None:
             try:
@@ -184,7 +186,8 @@ def compile_delivery(
     stage = StageRun(
         workspace=run.workspace, forge=run.forge, check_log=run.check_log, max_rounds=config.max_review_rounds,
         dispatch=dispatch_run, apply=lambda name, state, result: apply(name, with_run_id(state), result), rewrite=run.rewrite,
-        start=run.start, greens=run.greens, reverts=run.reverts, production_confirmation=run.production_confirmation, resumed_step=resumed_step)
+        start=run.start, greens=run.greens, reverts=run.reverts, production_confirmation=run.production_confirmation,
+        resumed_step=resumed_step, merged_pr=run.merged_pr)
 
     def outcome(state: DeliveryState, success: str) -> str:
         """The typed result a stage carries to the top router."""
@@ -229,7 +232,9 @@ def compile_delivery(
     # Each round visits at most all stages, each with one setup and every configured candidate, the checker and the
     # acceptance test writer by their spec and verify policies, plus the implement steps, prompts and merge.
     steps = sum(1 + max(1, len(config.nodes[name].models)) for name in (*MODEL_STAGES, "spec", "verify")) + 12
-    return builder.compile(checkpointer=checkpointer).with_config({"recursion_limit": steps * (config.max_review_rounds + 1)})
+    # Each additional slice can visit Prepare, Tests, Edit, Mutate, Commit and Publish. Failed checks share the run's round cap.
+    slice_steps = max(0, slice_count - 1) * 6
+    return builder.compile(checkpointer=checkpointer).with_config({"recursion_limit": steps * (config.max_review_rounds + 1) + slice_steps})
 
 
 def run_delivery(
@@ -248,7 +253,7 @@ def run_delivery(
     checkout: Path | None = None,
 ) -> DeliveryResult:
     """Walk the graph offline with a contract fixture. `checkout` is a target checkout whose tracked skills the stages read; without one there are none."""
-    dry = DryRun(commands=commands if commands is not None else [], checkout=checkout)
+    dry = DryRun(commands=commands if commands is not None else [], checkout=checkout, scratch=scratch)
     terms = parse_contract(contract)
     state: DeliveryGraphState = {
         "schema_version": SCHEMA_VERSION,

@@ -11,14 +11,15 @@ from typing_extensions import TypedDict
 
 from foreman.check_output import CheckEvidence, CheckOutput, ReportUnreadable, TestCases, TestReport, TestResult, canonical_test_id
 from foreman.container import ContainerUnavailable, TimedOut, ended
-from foreman.contract import WORKFLOWS_PATH, protected
+from foreman.contract import FOREMAN_DIRECTORY, WORKFLOWS_PATH, protected, under_directory
+from foreman.slices import batch, through
 from foreman.stage_output import AcceptanceTestsOutput, FindingRecord, SliceRecord, names_mutation
 
 if TYPE_CHECKING:
     from foreman.stage_output import PlanState
     from foreman.state import ChecksState, DeliveryState
     from foreman.worker import AttemptJournal
-    from foreman.workspace import Workspace
+    from foreman.workspace import CheckLog, Workspace
 
 
 class MutationRecord(TypedDict):
@@ -52,21 +53,44 @@ def batch_tests(output: object) -> dict[str, str]:
     return {canonical_test_id(test.test_id): test.criterion for test in AcceptanceTestsOutput.model_validate(output).tests if test.test_id is not None}
 
 
-def recorded_batch_tests(state: "DeliveryState", journal: "AttemptJournal | None") -> dict[str, str]:
-    """Read the declarations from the worker receipt that produced the accepted tests."""
-    if not state["plan"].batch_issues or not state["checks"].accepted_digest or journal is None:
+def recorded_batch_tests(state: "DeliveryState", journal: "AttemptJournal | None",
+                         plan: "PlanState | None" = None, *, exclude: int | None = None) -> dict[str, str]:
+    """Read the latest validated writer receipt for each child whose tests have reached the check."""
+    plan = plan or state["plan"]
+    if not plan.batch_issues or journal is None:
         return {}
-    attempt_id = next((entry.get("attempt_id") for entry in reversed(state.get("attempts", []))
-                       if entry["stage"] == "implement_tests" and entry["outcome"] == "ran"), None)
-    receipt = journal.read(attempt_id) if attempt_id is not None else False
-    return {} if isinstance(receipt, bool) else batch_tests(receipt.outcome.output)
+    if not batch(state):
+        if not state["checks"].accepted_digest:
+            return {}
+        attempt_id = next((entry.get("attempt_id") for entry in reversed(state.get("attempts", []))
+                           if entry["stage"] == "implement_tests" and entry["outcome"] == "ran"), None)
+        receipt = journal.read(attempt_id) if attempt_id is not None else False
+        return {} if isinstance(receipt, bool) else batch_tests(receipt.outcome.output)
+
+    labels = {label for label, criterion in plan.build_criteria()
+              if criterion["proof"]["kind"] in {"test", "contract"} and not label.startswith(f"#{exclude} ")}
+    declarations: dict[str, str] = {}
+    for entry in reversed(state.get("attempts", [])):
+        if not labels:
+            break
+        if entry["stage"] != "implement_tests" or entry["outcome"] != "ran" or (attempt_id := entry.get("attempt_id")) is None:
+            continue
+        receipt = journal.read(attempt_id)
+        if isinstance(receipt, bool):
+            continue
+        found = {test: label for test, label in batch_tests(receipt.outcome.output).items() if label in labels}
+        declarations.update(found)
+        labels.difference_update(found.values())
+    return declarations
 
 
 def rejected(base: TestReport, current: TestReport, reports: Sequence[str],
-             batch_tests: Mapping[str, str] | None = None) -> str:
+             batch_tests: Mapping[str, str] | None = None, prior: Mapping[str, str] | None = None) -> str:
     """The evidence against the acceptance tests, or an empty string when the report lists new tests and each fails (IM5).
 
     The base passed its check without them, so a new test is an ID the base's report does not list."""
+    if prior and (regressed := _batch_test_failures(prior, current, "passed")):
+        return "The earlier slice tests must still pass. " + "\n".join(regressed)
     new = {test: cases for test, cases in current.items() if test not in base}
     if batch_tests and (unproven := _batch_test_failures(batch_tests, new, "failed")):
         return "The new batch tests must fail at the base. " + "\n".join(unproven)
@@ -79,6 +103,27 @@ def rejected(base: TestReport, current: TestReport, reports: Sequence[str],
     return ""
 
 
+def red_proof(workspace: "Workspace", state: "DeliveryState", checked: CheckEvidence, output: object, journal: "AttemptJournal | None",
+              *, child: int | None, log: "CheckLog | None") -> str:
+    assert "work" in state
+    checks, plan, work, admitted = state["checks"], state["plan"], state["work"], state["run"].base_sha
+    baseline = checks.base_tests
+    assert baseline is not None
+    prior = None
+    if child is not None:
+        declared = AcceptanceTestsOutput.model_validate(output)
+        paths = workspace.changed_files(work.attempt_head, workspace.tree(None))
+        if outside := sorted(paths.difference(test.path for test in declared.tests)):
+            return "The test writer changed files outside its acceptance proof: " + ", ".join(outside)
+        if work.attempt_head != admitted:
+            parent = workspace.check(base=admitted, commit=work.attempt_head, log=log)
+            if parent.exit:
+                return f"The repository check did not pass at slice attempt parent {work.attempt_head}."
+            baseline = parent.report()
+        prior = recorded_batch_tests(state, journal, through(plan, child), exclude=child)
+    return rejected(baseline, checked.report(), checks.test_report, batch_tests(output) if plan.batch_issues else None, prior)
+
+
 def digest(root: Path, paths: Sequence[str]) -> str:
     """The content digest of the accepted tests, so a later change to one, or its deletion, is seen."""
     hashed = sha256()
@@ -88,16 +133,33 @@ def digest(root: Path, paths: Sequence[str]) -> str:
     return hashed.hexdigest()
 
 
+def protected_drift(changed: Collection[str], checks: "ChecksState", plan: "PlanState") -> list[str]:
+    item = plan.slice
+    named = set(item["files"]) if item is not None and item["kind"] == "protected" else set[str]()
+    return sorted(path for path in changed if under_directory(path, FOREMAN_DIRECTORY)
+                  or (path in named and (protected(path, checks.verify_skill) or path in checks.acceptance_tests)))
+
+
+def weakened_paths(workspace: "Workspace", checks: "ChecksState", changed: Collection[str], plan: "PlanState | None" = None) -> str:
+    item = plan.slice if plan is not None else None
+    allowed = item["files"] if item is not None and item["kind"] == "protected" else []
+    lines = [f"{path} is a protected file" for path in sorted(changed)
+             if protected(path, checks.verify_skill)
+             and (path not in allowed or under_directory(path, WORKFLOWS_PATH))]
+    if checks.accepted_digest and digest(workspace.root, checks.acceptance_tests) != checks.accepted_digest:
+        lines.append(f"The accepted tests changed: {', '.join(sorted(checks.acceptance_tests))}")
+    return ("The candidate weakens the checks. Restore these before the build can publish:\n"
+            + "\n".join(f"- {line}" for line in lines)) if lines else ""
+
+
 def weakened(workspace: "Workspace", checks: "ChecksState", plan: "PlanState", changed: Collection[str], evidence: CheckEvidence,
-             batch_tests: Mapping[str, str] | None = None) -> str:
+             batch_tests: Mapping[str, str] | None = None, prior: Mapping[str, str] | None = None) -> str:
     """The evidence that the candidate weakened the checks with its exact files, or an empty string (item 10, IM7).
 
-    A test ID in the base's report that the candidate's report omits or newly marks skipped, an edited accepted test and a
-    changed protected file each weaken them. A base test the slice lists as removed or renamed may be missing (F1). A slice
-    of kind protected may change the protected files it names, never a CI workflow. A slice of kind revert that changes only
-    files its merge commit changed may delete the tests that commit added (IM11)."""
+    A test ID the candidate's report omits or newly marks skipped weakens the checks. A base test the slice lists as
+    removed or renamed may be missing (F1). A revert that changes only files its merge commit changed may delete the tests
+    that commit added (IM11)."""
     assert checks.base_tests is not None  # Prepare kept the base's report.
-    root = workspace.root
     try:
         current = evidence.report()
     except ReportUnreadable as exc:
@@ -123,10 +185,6 @@ def weakened(workspace: "Workspace", checks: "ChecksState", plan: "PlanState", c
         lines += _batch_test_failures(declared, current, "passed")
     if lines and outside:
         lines.append(f"The revert changes files merge commit {sha} did not change, so it may not delete tests: {', '.join(outside)}")
-    if checks.accepted_digest and digest(root, checks.acceptance_tests) != checks.accepted_digest:
-        lines.append(f"The accepted tests changed: {', '.join(sorted(checks.acceptance_tests))}")
-    allowed = set(item["files"]) if item is not None and item["kind"] == "protected" else set[str]()
-    lines += [f"{path} is a protected file" for path in sorted(changed) if protected(path, checks.verify_skill) and (path not in allowed or path.startswith(WORKFLOWS_PATH))]
     return ("The candidate weakens the checks. Restore these before the build can publish:\n"
             + "\n".join(f"- {line}" for line in lines)) if lines else ""
 

@@ -31,6 +31,7 @@ from foreman.status import STATUS_MARKER
 from foreman.workspace import lock_file
 from smoke_host import COMMIT, GH_TOKENS, HUMAN, FakeHost, fake_gh, gh_calls
 from foreman.smoke_ownership import add_ready as real_add_ready, human_session as real_human_session
+from foreman.smoke_ownership import studio_smoke_lock
 from tests.test_smoke import passing
 
 REAL_RUN = subprocess.run
@@ -42,6 +43,10 @@ def gh_only(args, **kwargs):
 
 
 class SmokeCommandTest(unittest.TestCase):
+    def setUp(self):
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"XDG_STATE_HOME": root}))
+
     @staticmethod
     def git_output(args, **kwargs):
         """Git as the clone answers it: the published head adds only the issue's file with its requested line."""
@@ -85,6 +90,12 @@ class SmokeCommandTest(unittest.TestCase):
         with patch('foreman.smoke_command.smoke_command', return_value=78) as command:
             self.assertEqual(main(['smoke']), 78)
             command.assert_called_once_with()
+
+    def test_daily_smoke_does_not_launch_while_a_release_owns_the_lock(self):
+        with (studio_smoke_lock(), patch("foreman.smoke_command._launch_smoke") as launch,
+              redirect_stderr(io.StringIO())):
+            self.assertEqual(smoke_command(), 78)
+        launch.assert_not_called()
 
     def test_the_saved_run_decides_with_github_receipts(self):
         with self.provision() as (root, forge, process, (session, ready, end), credentials, errors):
@@ -543,13 +554,34 @@ class SmokeDeliveryTest(unittest.TestCase):
         self.assertEqual([read.waiting for read in reads[2:]], [True] * 6)
 
     def test_a_delivery_that_does_not_come_fails_the_smoke_at_its_deadline(self):
+        seconds = 12
         for lost, step in (('pull_request', 'armed'), ('issues', None)):
             with self.subTest(lost=lost):
                 host = FakeHost(self.root / lost, lost=[lost])
                 started = time.monotonic()
-                code, output = self.smoke(host, seconds=12)
+                if step:
+                    pull_request_attempted = threading.Event()
+                    deliver = host.deliver
+
+                    def signal_delivery(event, payload):
+                        deliver(event, payload)
+                        if event == 'pull_request':
+                            pull_request_attempted.set()
+
+                    # The fixture attempts the dropped delivery after saving armed.
+                    def watch_after_arm(notify, store, thread, _deadline, commit):
+                        nonlocal started
+                        self.assertTrue(pull_request_attempted.wait(60), 'fixture did not attempt the pull_request delivery')
+                        started = time.monotonic()
+                        return run_end(notify, store, thread, started + seconds, commit)
+
+                    with (patch.object(host, 'deliver', signal_delivery),
+                          patch('foreman.smoke_command.run_end', side_effect=watch_after_arm)):
+                        code, output = self.smoke(host, seconds=seconds)
+                else:
+                    code, output = self.smoke(host, seconds=seconds)
                 self.assertEqual(code, 1, output)
-                self.assertGreaterEqual(time.monotonic() - started, 12)
+                self.assertGreaterEqual(time.monotonic() - started, seconds)
                 self.assertLess(time.monotonic() - started, 20)
                 if step:
                     self.assertEqual(host.results[-1]['merge'].status, step)

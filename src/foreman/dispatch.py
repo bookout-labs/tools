@@ -11,7 +11,6 @@ from uuid import uuid4
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
-from typing_extensions import TypedDict
 
 from foreman._raw import is_dict, is_list
 from foreman.adapters import Outcome, Session
@@ -22,7 +21,8 @@ from foreman.finding import apply_weights, reported_findings, weighing_prompt
 from foreman.github import ForgeError, ReviewMoved
 from foreman.outcomes import Halt
 from foreman.redaction import redact
-from foreman.stage_output import Attempt, AttemptRecord, AttemptUsage, DispatchPlanRecord, Reservation, spec_digest
+from foreman.stage_output import (Attempt, AttemptRecord, AttemptUsage, DispatchContinuation, DispatchPlanRecord,
+                                  DispatchTarget, Followup, Reservation, spec_digest)
 from foreman.state import DeliveryState, StartSettings
 from foreman.stages import STAGES
 from foreman.usd import BudgetUsd, usd_text
@@ -34,31 +34,22 @@ class Handler(Protocol):
     def __call__(self, node: str, model: ModelSpec | None, state: DeliveryState, instruction: str, /) -> Outcome: ...
 
 
-class DispatchInput(TypedDict):
+class DispatchInput(DispatchContinuation):
     caller: DeliveryState
     stage: str
 
 
-class Followup(TypedDict):
-    session: Session | None
-    answer: str | dict[str, object]  # Validation error for repair, or the original output to weigh.
-
-
-class DispatchResult(TypedDict, total=False):
+class DispatchResult(DispatchTarget, total=False):
     attempts: Annotated[list[AttemptRecord], operator.add]
     output: dict[str, object]
     halt: Halt
     detail: str
-    plan: DispatchPlanRecord
-    fingerprint: str
     session: Session | None  # The native session of an accepted builder answer, which the builder keeps for the PR, or None to end it (D5).
     sessions: dict[str, Session]  # The builder conversations its quota-stopped calls left on the current tree, by model, which a halt keeps (D5).
 
 
 class DispatchState(DispatchInput, DispatchResult):
-    index: NotRequired[int]
     reservation: NotRequired[Reservation | None]
-    followup: NotRequired[Followup | None]
 
 
 @dataclass(frozen=True)
@@ -168,7 +159,8 @@ class DispatchRun:
 def reserve(state: DispatchState, runtime: Runtime[DispatchRun]) -> dict[str, object]:
     run, caller, stage = runtime.context, state["caller"], state["stage"]
     attempts, limits, caps = caller.get("attempts", []) + state.get("attempts", []), caller["run"], run.start
-    if detail := budget_stop(caps.max_tokens, caps.max_budget_usd, attempts):
+    charged = attempts[caps.budget_attempt_offset:]
+    if detail := budget_stop(caps.max_tokens, caps.max_budget_usd, charged):
         return {"halt": Halt.budget_exceeded, "detail": detail}
     index = state.get("index", 0)
     try:
@@ -192,8 +184,8 @@ def reserve(state: DispatchState, runtime: Runtime[DispatchRun]) -> dict[str, ob
         raise
     except (ForgeError, WorkspaceError) as exc:
         return {"halt": Halt.git_failed, "detail": str(exc)}
-    assert (work := work_tokens(attempts)) is not None
-    dollars = dollar_admission(BudgetUsd(Decimal(caps.max_budget_usd)), attempts)
+    assert (work := work_tokens(charged)) is not None
+    dollars = dollar_admission(BudgetUsd(Decimal(caps.max_budget_usd)), charged)
     assert isinstance(dollars, Remaining)  # budget_stop stopped every other admission.
     budget = usd_text(BudgetUsd(dollars.usd))
     model = plan["models"][index]
@@ -230,15 +222,15 @@ def reconcile(state: DispatchState, runtime: Runtime[DispatchRun]) -> dict[str, 
     update: dict[str, object] = {"attempts": [record], "reservation": None, **returned, **ended, **({"sessions": held} if moved else {})}
     if outcome and outcome.kind == "failed":  # Invalid output stays stopped, charged like any attempt.
         return {**update, "halt": Halt.invalid_output, "detail": f"{stage} output from {model.name}: {outcome.detail}"}
-    attempts = state["caller"].get("attempts", []) + state.get("attempts", []) + [record]
+    attempts = (state["caller"].get("attempts", []) + state.get("attempts", []) + [record])[caps.budget_attempt_offset:]
     if outcome and outcome.kind == "budget_exhausted":
         parts = (f"{stage} {model.name} exhausted its dollar budget.", dollar_detail(caps.max_budget_usd, attempts),
                  record.get("detail"), outcome.detail)
         return {**update, "halt": Halt.budget_exceeded, "detail": " ".join(part for part in parts if part)}
-    if detail := budget_stop(caps.max_tokens, caps.max_budget_usd, attempts):
-        return {**update, "halt": Halt.budget_exceeded, "detail": detail}
     turn = state.get("followup")
     if not isinstance(evidence, WorkerResult) or outcome is None:
+        if detail := budget_stop(caps.max_tokens, caps.max_budget_usd, attempts):
+            return {**update, "halt": Halt.budget_exceeded, "detail": detail}
         return {**update, "sessions": {}, "followup": None if turn and turn["session"] else turn}
     try:
         if evidence.fingerprint is None:
@@ -285,6 +277,6 @@ def compile_dispatch() -> CompiledStateGraph[DispatchState, DispatchRun, Dispatc
 
 DECLARATIONS = {"halts": [Halt.budget_exceeded, Halt.worker_unavailable, Halt.invalid_output, Halt.git_failed, Halt.model_dependency_missing, Halt.dirty_worktree],
                 "retries": {"provider_fallback": "eligible configured model order and remaining allowance", "quota_resume": "Ready added again once a qualified model is available, and remaining allowance",
-                            "invalid_answer": "one repair turn in the same session with the exact validation error", "budget_resume": "Ready added again after the operator raises the budget cap"}}
+                            "invalid_answer": "one repair turn in the same session with the exact validation error", "budget_resume": "Ready after a qualifying large-plan reservation halt, or after the operator raises the blocking caps"}}
 # Calling steps hold this one compiled graph, so introspection finds it nested under each caller.
 DISPATCH = compile_dispatch()
