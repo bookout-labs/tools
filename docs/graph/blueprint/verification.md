@@ -6,6 +6,13 @@ On each proposed PR head and merge-group candidate, load the target with duplica
 
 The projection check and its baseline waivers are a separate migration step. Each waiver must bind one exact difference to a closing issue. A new waiver requires target approval. Re-keying a waiver is not a new waiver. When a build closes part of a waiver's difference, the rest keeps its subject, narrowed to the items still open, under its new ID. When a build edits a runtime prompt, its waiver keeps its subject under the ID of the prompt's changed hash. A new waiver means a new subject.
 
+Read the published PR as Joe would. Find the changed boxes, a visible success and failure with evidence, and the way to stop or reverse the change. Record step 5 as adapted.
+
+| Trace | Expectation |
+| --- | --- |
+| PU3 | First publication and repair leave one Foreman-owned explanation for the checked revision. A prose-only repair publishes on the reviewed head with a clean tree. Parent and child closing references and plan check notes survive. Readback confirms the write, including when GitHub accepted it before the connection timed out. |
+| PU4 | A prompt edit, shared dependency edit and rename name the affected stages and show both revision-labelled drawings. Unknown ownership is identified in words. A docs-only change outside the stage inventory says that no Foreman stage changed. |
+
 ## Behavior
 
 Run independent expectations for every scenario in [target.yaml](target.yaml) with Python 3.12, the real compiled graph and scripted workers. Use existing test doubles and offline forge or Git fixtures, recording typed route, exact identity, continuation and ordered effects. Exercise ordered conflicts, geometry of repository roots, cap boundaries after counting, stale candidate and PR identity, worker denial and interruption around every paid call or remote write. Execute each recovery twice. Inject concurrent wakes for one issue. Preserve historical checkpoints with their compatible release. Run the repository's unit suite, pyright and `sh evals/eval.sh` on proposed implementation changes.
@@ -65,7 +72,7 @@ Run all three synthetic fixtures with real configured workers on every release c
 | Spec | Candidate fits the issue and repository, states behavior without dictating code, cites every outside assumption, and links dependencies correctly. |
 | Implement | Change fits acceptance, passes the accepted tests and the mutation sample, and publishes the checked tree within the assigned branch. The task compliance scorer grades it. |
 | Verify | Each criterion's result matches what the capture shows. |
-| Review | Each blocking finding has a failing demonstration or a cited file:line, the finding table decides whether it blocks, and every round sees the full PR. The review quality scorer grades it. |
+| Review | The finding table and each pass's evidence rule decide what blocks. Pass (a) uses the published body as evidence when a required explanation section or example is missing. It returns the PR to repair and reviews the corrected body before merge. Every round sees the full PR. The review quality scorer grades it. |
 | Merge | Report matches GitHub's result, production confirmation matches the deployed merge commit, and dependents become eligible at the right time. |
 
 Store evidence and reason alongside each result. Track hard measures separately, including merge without hand fixes, work and raw tokens, known cost, and edit and review rounds. Pin comparison bands and calibrate rubric labels with human audit before gating on score changes. A hard failure or confirmed regression against the last accepted release blocks the candidate. Repeat uncertain comparisons on both releases. Score live runs with the same rubric outside delivery. Retain private evidence in authorized run storage. The field finish line is three real eligible issues merged in a row with zero hand fixes. [Warp Scorers](https://docs.warp.dev/factories/measure-and-improve/scorers/) · [Warp Benchmarks](https://docs.warp.dev/factories/benchmarks/)

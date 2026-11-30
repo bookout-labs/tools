@@ -194,7 +194,8 @@ def edit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             return {**update, "work": work.model_copy(update={"owned": owned})}
         if run.dispatch("implement", state, "").fingerprint() != owned:
             return finish(stopped(Halt.dirty_worktree, "The worktree changed after the builder returned. It is preserved."))
-        work = work.model_copy(update={"built": True, "candidate": None, "owned": owned, "head_sha": None})
+        work = work.model_copy(update={"built": True, "candidate": None, "owned": owned,
+                                       "head_sha": update.get("work", WorkState()).head_sha})
         checks = checks.model_copy(update={"verify": "", "failure_output": "", "check_exit_code": None, "checked_tree": ""})
     try:
         candidate = work.candidate

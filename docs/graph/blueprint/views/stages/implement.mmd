@@ -5,7 +5,7 @@ flowchart TD
     n3(["Builder · Edit and run the check with the accepted tests"]):::worker
     n4["Foreman · Mutate a capped sample of changed lines outside test files"]:::step
     n5["Foreman · Commit or adopt the checked tree"]:::step
-    n6["Foreman · Publish the checked commit"]:::step
+    n6["Foreman · Publish the checked commit and explain the change to Joe"]:::step
     n7(["Cancelled<br/>Reported on the issue"]):::terminal
     n8(["Run stops<br/>Reported on the issue"]):::terminal
     n9(["No change<br/>Reported on the issue"]):::terminal

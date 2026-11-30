@@ -323,7 +323,8 @@ class DeliveryTest(unittest.TestCase):
                          "Ask a question that cites the plan fact and the code.",
                          "On a first attempt whose acceptance already holds on the pinned base, edit nothing and set no_change "
                          "to the checks you ran and what they showed.",
-                         "A clean tree without that evidence is an invalid answer."):
+                         "When the published explanation is the only review blocker, rewrite it in `implementation` "
+                         "and leave the checked tree clean."):
             self.assertIn(sentence, instruction)
         self.assertEqual(result["stop"], "needs_human")
         self.assertIn(question, result["halt_detail"])

@@ -19,7 +19,7 @@ from foreman.contracts import Contract as Contract, Text as Text
 from foreman.config import ModelSpec
 from foreman.adapters import NativeUsage, OutcomeKind, Session
 from foreman.usd import CostUsd
-from foreman.finding import Weight, blocks
+from foreman.finding import PR_EXPLANATION, Weight, blocks
 from foreman.github import PullRequest, PullRequestRecord, ReviewReceipt
 from foreman.workspace import ReviewScopeRecord, repository_parts
 from foreman.contracts import InvalidOutput
@@ -1003,6 +1003,8 @@ class Finding(RecordContract[FindingRecord]):
             return False
         if self.review_pass == "c":
             return self.cites is not None and self.cites["line"] is not None
+        if self.review_pass == "a" and self.id == PR_EXPLANATION:
+            return True
         if self.review_pass in ("a", "b"):
             return (self.review_pass == "b" and self.cites is not None) or bool(self.demonstration_exit)
         return True

@@ -249,6 +249,9 @@ class DryRun:
     def pull_request_for(self, repo: str, branch: str) -> PublishedPullRequest | None:
         return self.pull_request
 
+    def update_pull_request_body(self, repo: str, pull: PublishedPullRequest, body: str) -> None:
+        self.pull_request = pull.model_copy(update={"body": body})
+
     def close_pull_request(self, repo: str, number: int, comment: str) -> None:
         self.upsert_comment(repo, number, comment, [], marker=CLOSE_MARKER)
         self.commands.append(["PATCH", f"/repos/{repo}/pulls/{number}", json.dumps({"state": "closed"})])
@@ -256,8 +259,9 @@ class DryRun:
             self.pull_request = self.pull_request.model_copy(update={"state": "CLOSED"})
 
     def review_target(self, repo: str, issue: int, branch: str, sha: str) -> PullRequest:
-        return PullRequest(state="OPEN", number=1, headRefOid=sha, headRefName=branch,
-                           baseRefName=self.default_branch(repo), baseRefOid="<base>", autoMergeRequest=None)
+        return PublishedPullRequest(state="OPEN", number=1, headRefOid=sha, headRefName=branch,
+                                    baseRefName=self.default_branch(repo), baseRefOid="<base>", autoMergeRequest=None,
+                                    body=self.pull_request.body if self.pull_request is not None else "")
 
     def review_scope(self, base: str, head: str) -> ReviewScope:
         return ReviewScope(f"# base = {base}\n# head = {head}\ncat /SCRATCH/review.patch", frozenset({("example.txt", 1)}))

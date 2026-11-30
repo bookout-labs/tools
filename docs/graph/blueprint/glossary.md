@@ -62,6 +62,8 @@
 | Checked tree | The exact tree whose unchanged contents passed the contract's check command, including the accepted tests. |
 | Mutation check | After a passing check, plain code flips a capped sample of changed lines with the contract's pinned tool and reruns the tests. A mutation no test notices goes back to the builder as a finding. The builder adds a test that notices it or names it an equivalent mutation, with the reason no test can, and the next sample leaves it out. Review rules on each claim, and a rejected claim is a blocking finding. |
 | Receipt | Saved evidence of one observed GitHub, Git or worker result. |
+| PR explanation | The four sections Joe reads to understand the change, find it in the drawings, check what he would see, and stop or reverse it. |
+| Step 5 adapted | Joe checks the change through its explanation and diagrams. |
 | Arm | Ask GitHub to queue or auto-merge the exact reviewed commit when eligible. |
 | Production confirmation | The contract's read-only production check, run once by Foreman against the merge commit after a merge. The check command itself waits for the deploy. A failure files a revert issue and a regression issue. |
 | Finding weight | The concrete path, likelihood and cost that Foreman uses to classify a finding as blocking or a note. |

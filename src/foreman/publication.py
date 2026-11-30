@@ -9,6 +9,7 @@ from foreman.finding import describe_weight
 from foreman.github import ForgeError, PublishedPullRequest, reread_git
 from foreman.github_http import observe_write
 from foreman.outcomes import Halt, stopped
+from foreman.pr_explanation import explanation, managed_section, replace_section
 from foreman.redaction import redact
 from foreman.spec_check import SpecHistory
 from foreman.workspace import Workspace, WorkspaceError
@@ -32,22 +33,25 @@ def publish_pr(state: "DeliveryState", run: "StageRun", references: list[str],
         pr = observe_write(read_pr, lagging=stale)
     except ForgeError as exc:
         return stopped(Halt.publication_unreconciled, f"The pull request could not be read ({exc}).")
+    section = explanation(state, run.workspace)
+    opened = pr is None
     if pr is None:
         try:
             title = " ".join(redact(state["plan"].build_title(target.request)).split())
             # Only the references above carry GitHub issue-closing keywords.
-            spec_notes = [escape(f"- {finding.summary} ({describe_weight(finding.weight)})").replace("#", "&#35;")
+            spec_notes = [escape(redact(f"- {finding.summary} ({describe_weight(finding.weight)})")).replace("#", "&#35;")
                       for round in SpecHistory.model_validate(state["plan"].spec_history).rounds for finding in round.notes]
             body = "\n".join(references)
             body += "\n\n### Plan check notes\n\n" + "\n".join(spec_notes) if spec_notes else ""
-            forge.open_pull_request(repo, branch, base, title, body)
+            forge.open_pull_request(repo, branch, base, title, replace_section(body, section))
             error = None
         except ForgeError as exc:
             if exc.rejected:
                 return stopped(Halt.publish_failed, str(exc))
             error = exc
         try:
-            pr = (observe_write(read_pr, lagging=lambda seen: stale(seen) or seen is None)
+            pr = (observe_write(read_pr, lagging=lambda seen: stale(seen) or seen is None
+                                or (owned(seen) and managed_section(seen.body) != section))
                   if error is None else read_pr())
         except ForgeError as exc:
             return stopped(Halt.publication_unreconciled, f"The pull request could not be observed after opening it ({error or exc}).")
@@ -60,7 +64,26 @@ def publish_pr(state: "DeliveryState", run: "StageRun", references: list[str],
                        "It is preserved.")
     if pr.headRefOid != head:
         return stopped(Halt.publication_unreconciled, f"Pull request #{pr.number} does not show the checked head {head} yet.")
-    return {}
+    if managed_section(pr.body) == section:
+        return {}
+    if not opened:
+        number = pr.number
+
+        def confirmed(seen: PublishedPullRequest | None) -> bool:
+            return (seen is not None and seen.number == number and owned(seen) and seen.headRefOid == head
+                    and managed_section(seen.body) == section)
+
+        try:
+            forge.update_pull_request_body(repo, pr, replace_section(pr.body, section))
+        except ForgeError as exc:
+            if exc.rejected:
+                return stopped(Halt.publish_failed, str(exc))
+        try:
+            if confirmed(observe_write(read_pr, lagging=lambda seen: not confirmed(seen))):
+                return {}
+        except ForgeError:
+            pass
+    return stopped(Halt.publication_unreconciled, f"GitHub did not confirm the explanation for pull request #{pr.number} at {head}.")
 
 
 def push_branch(workspace: Workspace, repo: str, branch: str, remote: str | None, head: str, *, confirm: bool) -> "DeliveryUpdate":

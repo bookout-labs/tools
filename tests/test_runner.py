@@ -405,6 +405,9 @@ class FakeGitHub:
         opened = self.opened.get(branch)
         return opened.model_copy(update={"headRefOid": self.branches.get(branch, HEAD)}) if opened else None
 
+    def update_pull_request_body(self, repo, pull, body):
+        self.opened[pull.headRefName] = pull.model_copy(update={"body": body})
+
     def close_pull_request(self, repo, number, comment, *, observe=None):
         self._fail("close_pull_request", after_write=False)
         self.pr_closes.append((repo, number, comment))
@@ -2403,7 +2406,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.assertEqual(self.github.release_labels(), [])
         self.assertEqual(len(self.github.opened), 1)
         pull, = self.github.opened.values()
-        self.assertEqual(pull.body.splitlines(), ["Closes #8", "Closes #101", "Closes #102"])
+        self.assertEqual(pull.body.splitlines()[:3], ["Closes #8", "Closes #101", "Closes #102"])
         self.assertEqual([item["criterion"] for item in result["verify"].criteria], ["#101 criterion 1", "#102 criterion 1"])
         self.assertEqual(result["steps"].count("implement.edit"), 1)
         self.assertEqual(len(self.github.reviews), 1)
