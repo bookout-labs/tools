@@ -2872,7 +2872,15 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                     ]}
                     reviewed = self.walk([{"implementation": "First slice."}, {"implementation": "Built."}, evidence, APPROVE], workspace=workspace, wake=True)
                     self.assertEqual(reviewed["stop"], "needs_human", reviewed.get("halt_detail"))
-                    review_args = next(args for args in self.argvs if args[-1].startswith(stage_text("review") + "\n"))
+                    reviews = [args for args in self.argvs if args[-1].startswith(stage_text("review") + "\n")]
+                    verify_args = next(args for args in self.argvs if args[-1].startswith(stage_text("verify") + "\n"))
+                    self.assertIn("replay the pinned synthetic fixture in isolation", verify_args[-1])
+                    self.assertIn(LARGE_PLAN_TRACE, verify_args[-1])
+                    self.assertEqual(len(reviews), 3)
+                    for args in reviews:
+                        self.assertIn("Use the approved drawing and checked trace", args[-1])
+                        self.assertIn("Fixture completed unaided.", args[-1])
+                    review_args = reviews[0]
 
                 read_root = workspace.scratch.resolve() / "large-plan" / drawing
                 adapter = "claude" if model_name.startswith("claude-") else "codex"

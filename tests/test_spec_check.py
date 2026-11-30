@@ -17,6 +17,7 @@ from foreman.stage_output import InvalidSlicePlan, Slice
 from foreman.stages import STAGES, clean_slices
 from foreman.state import RunState, StartSettings
 from foreman.steps import StageRun, spec
+from foreman.worker import assignment
 from foreman.workspace import LiveWorkspace, RelatedCheckout
 from skill_fixture import skill_fixture
 from test_spec_candidate import DECISION, PREREQUISITE_QUESTION, SLICE, WORKER_SLICE, prerequisite_run
@@ -51,6 +52,37 @@ def pinned_tree(root):
 
 
 class SpecCheckTests(unittest.TestCase):
+    def test_checker_prompt_binds_one_exact_candidate_and_the_applicable_rulings(self):
+        target = RunState(repo="a/api", issue=8, request="Store the id.", base_sha="a" * 40)
+        related = RelatedCheckout(repository="a/engine", commit="b" * 40, checkout="/pinned/engine")
+        checked = candidate(target=target.target())
+        record = checked.record()
+        prior = candidate(spec="Old proposal")
+        ruling = {"id": "spec:1", "text": "The id is case sensitive."}
+        answer = {"stage": "spec_check", "question": "What is the ID format?", "answer": "Case sensitive.",
+                  "candidate": checked.revision}
+        stale = {**answer, "answer": "Old answer", "candidate": prior.revision}
+        plan = checked.update(PlanState(
+            human_qa=[answer, stale], spec_history={"settled": [ruling], "rounds": accept(SpecHistory(), output(), prior).history.rounds},
+            rejected_revisions=[prior.revision]), single=True)
+        state = {"run": target, "plan": plan, "related": [related], "checks": Mock(verify_skill="verify/SKILL.md")}
+        stage = STAGES["spec_check"]
+        instruction = stage_text("spec_check") + stage.prepare(state, LiveWorkspace(Path.cwd()), DryRun()).instruction
+        projected, _ = stage.project(state, LiveWorkspace(Path.cwd()))
+        prompt = assignment("spec_check", projected, instruction, None)
+        inputs = json.loads(prompt.split("Delivery state:\n")[1])
+        self.assertEqual(inputs["run"]["request"], target.request)
+        self.assertEqual(inputs["plan"], {"spec_candidate": record, "spec_history": {"settled": [ruling]}})
+        self.assertEqual(inputs["human_answers"], [answer])
+        for fact in (f"target_repository: {target.repo}", f"target_checkout: {Path.cwd()}",
+                     f"pinned base: {target.base_sha}", f"{related.repository} at {related.commit}: {related.checkout}",
+                     "Verify skill path from the pinned contract: verify/SKILL.md"):
+            self.assertIn(fact, prompt)
+        self.assertNotIn("Old proposal", prompt)
+        self.assertNotIn("Old answer", prompt)
+        self.assertEqual(prompt.count(checked.spec), 1)
+        self.assertEqual(plan.human_qa, [answer, stale])
+
     def test_common_validator_rejects_unsafe_file_lists_and_bad_dependencies(self):
         """SC4: a listed path must be a tracked regular file or absent at the pinned base, and dependencies name sibling
         titles without a cycle. A path under a tracked symlink or submodule resolves through it, so it is not absent."""
