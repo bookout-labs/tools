@@ -540,6 +540,16 @@ class FullCheckTest(unittest.TestCase):
         self.assertEqual((code, lines, green), (0, [f"ok {requirement}" for requirement in REQUIREMENTS] + ["Example/Engine is ready"], True))
         self.assertNotIn("test -f started", [ran.command for ran in containers.ran])
 
+    def test_a_failing_check_prints_its_output_before_the_readiness_summary(self):
+        text = HOST_CONTRACT.replace(
+            'test "$(cat built)" = "$TOKEN" && echo "<testsuite/>" > reports/junit.xml',
+            'echo check standard-output; echo check standard-error >&2; exit 1',
+        )
+        code, lines, green, _ = self.doctor(text)
+        self.assertEqual((code, green), (1, False))
+        self.assertEqual(lines[:2], ["check standard-output", "check standard-error"])
+        self.assertTrue(lines[-1].startswith("Not ready: the check "))
+
     def test_each_failed_full_requirement_is_named_with_its_fix_and_records_nothing(self):
         cases = {
             SETUP: (HOST_CONTRACT.replace("printf %s", "exit 4; printf %s"), "Not ready: Setup command 'exit 4; printf %s \"$TOKEN\" > built' exited with 4",
