@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 DEFAULT_PATH = Path(__file__).with_name("models.toml")
 ROLES = {"coordinator", "builder", "reviewer", "verifier"}
-FAMILIES = {"claude", "gpt", "grok"}
+FAMILIES = {"claude", "gpt", "grok", "gemini"}
 EFFORTS = {
     # Claude Code 2.1.329 --help, --effort.
     "claude": {"low", "medium", "high", "xhigh", "max"},
@@ -21,6 +21,8 @@ EFFORTS = {
     "grok": {"none", "minimal", "low", "medium", "high", "xhigh", "max"},
     # Codex 0.171.0, protocol/src/openai_models.rs, ReasoningEffort.
     "gpt": {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"},
+    # Antigravity CLI 1.5.13, Gemini 4 Neon model suffixes.
+    "gemini": {"low", "medium", "high", "xhigh"},
 }
 
 

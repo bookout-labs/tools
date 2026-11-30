@@ -109,6 +109,8 @@ class Call:
     git_dirs: tuple[Path, ...] = ()
     # Where every command of a call with a shell runs.
     route: ExecRoute | None = None
+    # The worker's checkout or isolated working directory, for adapters whose host sandbox binds it explicitly.
+    workdir: Path | None = None
 
     @property
     def shell(self) -> bool:
