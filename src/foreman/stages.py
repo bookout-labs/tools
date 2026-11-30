@@ -522,9 +522,10 @@ def spec_check_models(name: str, state: "DeliveryState", config: Config) -> list
 def spec_check_projection(state: "DeliveryState", workspace: Workspace) -> tuple["DeliveryState", ReviewContext | None]:
     plan = state["plan"]
     assert plan.spec_candidate is not None
-    # The checker reads the human's answers for the issue. Only its own question is bound to the candidate it was asked about.
+    # A draft answer keeps its original binding as context across revisions. A checker's answer is scoped to its candidate.
     revision = plan.spec_candidate["revision"]
-    answers = [answer for answer in plan.human_qa if answer.get("candidate", revision) == revision]
+    answers = [answer for answer in plan.human_qa
+               if answer["stage"] == "spec" or answer.get("candidate", revision) == revision]
     settled = SpecHistory.model_validate(plan.spec_history).rulings_for(*plan.slices)
     return {**state, "plan": plan.model_copy(update={"human_qa": answers, "spec_history": {"settled": settled}}),
             "human_answers": [answer["answer"] for answer in answers]}, None

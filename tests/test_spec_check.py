@@ -311,6 +311,53 @@ class SpecCheckTests(unittest.TestCase):
         self.assertIn(question, result["halt_detail"])
         self.assertNotIn("implement.prepare", result["steps"])
 
+    def test_draft_gate_answer_reaches_the_checker_after_a_proof_finding(self):
+        hosted = "Observe the save in hosted staging."
+        narrowed = "Use only the local intake test to observe the save."
+        script = ScriptHandler(triage="plan")
+        checked = []
+
+        def handler(node, model, state, instruction):
+            plan = state["plan"]
+            if node == "spec":
+                if narrowed not in state.get("human_answers", []):
+                    return Outcome("ran", {"spec": "Pending staging decision", "spec_gate": "needs_human", "slices": None,
+                                          "questions": [{"question": PREREQUISITE_QUESTION, "checked_paths": [DECISION],
+                                                         "why_code_unanswered": "The pinned decision leaves rollout pending."}],
+                                          "assumptions": []}, usage=SCRIPTED_USAGE)
+                proof = narrowed if plan.spec_failures else hosted
+                script.slices = [{**WORKER_SLICE, "criteria": [{"text": proof, "proof": {"kind": "test"}}]}]
+            if node == "spec_check" and not scripted_weights(instruction):
+                checked.append(plan.spec_candidate["revision"])
+                if narrowed not in state["human_answers"]:
+                    return Outcome("ran", {"findings": [], "human_question": PREREQUISITE_QUESTION}, usage=SCRIPTED_USAGE)
+                answer, = plan.human_qa
+                self.assertIn(PREREQUISITE_QUESTION, answer["question"])
+                self.assertEqual((answer["answer"], answer["candidate"]), (narrowed, checked[0]))
+                if plan.spec_candidate["slices"][0]["criteria"][0]["text"] == hosted:
+                    finding = {**FINDING, "kind": "proof-obligation", "summary": "The candidate still requires staging.",
+                               "weight": {**FINDING["weight"], "path": "The planned proof still needs the staging binding."},
+                               "cites": {"repository": "example/engine", "path": DECISION}}
+                    return Outcome("ran", {"findings": [finding], "human_question": None}, usage=SCRIPTED_USAGE,
+                                   session_id=SCRIPTED_SESSION_ID, totals=SCRIPTED_TOTALS)
+            return script(node, model, state, instruction)
+
+        with skill_fixture() as (config, scratch), patch("foreman.runner.load_config", return_value=config):
+            forge, run = prerequisite_run(scratch, handler, setup=["test -f ready"])
+            paused = run()
+            self.assertEqual(paused["stop"], "needs_human")
+            self.assertEqual(paused["steps"][-1], "spec.draft")
+            self.assertEqual(checked, [])
+
+            forge.answer(paused["halt_detail"], narrowed)
+            resumed = run(wake=True)
+            self.assertEqual(resumed["stop"], "env_unavailable")
+            rejected, cleared = SpecHistory.model_validate(resumed["plan"].spec_history).rounds
+            self.assertEqual(checked, [rejected.candidate["revision"], cleared.candidate["revision"]])
+            self.assertEqual(rejected.findings[0].kind, "proof-obligation")
+            self.assertEqual(cleared.candidate["slices"][0]["criteria"][0]["text"], narrowed)
+            self.assertTrue(SpecHistory.cleared(resumed["plan"]))
+
     def test_SC10_a_checker_pauses_before_weighing_and_a_narrowing_answer_becomes_a_ruling(self):
         hosted = "Observe the save in hosted staging."
         narrowed = "Use only the local intake test to observe the save."
