@@ -458,7 +458,7 @@ stages:
     steps:
       draft: {actor: Spec worker, action: Draft behavior slices with a cited assumptions list, result: "Candidate with acceptance criteria, non-goals, a proof for each criterion and cited assumptions, grounded questions, or a stop that Foreman read before the call", owner: draft, check: SP1}
       validate: {actor: Foreman, action: "Read the issue for a stop, then validate repository, file list, proofs and assumption citations", result: "Ordered exact candidate, typed defect or a stop", owner: validate, check: SC1}
-      check: {actor: Independent checker, action: "Answer three fixed questions and check each proposed proof against the exact assertions, literals and fixtures.", result: "Typed findings, weighed in the checker’s session. Blocking findings return the plan to draft. Notes go in the PR body.", owner: check, check: SC2}
+      check: {actor: Independent checker, action: "Answer three fixed questions and check each proposed proof against the exact assertions, literals and fixtures.", result: "A grounded question or typed findings weighed in the checker's session. A question pauses the check before any finding is weighed or revision counted. Blocking findings return the plan to draft. Notes go in the PR body.", owner: check, check: SC2}
       file_children: {actor: Foreman, action: File and link child issues, result: Observed children and dependency links, owner: file_children, check: FS1}
     transitions:
       - [__start__, validate, supplied_slice]
@@ -482,8 +482,8 @@ stages:
       - [file_children, __end__, halted]
     exits: {validated_single: implement, validated_batch: implement, children_filed: __end__, cancelled: __end__, halted: __end__}
     gates:
-      - {answerer: Human, question: "Decide the unresolved product, repository, architecture or policy choice, or confirm a fact the plan cannot cite", accepted: explicit choice or cancel, saved: Answer scoped to the candidate and choice, resume: draft, bullets: [Resolve planning choice, Choose or cancel, Resume drafting]}
-      - {answerer: Human, question: Resolve an intent choice identified by the independent checker. The checker question can also ask for the large-plan drawing and base decisions., accepted: "explicit choice, exact approval or cancel", saved: A settled ruling for the issue. Later candidates are checked with it as context. Save approval against the cleared candidate and resume `check`. Treat it as authority for that revision only. Carry it to filed children as context., resume: check, bullets: [Resolve checker question, Choose or cancel, Resume plan check]}
+      - {answerer: Human, question: "Resolve a planning choice, confirm a fact the plan cannot cite, or decide how to proceed with an unmet environment prerequisite", accepted: explicit choice or cancel, saved: Answer scoped to the candidate and choice, resume: draft, bullets: [Resolve planning choice, Choose or cancel, Resume drafting]}
+      - {answerer: Human, question: Resolve an intent choice or an unmet environment prerequisite identified by the independent checker. The checker question can also ask for the large-plan drawing and base decisions., accepted: "explicit choice, exact approval or cancel", saved: A settled ruling for the issue. Later candidates are checked with it as context. Save approval against the cleared candidate and resume `check`. Treat it as authority for that revision only. Carry it to filed children as context., resume: check, bullets: [Resolve checker question, Choose or cancel, Resume plan check]}
     effects: [Foreman saves draft and verdict by candidate revision., Only file_children creates or adopts child issues and links by stable parent issue and slice marker.]
     invariants:
       - The candidate digest binds target_repository, pinned base, issue and approved content scope. A changed digest needs fresh validation and checking.
@@ -510,17 +510,39 @@ stages:
         For a plan containing only feature slices, file_children marks the tickets as part of the parent batch and records their issue numbers in candidate order. These children never get Ready from Foreman. Their dependencies order work in the shared build. A batch child's closure cannot release dependents before the parent confirms the merge.
       - Plain code validates the repository, files, proofs, assumptions and dependency order of each feature slice before filing. The parent batch continues to Implement with the exact same cleared candidate and the parent's settled rulings.
       - Validate checks what the slice schema shows, such as a criterion without its proof, a builds or uses field, or an uncited assumption. Whether a slice's prose dictates a code edit is the checker's finding, guided by the spec prompt.
+      - >-
+        Before writing slices, the drafter checks the environment needed for the
+        requested behavior and its required proofs against the admitted issue,
+        settled rulings and relevant files in the pinned checkouts. Use the existing
+        dependency and equivalent-proof rules when they cover the work.
+      - >-
+        When an unmet environment prerequisite leaves a choice the issue and rulings
+        do not settle, the drafter returns grounded questions before returning a
+        candidate. If the checker first identifies it, the checker returns
+        human_question with empty findings. The owning step asks once, naming what
+        is missing, the environment and affected work or proof, and the issue or
+        pinned file and section that support the question.
+      - >-
+        Offer to wait for evidence that the prerequisite is available, add a linked
+        prerequisite issue, or narrow the work or proof within the required
+        acceptance boundaries. To wait, leave the question open and reply when the
+        prerequisite is available. If the dependency requires a new pinned base or
+        a new admission check, cancel the paused run and use the existing Ready and
+        dependency rules. A narrowing answer becomes a ruling. If the checked
+        candidate still conflicts with that ruling, report the remaining candidate
+        defect through the existing finding and revision rules.
     failure_and_resume:
       halts: [invalid_output, spec_cap, git_failed, publication_unreconciled]
       retries: {plan_revisions: src/foreman/models.toml#max_review_rounds}
       recovery: Explicit foreign scope reports invalid_output before the checker. Spec's plan revisions, implement's failed checks and review's blocking rounds each count separately against max_review_rounds. Other candidate defects, an uncited assumption included, save evidence, count each rejected digest once, and return to draft only while rejections remain below max_review_rounds. Dispatch reconciles paid calls before any repeat. At file_children, inspect the issue marker and links before repeating an ambiguous write. If the outcome stays ambiguous, stop with publication_unreconciled.
     implementation: {module: src/foreman/steps/spec.py, entry: compile_stage, max_lines: 410, allowed_imports: [state, stage_output, github, dispatch, spec_check, workspace], shared: [Forge, Workspace, dispatch], never_does: [edit source, choose a replacement target repository, dictate a code edit]}
-    checks: {SP1: tests/test_spec_candidate.py, SP2: tests/test_spec_candidate.py, SP3: tests/test_spec_candidate.py, SP4: tests/test_spec_candidate.py, SC1: tests/test_spec_check.py, SC2: tests/test_spec_check.py, SC3: tests/test_spec_check.py, SC4: tests/test_spec_check.py, SC5: tests/test_spec_check.py, SC6: tests/test_spec_check.py, SC7: tests/test_spec_check.py, SC8: tests/test_spec_check.py, SC9: tests/test_spec_check.py, FS1: tests/test_runner.py, FS2: tests/test_delivery.py}
+    checks: {SP1: tests/test_spec_candidate.py, SP2: tests/test_spec_candidate.py, SP3: tests/test_spec_candidate.py, SP4: tests/test_spec_candidate.py, SP5: tests/test_spec_candidate.py, SC1: tests/test_spec_check.py, SC2: tests/test_spec_check.py, SC3: tests/test_spec_check.py, SC4: tests/test_spec_check.py, SC5: tests/test_spec_check.py, SC6: tests/test_spec_check.py, SC7: tests/test_spec_check.py, SC8: tests/test_spec_check.py, SC9: tests/test_spec_check.py, SC10: tests/test_spec_check.py, SC11: tests/test_spec_check.py, FS1: tests/test_runner.py, FS2: tests/test_delivery.py}
     scenarios:
       SP1: {given: The issue names a file also present in Foreman's installation, expect: Brief names target_repository and pinned target_checkout.}
       SP2: {given: Valid typed draft, expect: "Save one digest scoped to issue, base and repo before independent check."}
       SP3: {given: A draft whose slice leaves a criterion without its proof or carries a builds or uses field, expect: Validate returns it to draft as a typed defect before any checker call.}
       SP4: {given: "Replayed app #1375: the plan relies on an engine route outside the app checkout", expect: "The draft cites the engine route file in the pinned related checkout or asks a grounded question. Seeded with the uncited wrong assumption, validate rejects it before any checker call."}
+      SP5: {given: A pinned decision says a binding required by the requested hosted proof is pending., expect: The first draft call opens the existing Spec gate before returning a candidate. The status names the binding, environment, affected proof and pinned source. No check, revision or publication follows. Ready and unrelated replies leave the same question open with zero paid calls.}
       SC1: {given: A slice names a foreign repository or a file available only in foreman_repository, expect: Explicit mismatch stops and wrong root rejects before any builder call.}
       SC2: {given: Synthetic wrong-repository issue with matching file names in both repositories, expect: Checker rejects implied foreign intent and no build or child filing occurs.}
       SC3: {given: The human answers a choice on candidate A then candidate B changes scope, expect: Validate and check B with settled rulings as context. Ask again only a choice they don't settle.}
@@ -530,9 +552,11 @@ stages:
       SC7: {given: "A checker finds that a validated slice dictates a code expression", expect: "A blocking weight and a verified issue excerpt or pinned file citation return the plan to draft. A note weight or a missing or unmatched citation leaves an advisory note and the plan proceeds."}
       SC8: {given: "A proposed proof has a wrong literal, misses a boundary, or observes a required assertion in the wrong check", expect: "The checker cites the issue or pinned test source, and the evidenced blocking finding returns that candidate to draft before child filing or Implement."}
       SC9: {given: "The admitted parent issue body settles scope, compatibility and some release or interface choices", expect: "Draft, check and review apply the decisions by ruling ID. Filed slices carry the applicable scope and rulings. A genuinely unresolved choice still opens its existing gate."}
+      SC10: {given: A supplied slice or draft reaches its first check with that unresolved prerequisite., expect: The first checker call opens the existing checker gate with the source and options. No weighing call, rejection or revision occurs before the answer. A narrowing answer resumes the check. A candidate that still requires the excluded proof returns to draft through the ordinary cited-finding route. Duplicate answer delivery adds no call or effect.}
+      SC11: {given: "The required environment is available, or the pinned test setup supports an equivalent proof at the required boundary.", expect: The plan takes the ordinary validation and check path with its existing call count. A fixable defect in the proposed proof still uses the existing finding rule.}
       FS1: {given: A child issue or link write times out, expect: Adopt the matching result once and complete missing links. Report publication_unreconciled if the write cannot be confirmed.}
       FS2: {given: A clear plan of two feature slices with a dependency, expect: "File and link both as part of the parent batch, then build and check the combined change on one branch through one PR."}
-    decisions: [D3, D7, D8, D9]
+    decisions: [D3, D7, D8, D9, D20]
     warp: {equivalent: Planning and plan gate, page: https://docs.warp.dev/factories/blueprints/gates/, divergence: "Foreman validates repository, file list and assumption citations deterministically. The independent model checker can approve the plan and the human's review is optional. A checker's intent answer settles the issue, not one plan revision. Warp's gates page re-asks only approval for a revised plan. Warp's spec agent states desired behavior, non-goals and validation criteria (agents/spec in 02-sdlc-issue-to-pr). Foreman adds a cited assumptions list because a planner that cannot read a dependency guesses its API (app #1067)."}
 
   implement:

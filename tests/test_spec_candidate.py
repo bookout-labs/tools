@@ -1,20 +1,21 @@
 import tests
 
 from foreman.state import ReviewState, PlanState, ChecksState, RunState, StartSettings, SCHEMA_VERSION
-from foreman.dry_run import DryRun, SCRIPTED_USAGE
+from foreman.dry_run import DryRun, ScriptHandler, SCRIPTED_USAGE
 
 import json
 import unittest
 from dataclasses import replace
+from functools import partial
+from unittest.mock import patch
 
 from pydantic import ValidationError
 
 from foreman.adapters import Outcome
 from foreman.config import ModelSpec, NodeConfig, load_config
 from foreman.delivery import LiveRun, DEFAULT_TOKEN_CAP, compile_delivery, run_delivery
-from foreman.dry_run import ScriptHandler, SCRIPTED_USAGE
 from foreman.github import render_slice_body
-from foreman.runner import checkpoint_state
+from foreman.runner import checkpoint_state, run_live_delivery
 from foreman.stage_output import load_stored_slice as _load_slice
 from foreman.stage_output import CandidateSlice, SliceProvenance, SpecAuthor, SpecCandidate, StoredSlice, SpecOutput
 from skill_fixture import skill_fixture
@@ -32,6 +33,27 @@ CONTRACT_CRITERION = {"text": "The deal page shows the engine's deal.",
                       "proof": {"kind": "contract", "repository": "org/engine", "assumption": CITED["fact"]}}
 # The worker's slice names no blocker numbers, and its plan has no other slice to depend on.
 WORKER_SLICE = {**{key: value for key, value in SLICE.items() if key != "blocker_numbers"}, "depends_on": []}
+
+DECISION = "decisions.md"
+PENDING_BINDING = "Decision 31: The hosted staging intake proof is blocked until the NEXT_DATABASE binding is available."
+PREREQUISITE_QUESTION = (f"{PENDING_BINDING} See {DECISION}, decision 31, at the pinned base. "
+                         "Wait for evidence, link a prerequisite issue, or narrow the proof? Leave this question open while waiting.")
+
+
+def prerequisite_run(scratch, handler, *, setup=()):
+    from test_runner import FakeGitHub, FakeWorkspace
+
+    checkout = scratch / "target"
+    checkout.mkdir()
+    workspace = FakeWorkspace(checkout, setup=setup)
+    (checkout / DECISION).write_text(PENDING_BINDING + "\n")
+    git(checkout, "add", DECISION)
+    git(checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Pending binding")
+    forge = FakeGitHub(["Ready"])
+    forge.body = "Show intake changes when saved and prove the result in hosted staging."
+    run = partial(run_live_delivery, repo="Example/Engine", issue=8, checkpoint=scratch / "runs.sqlite",
+                  run=LiveRun(forge, workspace), dispatcher=handler)
+    return forge, run
 
 
 class CandidateTests(unittest.TestCase):
@@ -86,6 +108,36 @@ class CandidateTests(unittest.TestCase):
                 self.assertIn(text, update["human_question"])
             empty = SpecOutput.model_validate({**raw, "questions": [{**question, "checked_paths": []}]})
             accept_spec(empty, Acceptance(state, workspace=workspace))
+
+    def test_SP5_a_pending_binding_pauses_the_first_draft_and_waits_without_calls(self):
+        calls = []
+        script = ScriptHandler(triage="plan")
+
+        def handler(node, model, state, instruction):
+            calls.append(node)
+            if node == "spec":
+                self.assertIn("Before writing slices", instruction)
+                self.assertIn("`needs_human` with no slices", instruction)
+                return Outcome("ran", {"spec": "Pending staging decision", "spec_gate": "needs_human", "slices": None,
+                                      "questions": [{"question": PREREQUISITE_QUESTION, "checked_paths": [DECISION],
+                                                     "why_code_unanswered": "The pinned decision leaves rollout pending."}],
+                                      "assumptions": []}, usage=SCRIPTED_USAGE)
+            return script(node, model, state, instruction)
+
+        with skill_fixture() as (config, scratch), patch("foreman.runner.load_config", return_value=config):
+            forge, run = prerequisite_run(scratch, handler)
+            first = run()
+            self.assertEqual((first["stop"], calls), ("needs_human", ["triage", "spec"]))
+            self.assertIsNone(first["plan"].spec_candidate)
+            self.assertEqual(first["plan"].spec_failures, 0)
+            self.assertIn(PREREQUISITE_QUESTION, forge.status["Example/Engine", 8])
+            forge.ready_again(8)
+            ready = run()
+            forge.ruling("Is there an ETA for the binding?")
+            for waiting in (ready, run(wake=True)):
+                self.assertEqual((waiting["stop"], waiting["halt_detail"]), ("needs_human", first["halt_detail"]))
+            self.assertEqual(calls, ["triage", "spec"])
+            self.assertEqual((forge.created, forge.opened, forge.branches), ([], {}, {}))
 
     def test_revision_binds_all_content_and_ignores_mapping_order(self):
         self.assertEqual(SpecCandidate.from_record(json.loads(self.candidate().model_dump_json())), self.candidate())

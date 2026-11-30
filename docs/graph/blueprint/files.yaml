@@ -184,27 +184,22 @@ docs/graph/blueprint/prompts/spec.md:
   description: Draft the plan
   summary:
     What it instructs: 'Read the target checkout at the named base and the related
-      repository checkouts. Draft slices for
+      repository checkouts.
 
-      the admitted repository and issue only. Each slice states observable behavior:
-      acceptance criteria,
+      Before writing slices, read the admitted issue, settled rulings and relevant
+      pinned decisions,
 
-      non-goals and how each criterion is proven, by test, drive or contract. A test
-      or contract proof
+      contract, verify skill and deploy configuration for the behavior and proofs
+      the issue requires.
 
-      names behavior the base lacks, so its acceptance test fails at the base. In
-      the criterion text,
+      Check whether a required database or service binding, secret, deploy or release
+      decision is still
 
-      name the repository check that will collect the test and state exactly what
-      it must observe.
+      pending in the environment the proof needs. A declaration alone establishes
+      intended setup. Use a
 
-      Include the literal, fixture values and boundaries that distinguish the required
-      behavior from a
-
-      wrong result. Prove a criterion the base already meets, as in a refactor or
-      a perf change, by
-
-      drive. Mark a drive criterion that cannot be driven, with the reason.'
+      linked dependency, in-scope setup or equivalent proof where the existing rules
+      cover it.'
   repository: bookout-labs/tools
   revision: target
   url: prompts/spec.md
