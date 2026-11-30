@@ -7,6 +7,9 @@ from foreman.smoke import SMOKE_TARGETS
 from foreman.studio.host import handoff
 from foreman.studio.journal import Envelope, Journal
 
+SMOKE_DRAIN_TIMEOUT = 5
+SWITCH_DRAIN_TIMEOUT = 1800
+
 
 class Intake:
     def __init__(self, journal: Journal):
@@ -29,21 +32,24 @@ class Intake:
     def route(self, envelope: Envelope) -> int | None:
         if self.held:
             return None
-        if envelope.repo in SMOKE_TARGETS and (self.candidate is not None or self.draining_candidate):
-            return self.candidate
+        if envelope.repo in SMOKE_TARGETS and self.candidate is not None:
+            return None if self.draining_candidate else self.candidate
         return self.active
 
-    def drain(self, *, candidate: bool = False) -> None:
+    def drain(self, *, candidate: bool = False, timeout: float | None = None) -> None:
         with self.changed:
-            port = self.candidate
             if candidate:
-                self.candidate = None
+                port = self.candidate
                 self.draining_candidate = True
-                self.changed.wait_for(lambda: port not in self.in_flight.values())
+                if not self.changed.wait_for(lambda: port not in self.in_flight.values(),
+                                             SMOKE_DRAIN_TIMEOUT if timeout is None else timeout):
+                    raise TimeoutError("Candidate receiver drain timed out.")
             else:
                 self.held = True
                 self.changed.notify_all()
-                self.changed.wait_for(lambda: not self.in_flight)
+                if not self.changed.wait_for(lambda: not self.in_flight,
+                                             SWITCH_DRAIN_TIMEOUT if timeout is None else timeout):
+                    raise TimeoutError("Active receiver drain timed out.")
 
     def route_smoke(self, port: int | None) -> None:
         with self.changed:
