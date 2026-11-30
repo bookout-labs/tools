@@ -1,5 +1,7 @@
 """Review: assess the full current pull request, post one exact-head report and route on its evidence."""
 
+from dataclasses import replace
+from functools import partial
 from typing import Literal
 
 from langgraph.graph import END, StateGraph
@@ -13,6 +15,7 @@ from foreman.github import CommandTimedOut, ForgeError, PullRequest, ReviewComme
 from foreman.outcomes import Halt, stopped
 from foreman.lanes import pinned_lanes
 from foreman.proof import is_test_file
+from foreman.verify_evidence import review_dispatch
 from foreman.review_round import history
 from foreman.stage_output import Finding, names_mutation
 from foreman.stages import HEAD_MOVED, review_head_moved
@@ -54,6 +57,8 @@ def inspect(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return stopped(Halt.env_unavailable, str(exc))
     except WorkspaceError as exc:
         return stopped(Halt.git_failed, str(exc))
+    if "lane_build" in state:
+        run = replace(run, dispatch=partial(review_dispatch, run))
 
     def settle(current: DeliveryState, answer: str) -> DeliveryUpdate:
         # The human's ruling on a disputed scope or rule settles it for the fresh review of this head.
@@ -75,6 +80,8 @@ def inspect(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             answered, _ = run.consult(DISPATCH, "review", current, bound, answered=settle)
         except ReviewMoved as exc:
             return {**update, **review_head_moved(current, exc.head or current["checks"].verified_head)}
+        except ContainerUnavailable as exc:
+            return {**update, **stopped(Halt.env_unavailable, str(exc))}
         attempts = [*update.get("attempts", []), *answered.pop("attempts", [])]
         update = {**update, **answered, "attempts": attempts}
         if update.get("halt") or update.get("stop") == "cancelled":

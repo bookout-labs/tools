@@ -22,8 +22,9 @@ from foreman.readiness import Escape
 from foreman.stage_output import HumanAnswer, VerifyOutput
 from foreman.stages import STAGES, Acceptance
 from foreman.skill_rules import TargetSkillUnreadable, stage_methods, target_skills
-from foreman.state import ChecksState, PlanState, ReviewState, RunState, StartSettings, VerifyState
+from foreman.state import ChecksState, LaneBuild, PlanState, ReviewState, RunState, StartSettings, VerifyState
 from foreman.steps import CANCELLATION, StageRun, verify
+from foreman.synthetic_replay import ReplayIdentity, ReplayReport, SealedReplay
 from foreman.worker import assignment
 from foreman.workspace import BaseMerge, ContainerUnavailable, LiveWorkspace, RelatedCheckout, WorkState, WorkspaceError, WorktreeState
 from pydantic import TypeAdapter, ValidationError
@@ -563,6 +564,29 @@ if __name__ == "__main__":
 
 
 class LargePlanVerifyTest(unittest.TestCase):
+    def test_multi_lane_posts_sealed_report_before_failed_criterion_or_moved_head(self):
+        sealed = SealedReplay(
+            digest="fixture-seal",
+            report=ReplayReport(
+                identity=ReplayIdentity(admission="run-1", head=HEAD, trace="trace", fixture="fixture",
+                                        starting_state="start", mode="diagnostic"),
+                observations=[], failures=[], stand_ins=[], unexercised=[("implement", "lane_wave", 1)],
+                final_result="stopped early", expected_final_result="complete",
+            ),
+        )
+        saved = VerifyState(outcome="driven", tested_head=HEAD, criteria=[CRITERION],
+                            synthetic={"report": sealed.report.identity.filename, "digest": sealed.digest})
+        for observed, expected in ((HEAD, "failed"), (MOVED, verify.HEAD_MOVED)):
+            with self.subTest(observed=observed):
+                forge = Forge(heads=[pr(head=observed)])
+                with patch("foreman.verify_evidence.saved_replay", return_value=sealed):
+                    posted = verify.post(state(lane_build=LaneBuild(), verify=saved), stage(forge=forge))
+                self.assertEqual(posted["stop"], expected)
+                self.assertEqual(posted["verify"].stale, observed == MOVED)
+                self.assertEqual(posted["checks"].verify_failures, int(observed == HEAD))
+                self.assertIn("stopped early", forge.posted[0])
+                self.assertIn("Sealed replay report", forge.posted[0])
+
     def test_diagnostic_trace_is_posted_and_cannot_replace_a_criterion(self):
         from foreman.stage_output import LARGE_PLAN_TRACE
 

@@ -83,7 +83,8 @@ OWNERS = (
         frozenset(LaneBuild.model_fields), 50, None),
     OwnerCase("verify", VerifyState(outcome="posted", tested_head="b" * 40, criteria=[{
         "criterion": "The page lists items.", "result": "failed", "observation": "The list was empty.",
-        "evidence": "captures/items.png"}], stale=True, evidence_url="https://github.com/a/b/pull/7#issuecomment-91"), frozenset(VerifyState.model_fields), 21, {}),
+        "evidence": "captures/items.png"}], stale=True, evidence_url="https://github.com/a/b/pull/7#issuecomment-91",
+        synthetic={"report": "fixture-report.json", "digest": "fixture-seal"}), frozenset(VerifyState.model_fields), 21, {}),
 )
 
 

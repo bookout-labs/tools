@@ -9,12 +9,14 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import interrupt
 
 from foreman.budget import cut_off
+from foreman.container import ContainerUnavailable
 from foreman.doctor import GreenChecks
 from foreman.dispatch import DispatchInput, DispatchResult, DispatchRun, DispatchState
 from foreman.report import Rewrite, no_rewrite
 from foreman.github import Forge, ForgeError, ProductionConfirmation, human_comment_records
 from foreman.outcomes import Halt, stopped
 from foreman.readiness import Escape, MergeState, MergeWait, Observation
+from foreman.verify_evidence import replay_summary, saved_replay
 from foreman.review_round import ReviewRound
 from foreman.stage_output import AttemptRecord, DispatchContinuation, DispatchStage, GateReply, GateStage, HumanAnswer, HumanPrompt, LARGE_PLAN_TRACE, PlanState, ReviewState, VerifyState, spec_digest
 from foreman.state import ChecksState, DeliveryFields, DeliveryState, DeliveryUpdate, RunState, StartSettings
@@ -215,16 +217,23 @@ def merge_authorized(state: DeliveryState, number: int, head: str, base: str) ->
                for answer in state["plan"].human_qa)
 
 
-def merge_authorization(state: DeliveryState, forge: Forge, observation: Observation,
+def merge_authorization(state: DeliveryState, run: StageRun, observation: Observation,
                         report: ReviewRound) -> HumanPrompt | MergeWait | str | None:
     pr, repo = observation.pr, observation.repo
     number, head, base = pr.number, pr.head.sha, report.base
     verify = state.get("verify", VerifyState())
+    if "lane_build" in state:
+        try:
+            replay = saved_replay(state, run.workspace, head).report
+        except ContainerUnavailable as exc:
+            return str(exc)
+        if not replay.passed:
+            return replay_summary(replay)
     trace = next((row for row in verify.criteria if row["criterion"] == LARGE_PLAN_TRACE), None)
     if (verify.outcome != "posted" or verify.stale or verify.tested_head != head or not verify.evidence_url
             or trace is None or trace["result"] != "passed"):
         return "The reviewed head needs head-bound Verify evidence of unaided completion."
-    if not forge.approved_for_merge(repo, number, head, base):
+    if not run.forge.approved_for_merge(repo, number, head, base):
         return MergeWait(step="arm", detail="Waiting for repository approval at the reviewed head and base.")
     if merge_authorized(state, number, head, base):
         return None

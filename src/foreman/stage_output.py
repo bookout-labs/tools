@@ -814,6 +814,11 @@ class VerifyCriterionRecord(TypedDict):
     evidence: str
 
 
+class SyntheticReceipt(TypedDict):
+    report: str
+    digest: str
+
+
 class VerifyState(BaseModel, frozen=True, extra="forbid"):
     """What Verify found for one published head: the driven criteria and whether they posted."""
 
@@ -823,6 +828,7 @@ class VerifyState(BaseModel, frozen=True, extra="forbid"):
     stale: bool = False
     # The link to the evidence comment Foreman posted on the PR, which the final status comment carries.
     evidence_url: str = ""
+    synthetic: SyntheticReceipt | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class StageUpdate(TypedDict, total=False):

@@ -4,9 +4,10 @@ from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from foreman.dispatch import DISPATCH
-from foreman.github import CommandTimedOut, ForgeError, owned_comments
+from foreman.github import ForgeError
 from foreman.outcomes import Halt, stopped
-from foreman.stage_output import LARGE_PLAN_TRACE, VerifyState, spec_digest
+from foreman.verify_evidence import checked_trace, pinned_rig, post_evidence, replay_mode, replay_summary
+from foreman.stage_output import LARGE_PLAN_TRACE, SyntheticReceipt, VerifyCriterionRecord, VerifyState
 from foreman.state import DeliveryState, DeliveryUpdate
 from foreman.steps import StageInput, StageRun, hand_fixes, human_stop
 from foreman.workspace import LargePlan, ContainerUnavailable, WorkState, WorkspaceError
@@ -52,6 +53,19 @@ def drive(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return stopped(Halt.env_unavailable, str(exc))
     except WorkspaceError as exc:
         return stopped(Halt.git_failed, str(exc))
+    replay = None
+    if "lane_build" in state:
+        trace, admission = state["lane_build"].trace, state["review"].review_run_id
+        if not trace or not trace.digest or not admission:
+            return stopped(Halt.env_unavailable, "Verify needs the accepted checked trace and its admission.")
+        try:
+            journal = run.dispatch("trace_check", state, "").journal
+            checked = checked_trace(journal, trace.checker_receipt, trace.digest)
+            replay = pinned_rig(state, run.workspace).replay(admission, head, trace.digest, checked, replay_mode(state))
+        except (ContainerUnavailable, OSError, ValueError) as exc:
+            return stopped(Halt.env_unavailable, str(exc))
+        except WorkspaceError as exc:
+            return stopped(Halt.git_failed, str(exc))
     result = run.call(DISPATCH, "verify", state)
     update = run.apply("verify", state, result)
     if update.get("halt"):
@@ -65,6 +79,15 @@ def drive(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return {**unchecked, **stopped(Halt.git_failed, str(exc))}
     if after != before:
         return {**unchecked, **stopped(Halt.dirty_worktree, "The verifier changed the checkout. It is kept as evidence.")}
+    if replay is not None:
+        assert "verify" in update
+        accepted = update["verify"]
+        receipt = SyntheticReceipt(report=replay.report.identity.filename, digest=replay.digest)
+        audit: VerifyCriterionRecord = {
+            "criterion": LARGE_PLAN_TRACE, "result": "passed" if replay.report.passed else "unverified",
+            "observation": replay_summary(replay.report), "evidence": f"Foreman replay seal {replay.digest}.",
+        }
+        update["verify"] = accepted.model_copy(update={"synthetic": receipt, "criteria": [*accepted.criteria, audit]})
     return {**update, "stop": ""}
 
 
@@ -76,45 +99,10 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return stopped(Halt.git_failed, str(exc))
     if pr is None or pr.state != "OPEN":
         return stopped(Halt.publish_failed, "The pull request is closed or missing, so the evidence was not posted.")
-    stale = pr.headRefOid != verify.tested_head
-    results = "\n".join(f"- {item['result']}: {item['criterion']}\n  Observed: {item['observation']}\n  Evidence: {item['evidence']}"
-                        for item in verify.criteria)
-    lead = "Verify evidence, stale: the PR head moved after this drive." if stale else "Verify evidence."
-    # Keyed by the run, PR, tested head and evidence, never by staleness, so a retry adopts the comment it posted.
-    marker = (f"<!-- foreman-verify:{state['review'].review_run_id}:{pr.number}:{verify.tested_head}:"
-              f"{spec_digest(verify.criteria)} -->")
-
-    def observe():
-        return owned_comments(run.forge, repo, pr.number, marker)
-
-    try:
-        found = observe()
-    except ForgeError as exc:
-        return stopped(Halt.git_failed, f"The PR comments could not be read before posting: {exc}")
-    if len(found) > 1:
-        return stopped(Halt.publication_unreconciled, "Multiple comments carry the saved evidence marker.")
-    try:
-        comment = run.forge.comment_issue(repo, pr.number, f"{lead}\n\n{results}", marker=marker,
-                                          facts=(f"Tested head: {verify.tested_head}.",), existing=next(iter(found), None))
-    except ForgeError as exc:
-        if exc.rejected:
-            return stopped(Halt.publish_failed, str(exc))
-        if isinstance(exc, CommandTimedOut):
-            timeout = stopped(Halt.publication_unreconciled, f"The evidence may have posted ({exc}). Foreman reconciles it by its marker.")
-        else:
-            timeout = None
-        try:
-            found = observe()
-        except ForgeError as unread:
-            return timeout or stopped(Halt.publication_unreconciled, f"The evidence post failed ({exc}) and could not be re-read ({unread}).")
-        if not found:
-            return timeout or stopped(Halt.publish_failed, str(exc))
-        if len(found) != 1:
-            return stopped(Halt.publication_unreconciled, "Multiple comments carry the saved evidence marker.")
-        comment = found[0].id
-    posted = verify.model_copy(update={"outcome": "posted", "stale": stale, "evidence_url": (
-        f"https://github.com/{repo}/pull/{pr.number}#issuecomment-{comment}" if comment else "")})
-    if stale:
+    posted = post_evidence(state, run, pr, verify)
+    if not isinstance(posted, VerifyState):
+        return posted
+    if posted.stale:
         try:
             merge = hand_fixes(state.get("merge"), run.forge, repo, verify.tested_head, pr.headRefOid)
         except ForgeError as exc:

@@ -830,9 +830,9 @@ stages:
         row and a citation for every final row. A disagreement the drawing
         resolves is settled in that checker turn. An unresolved intent choice
         becomes an Implement question. A partial check grants no authority to
-        replay. Save the accepted receipt and trace digest before integration.
-        Integration requires all confirmed lane tips and the checked trace.
-        The pinned rig exposes preflight for this checked trace.
+        replay. Save the accepted receipt and trace digest before preflight
+        and integration. Integration requires all confirmed lane tips, the
+        checked trace and a successful rig preflight.
       - >-
         One trace call may run in addition to the configured build-lane cap.
         It uses the same parent allowance, Dispatch reservations and
@@ -1022,13 +1022,11 @@ stages:
     gates: []
     effects: [Verifier builds, starts and drives the app in the attempt container at the published head., Foreman posts one evidence comment on the PR for each tested head.]
     invariants:
-      - >-
-        Verify drives the published integration head with all child criteria and the existing pinned synthetic fixture.
       - Drive the combined head once for a feature batch. Plain code requires a verdict for each drivable criterion of each child before Review. Test and Verify reports name batch criteria as "#<child issue number> criterion <1-based position>" so matching criterion text cannot stand in for another child's proof.
       - >-
-        For a large plan, the coordinator has a fresh agent derive the expected trace from the pinned drawing and synthetic issue, final result first and then backward. A second fresh agent checks each row against the same drawing. The coordinator resolves disagreements and preflights the isolated rig, fixture, commands, permissions, budget and time limits. The index pins the trace, fixture and starting state.
-      - >-
-        The rig runs through the pinned target verify skill's replay entry point. At
+        Verify drives the published checked head with all filed child
+        criteria. For multiple lanes, `drive` also runs the checked trace
+        through the pinned target verify skill's replay entry point. At
         preflight, confirm fixture and starting-state identities, observation
         and replacement support, test permissions, resource limits and
         timeout. Before each replay, use a fresh disposable rig with its own
@@ -1060,17 +1058,32 @@ stages:
         reachable rows. A stand-in has no effect on the delivery graph or
         acceptance evidence.
       - >-
-        Each mode starts from the same pinned state. In unaided mode continue
-        only where actual execution can proceed and report mismatches and
-        unexercised rows.
+        Run the repository check and projection on the fixed candidate, and
+        restore the same pinned starting state for its Verify replay. After
+        Review records a blocking round, all later replays in this admission
+        are unaided. Continue only where the actual execution can proceed.
+        Report every mismatch and unexercised row. A clean first replay may
+        supply the unaided evidence for that head if the head needs no repair.
       - >-
-        Foreman atomically seals the typed report by admission, candidate head,
-        checked trace, fixture, starting state and mode. Adopt an intact report
-        for the exact replay identity on re-entry. Restart an interrupted replay
-        from the pin in a fresh rig. A report proves unaided completion when
-        every required row and the terminal result match with zero stand-ins.
+        Foreman seals the typed replay report under the admission, tested
+        head, checked trace, fixture, starting-state identities and replay
+        mode. Recover a completed report for that exact identity on re-entry.
+        Restart an interrupted replay with no completed report in a fresh
+        rig from the pinned starting state. Bind the report receipt to
+        `VerifyState` and derive `Large-plan synthetic trace` in the existing
+        Verify evidence. Only Foreman sets that row to `passed`, when the
+        entire expected route and terminal result match with zero stand-ins
+        and zero unexercised required rows. Otherwise the audit row is
+        `unverified`. The existing stale-head and evidence publication rules
+        apply to this row and the regular criteria together.
       - >-
-        Verify drives the combined PR head with all filed child criteria and the pinned synthetic trace. A slice check does not supply a combined Verify verdict. The existing failed-criterion route still applies before the head reaches Review.
+        Post the synthetic audit before routing. An unverified synthetic
+        audit goes to whole-design Review with the ordinary criterion
+        evidence when those criteria permit Review. An independently failed
+        criterion still uses `failed`. An independently unverified drivable
+        criterion still uses `criterion_unverified`. A synthetic row,
+        including a passing row, supplies no missing acceptance proof.
+        A single-lane large plan uses its existing synthetic evidence path.
       - The verifier never edits, commits, pushes, approves or merges. It writes captures and scratch files to its attempt scratch. Foreman checks after the drive that the tracked and untracked non-ignored files are unchanged at the published head.
       - Every criterion gets an observed result. Missing proof is unverified, never passed. A blocked app, harness or capture is reported with the criteria it leaves unverified.
       - The verdict routes (verify A, D11, item 14). A failed criterion goes to implement with its evidence and counts toward implement's failed-check cap. A drivable criterion that is unverified stops the run with criterion_unverified. A criterion the plan marked not drivable, with a reason, does not block. Review sees only a head whose drivable criteria all passed.
@@ -1153,6 +1166,18 @@ stages:
       - {answerer: Human, question: Decide a disputed scope or product rule for the reviewed head, accepted: scoped ruling or cancel, saved: "Ruling bound to finding and head. The question posts its reply marker on the issue, so the human's reply resumes review.", resume: inspect, bullets: [Resolve scope or rule, Decide or cancel, Resume review]}
     effects: [Foreman grants one diff command, runs each demonstration and posts one COMMENT review for each exact report., Foreman records the head and typed route.]
     invariants:
+      - >-
+        Give the fresh Review passes the checked trace, both trace worker
+        receipts, the exact-head replay report and the parent question
+        record. Account for every mismatch as a code defect, a trace error,
+        a rig error or a drawing question. Weigh and demonstrate code
+        findings under the existing Review rules. A failure after a stand-in
+        needs evidence that reproduces the code defect under the drawn inputs
+        before it can support a blocking finding. Carry all dispositions
+        into the review report. Send blocking code findings together through
+        the existing combined fix route. A correction to a pinned drawing or
+        fixture uses revised-drawing admission. A trace or rig finding cannot
+        authorize an implementation change outside the drawing.
       - >-
         Review weighs findings on the complete parent PR and sends blocking findings together through the existing combined fix route. That route reruns repository checks, projection and the pinned fixture on the fixed head.
       - A feature batch gets one review round of the full parent PR per reviewed head, with all the children's proof in the Verify report. Review can still return blocking findings to the parent build.
@@ -1261,6 +1286,14 @@ stages:
       - {route: head_unverified, answerer: Human, question: "The merge gate asks for ownership evidence on an unexpected head, or for authorization to queue the reviewed large-plan head. Ownership evidence resumes `observe`. Large-plan authorization resumes `arm`. Both use the existing merge question and answer record. `cancel` uses the existing merge cancellation path.", accepted: scoped evidence or exact-head authorization or cancel, saved: Evidence bound to the PR and observed revision, resume: observe, bullets: [Confirm ownership or authorize queueing, Reply or cancel, Recheck PR revision]}
     effects: [Foreman arms the exact head through GitHub App., Foreman runs the read-only production check., Foreman files the revert and regression issues on a failed check., Foreman admits only eligible dependents after confirmation.]
     invariants:
+      - >-
+        For a multi-lane plan, the posted Verify evidence must include
+        Foreman's replay receipt for the exact reviewed head and the current
+        checked trace and scenario pins. If the replay is missing, stale,
+        incomplete or used a stand-in, use the existing `merge_not_armed`
+        result before asking for authorization. The reason identifies the
+        failed or unexercised rows. The review base, required checks,
+        repository approval and exact-head answer retain their authority.
       - >-
         The existing review cap and exact-head owner authorization apply. Required checks, repository approval, the review base and production confirmation keep their existing authority.
       - After production confirmation, release checks open dependents of the parent and every batch child, once per dependent issue. It does not start batch children.

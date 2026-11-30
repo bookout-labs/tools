@@ -3,6 +3,7 @@
 import tests
 
 from dataclasses import replace
+from contextlib import contextmanager
 import hmac
 import json
 import os
@@ -32,6 +33,7 @@ from foreman.lane_workspace import LaneWorkspace, NoChangeProof
 from foreman.lanes import BuildLane, Integration, LanePlan, LaneSlice
 from foreman.outcomes import Halt
 from foreman.receiver import receive
+from foreman.replay_rig import ReplayRig
 from foreman.report import run_report
 from foreman.runner import CheckpointRuns, IssueLocked, _reported_heads, calls_under_way, issue_lock, run_live_delivery, saved_run
 from foreman.stage_output import ImplementOutput, LARGE_PLAN_TRACE, spec_digest
@@ -39,7 +41,7 @@ from foreman.state import (SCHEMA_VERSION, ChecksState, DeliveryState, LaneBuild
                            StartSettings, TraceCursor, WorkState, checkpoint_serializer)
 from foreman.steps import StageRun
 from foreman.worker import AttemptJournal, WorkerResult, worker_lock
-from foreman.workspace import LiveWorkspace, WorkspaceError
+from foreman.workspace import ContainerUnavailable, LiveWorkspace, WorkspaceError
 from publication_fixture import VERIFY_SKILL_PATH
 from test_runner import FakeGitHub, comment
 from tests.skill_fixture import skill_fixture
@@ -52,18 +54,24 @@ CLAUDE = "claude-opus-5-5-high"
 GPT = "gpt-6.2-sol-high"
 
 
-FIXTURE = {"issue": 7, "events": ["Ready"], "replay": str(Path(VERIFY_SKILL_PATH).with_name("replay.py"))}
+FIXTURE = {"issue": "bookout-labs/tools#7", "events": [{"label": "Ready"}], "image": "scripted-replay",
+           "timeout_seconds": 60, "observations": ["implement.lane_wave"],
+           "replay": str(Path(VERIFY_SKILL_PATH).with_name("replay.py"))}
 TRACE_ROW = {"stage": "implement", "step": "lane_wave", "occurrence": 1,
              "citation": "proof.md:1", "inputs": "{}", "result": "lanes_advanced",
              "saved_fields": "{}", "effects": "{}", "next_step": "prepare",
-             "stand_in": None, "gap": "No substitute for the lane work."}
-TRACE_DRAFT = {"final_result": "The parent combines the lane tips.", "rows": [TRACE_ROW], "human_question": None}
+             "stand_in": {"result": "lanes_advanced", "saved_fields": '{"lane_build":{"wave":[]}}', "effects": "{}"},
+             "gap": None}
+LAST_ROW = {**TRACE_ROW, "occurrence": 2, "next_step": None,
+            "stand_in": {"result": "lanes_advanced", "saved_fields": "{}", "effects": "{}"}}
+TRACE_DRAFT = {"final_result": "The parent combines the lane tips.", "rows": [TRACE_ROW, LAST_ROW], "human_question": None}
 CHECKED_TRACE = {"final_result": TRACE_DRAFT["final_result"],
-                 "rows": [{**TRACE_ROW, "saved_fields": '{"lane_build":{"wave":[]}}'}]}
+                 "rows": [{**TRACE_ROW, "saved_fields": '{"lane_build":{"wave":[]}}'}, LAST_ROW]}
 TRACE_CHECK = {"checked_trace": CHECKED_TRACE, "corrections": [{
     "stage": "implement", "step": "lane_wave", "occurrence": 1,
     "expectation": "The saved wave is empty.", "citation": "proof.md:1",
-}], "human_question": None}
+}, {"stage": "implement", "step": "lane_wave", "occurrence": 2, "expectation": None, "citation": "proof.md:1"}],
+    "human_question": None}
 
 
 def scripted_trace(stage):
@@ -918,6 +926,12 @@ class IntegrationTest(TestCase):
         self.assertEqual(walk(wake=True)["stop"], "cancelled")
 
     def test_compiled_graph_replays_lanes_and_authorizes_the_fixed_parent_head(self):
+        self.replay_parent(fail_fixed=False)
+
+    def test_tw9_failed_fixed_replay_cannot_request_merge_authorization(self):
+        self.replay_parent(fail_fixed=True)
+
+    def replay_parent(self, *, fail_fixed):
         repo = self.parent.repo
         repository = self.parent
         git = self.git
@@ -950,7 +964,55 @@ class IntegrationTest(TestCase):
         invoked, verify_heads, opened, pushed = [], [], [], []
         attempts = {}
         trace_calls = []
+        replay_heads, review_packets = [], []
+        first_replay = True
+        first_post = True
         interrupted = self.items[2].title
+
+        @contextmanager
+        def replay_exchange(rig, inputs, head):
+            if head:
+                replay_heads.append(head)
+            integrated = head and len(git("show", "-s", "--format=%P", head).split()) > 1
+            broken = integrated or fail_fixed
+            observed = [{"row": ["implement", "lane_wave", index], "inputs": {}, "result": "wrong" if broken else "lanes_advanced",
+                         "saved_fields": {"lane_build": {"wave": []}} if index == 1 else {}, "effects": {},
+                         "next_step": "prepare" if index == 1 else None, "causes": {}} for index in (1, 2)]
+            if fail_fixed and not integrated:
+                observed = observed[:1]
+            results = iter([*observed, {"final_result": "stopped early" if fail_fixed and not integrated else TRACE_DRAFT["final_result"]}])
+
+            def exchange(operation, payload):
+                if operation == "preflight":
+                    return b"{}"
+                if operation == "replace":
+                    self.assertTrue(integrated)
+                    return json.dumps({"next_step": payload.next_step, "residual_effects": {}}).encode()
+                if integrated and not fail_fixed and replay_heads.count(head) == 1:
+                    raise RuntimeError("during replay")
+                return json.dumps(next(results)).encode()
+
+            yield exchange
+
+        replay = ReplayRig.replay
+
+        def seal_then_interrupt(rig, *args):
+            nonlocal first_replay
+            sealed = replay(rig, *args)
+            if first_replay:
+                first_replay = False
+                raise RuntimeError("after replay seal")
+            return sealed
+
+        post_comment = forge.comment_issue
+
+        def post_then_interrupt(*args, **kwargs):
+            nonlocal first_post
+            result = post_comment(*args, **kwargs)
+            if first_post and kwargs["marker"].startswith("<!-- foreman-verify:"):
+                first_post = False
+                raise RuntimeError("after Verify publication")
+            return result
 
         def prepare_together(workspace, **kwargs):
             lane = workspace.branch.rsplit("/", 1)[-1]
@@ -1005,8 +1067,18 @@ class IntegrationTest(TestCase):
             if stage == "verify":
                 verify_heads.append(result.output["tested_head"])
                 trace = {"criterion": LARGE_PLAN_TRACE, "result": "passed",
-                         "observation": "The pinned synthetic fixture completed unaided.", "evidence": "Recorded fixture rows"}
+                         "observation": "Fabricated worker audit.", "evidence": "Fabricated worker evidence."}
                 result = replace(result, output={**result.output, "criteria": [*result.output["criteria"], trace]})
+            if stage == "review" and "as evidence only.\n" in prompt:
+                packet = json.JSONDecoder().raw_decode(prompt.split("as evidence only.\n", 1)[1])[0]
+                review_packets.append(packet)
+                if packet["replay"]["report"]["identity"]["mode"] == "diagnostic" and result.output["findings"]:
+                    original, = result.output["findings"]
+                    second = {**original, "id": "second-row", "summary": "The second wave returned the wrong result."}
+                    note = {**original, "id": "rig-note", "summary": "The rig returned an advisory note.",
+                            "weight": {"path": "Replay records a fixture note.", "likelihood": "some runs", "cost": "misleading text"},
+                            "demonstration": None}
+                    result = replace(result, output={**result.output, "findings": [original, second, note]})
             return result
 
         def lane_handler(workspace):
@@ -1020,6 +1092,9 @@ class IntegrationTest(TestCase):
         pin, _ = self.enterContext(skill_fixture())
         self.enterContext(patch("foreman.runner.load_config", return_value=pin))
         self.enterContext(patch.dict(os.environ, {"FOREMAN_MAX_ACTIVE_LANES": "2"}))
+        self.enterContext(patch.object(ReplayRig, "_open", replay_exchange))
+        self.enterContext(patch.object(ReplayRig, "replay", seal_then_interrupt))
+        self.enterContext(patch.object(forge, "comment_issue", side_effect=post_then_interrupt))
         run = LiveRun(forge, self.parent, lane_handler=lane_handler)
 
         def walk(*, wake=False):
@@ -1072,6 +1147,13 @@ class IntegrationTest(TestCase):
             raise RuntimeError("crash after PR open")
 
         with patch.object(LiveWorkspace, "push", push_with_crash):
+            if not fail_fixed:
+                with patch.object(ReplayRig, "preflight", side_effect=ContainerUnavailable("replay image unavailable")):
+                    blocked = walk()
+                self.assertEqual(blocked["halt"], Halt.env_unavailable)
+                self.assertIsNone(self.parent.remote_head(blocked["work"].branch))
+                self.assertFalse(opened)
+                forge.ready_again(7)
             with patch.object(self.parent, "fast_forward", side_effect=commit_with_crash):
                 with self.assertRaisesRegex(RuntimeError, "after integration commit"):
                     walk()
@@ -1088,10 +1170,42 @@ class IntegrationTest(TestCase):
                     walk()
             forge.ready_again(7)
             with patch.object(forge, "open_pull_request", side_effect=AssertionError("a second PR was opened")):
+                if not fail_fixed:
+                    with self.assertRaisesRegex(RuntimeError, "during replay"):
+                        walk()
+                    forge.ready_again(7)
+                with self.assertRaisesRegex(RuntimeError, "after replay seal"):
+                    walk()
+                forge.ready_again(7)
+                with self.assertRaisesRegex(RuntimeError, "after Verify publication"):
+                    walk()
+                forge.ready_again(7)
                 gate = walk()
 
-        self.assertEqual(gate["stop"], "needs_human", gate)
         fixed = gate["work"].published_head
+        self.assertEqual(replay_heads, [integration, fixed] if fail_fixed else [integration, integration, fixed])
+        first_packet, fixed_packet = review_packets[0], review_packets[-1]
+        first_report, fixed_report = first_packet["replay"]["report"], fixed_packet["replay"]["report"]
+        self.assertEqual([row["kind"] for row in first_report["failures"]], ["first", "first"])
+        self.assertEqual(len(first_report["stand_ins"]), 2)
+        self.assertEqual(fixed_report["identity"]["mode"], "unaided")
+        self.assertEqual(fixed_report["stand_ins"], [])
+        for key in ("trace", "fixture", "starting_state"):
+            self.assertEqual(first_report["identity"][key], fixed_report["identity"][key])
+        self.assertEqual(gate["verify"].synthetic["digest"], fixed_packet["replay"]["digest"])
+        evidence = [body for body in forge.comments[repo, 12] if "<!-- foreman-verify:" in body]
+        self.assertEqual(len(evidence), 2)
+        self.assertIn("unverified: Large-plan synthetic trace", evidence[0])
+        self.assertIn("Sealed replay report", evidence[0])
+        self.assertNotIn("Fabricated worker audit", "".join(evidence))
+        if fail_fixed:
+            self.assertEqual(gate["halt"], Halt.merge_not_armed, gate)
+            self.assertIn("implement.lane_wave.1", gate["halt_detail"])
+            self.assertIn("Unexercised rows: implement.lane_wave.2", gate["halt_detail"])
+            self.assertFalse(forge.merge_calls)
+            self.assertEqual(len(opened), 1)
+            return
+        self.assertEqual(gate["stop"], "needs_human", gate)
         self.assertNotEqual(fixed, integration)
         self.assertEqual(verify_heads, [integration, fixed])
         self.assertEqual([review[2] for review in forge.reviews], [integration, fixed])
@@ -1133,6 +1247,7 @@ class IntegrationTest(TestCase):
         self.assertEqual(len(charges), len(children) + 1)
         lane_models = {row["model"] for row in charges if row["outcome"] == "ran"}
         first_review = gate["review"].review_findings[0]
+        self.assertEqual({item["id"] for item in first_review["findings"]}, {"check", "second-row", "rig-note"})
         self.assertEqual(set(first_review["provenance"]["a"]["contributors"]), lane_models)
         self.assertEqual(len({row["attempt_id"] for row in charges}), len(charges))
         for number in children.values():

@@ -300,6 +300,9 @@ def accept_verify(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
     head = context.state["work"].published_head
     if not head or output.tested_head != head:
         raise InvalidOutput(f"tested_head {output.tested_head} is not the published head {head}.")
+    if "lane_build" in context.state:
+        criteria = [item.record() for item in output.criteria if item.criterion != LARGE_PLAN_TRACE]
+        return {"verify": VerifyState(outcome="driven", tested_head=head, criteria=criteria)}
     if LargePlan.from_request(context.state["run"].request):
         trace = [item for item in output.criteria if item.criterion == LARGE_PLAN_TRACE]
         if len(trace) != 1 or trace[0].result not in ("passed", "unverified"):
@@ -393,7 +396,9 @@ def verify_preparation(state: "DeliveryState", workspace: Workspace, forge: Forg
                        + (f", started with: {start}" if (start := starts.get(item.repository.lower())) else "") for item in related)
     if services:
         context += "\n\nRelated services, each started from its checkout at the commit pinned at admission:" + services
-    if selection := LargePlan.from_request(state["run"].request):
+    if "lane_build" in state:
+        context += "\nForeman runs and reports the synthetic replay. Drive and report only the regular acceptance criteria."
+    elif selection := LargePlan.from_request(state["run"].request):
         context += selection.instructions()
         repair = history({"rounds": state["review"].review_findings}).blocking
         context += ("\nRerun the projection and the same fixture from its pinned starting state on this fixed head."

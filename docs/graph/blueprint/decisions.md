@@ -196,6 +196,12 @@ A different drawing requires approval at its new commit.
 keep reachable diagnostic rows running. Foreman seals the report for its exact
 replay inputs, including the head and mode.
 
+Verify gives Review the sealed diagnostic report for one combined fix. The
+fixed head needs an unaided replay before merge authorization. Independent
+acceptance criteria keep their existing Verify routes. Warp posts stage
+verification evidence on the PR. Foreman runs this scenario inline so Review
+can use the report in the combined fix. [Warp verification](https://docs.warp.dev/factories/use-cases/computer-use-verification/)
+
 ## D20. When should Spec ask about an unmet environment prerequisite?
 
 #529. Use the existing Spec gates for an unmet environment prerequisite. Triage checks linked blockers and the repository contract. Spec checks the environment required by the requested work against the issue, decisions and tracked configuration. Record slice-specific prerequisites in the issue or the target's tracked decisions, with the environment and the dependency or evidence that makes the work eligible. Keep shared test setup and test secret names in `.foreman/contract.yaml` using its existing fields.

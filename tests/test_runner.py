@@ -2614,6 +2614,8 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                 self.assertEqual(result["steps"].count("implement.publish"), len(children))
                 self.assertEqual(result["steps"].count("implement.prepare"), len(children))
                 self.assertNotIn("lane_build", result)
+                self.assertNotIn("synthetic", result["verify"].model_dump())
+                self.assertFalse(any(row["stage"].startswith("trace_") for row in result["attempts"]))
                 self.assertEqual(len(self.github.opened), 1)
                 self.github.answer(self.question, f"merge {HEAD}")
                 finished = self.walk([], workspace=workspace, wake=True)

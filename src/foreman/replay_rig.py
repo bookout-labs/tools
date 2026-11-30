@@ -131,13 +131,22 @@ class ReplayRig:
         except OSError as exc:
             raise ContainerUnavailable(f"Replay preflight could not create its read-only exports ({exc.__class__.__name__}).") from None
 
+    def _identity(self, admission: str, head: str, trace_digest: str, mode: Mode,
+                  fixture: bytes, starting_state: bytes) -> ReplayIdentity:
+        return ReplayIdentity(admission=admission, head=head, trace=trace_digest,
+                              fixture=spec_digest([self.drawing, self.fixture_path, sha256(fixture).hexdigest()]),
+                              starting_state=spec_digest([self.drawing, self.starting_state_path, sha256(starting_state).hexdigest()]),
+                              mode=mode)
+
+    def read(self, admission: str, head: str, trace_digest: str, mode: Mode) -> SealedReplay | None:
+        _, fixture, starting_state, _ = self._inputs()
+        identity = self._identity(admission, head, trace_digest, mode, fixture, starting_state)
+        return recover(self.evidence / identity.filename, identity)
+
     def replay(self, admission: str, head: str, trace_digest: str, trace: ExpectedTrace, mode: Mode) -> SealedReplay:
         """Run a validated trace whose digest is bound to the accepted checker receipt."""
         inputs = self._inputs()
-        identity = ReplayIdentity(admission=admission, head=head, trace=trace_digest,
-                                  fixture=spec_digest([self.drawing, self.fixture_path, sha256(inputs[1]).hexdigest()]),
-                                  starting_state=spec_digest([self.drawing, self.starting_state_path, sha256(inputs[2]).hexdigest()]),
-                                  mode=mode)
+        identity = self._identity(admission, head, trace_digest, mode, inputs[1], inputs[2])
         path = self.evidence / identity.filename
         if (saved := recover(path, identity)) is not None:
             return saved
