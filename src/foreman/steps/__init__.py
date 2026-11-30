@@ -249,7 +249,7 @@ def is_escape(comment: str) -> bool:
 
 
 def human_stop(state: DeliveryState, run: StageRun, failure: Halt = Halt.git_failed, *,
-               merging: bool = False) -> DeliveryUpdate:
+               merging: bool = False, comments: list[str] | None = None) -> DeliveryUpdate:
     """Each stage's first step reads the issue for the human's stop before any paid call or write (rules.gates.continuation).
 
     A stop is a comment under the human's identity whose first line is exactly foreman stop. It ends the run as cancel does.
@@ -260,7 +260,10 @@ def human_stop(state: DeliveryState, run: StageRun, failure: Halt = Halt.git_fai
     issue = target.issue
 
     def requested() -> bool:
-        return read_stop(run.forge, start.human_login, target.repo, issue)[0]
+        stopped, read = read_stop(run.forge, start.human_login, target.repo, issue)
+        if comments is not None:
+            comments.extend(read)
+        return stopped
 
     if not (update := cancel(state, run, failure, requested, merging=merging)):
         run.rewrite(state, None)

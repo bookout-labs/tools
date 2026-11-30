@@ -25,6 +25,7 @@ from foreman.accept import MergeRun, OpenRun
 from foreman.budget import reservation_with_known_charges
 from foreman.config import ModelSpec, SkillPin, load_config
 from foreman.contracts import InvalidOutput
+from foreman.lane_questions import lane_questions, latest_replies
 from foreman.outcomes import PAUSES, RELEASED_STOPS, Halt, RESUMABLE_HALTS
 from foreman.delivery import LiveRun, compile_delivery, halted, read_delivery_state, shape
 from foreman.lane_wave import resume_lane_build
@@ -44,7 +45,7 @@ from foreman.report import Running, run_report
 from foreman.scorers import Ask, score_run
 from foreman.stage_output import DispatchContinuation, GateReply, HumanAnswer, HumanPrompt, SpecCandidate, parse_output
 from foreman.slices import batch, prefix
-from foreman.status import Status, not_continued, refused, running, status_of, write_status
+from foreman.status import Status, not_continued, question_status, refused, running, status_of, write_status
 from foreman.steps import SPEC_ENTRIES, STAGE_ENTRIES, TOO_LATE, StepResume, is_escape, read_stop, resumed, settle_cancellation
 from foreman.workspace import LargePlan, LiveWorkspace, Workspace, WorkState, WorkspaceError, commit_sha, lock_file
 from foreman.worker import AttemptJournal, CliWorker, worker_lock
@@ -334,8 +335,32 @@ def open_run(checkpoint: Path, thread: str) -> OpenRun | None:
     with SqliteSaver.from_conn_string(str(checkpoint)) as saver:
         saver.serde = checkpoint_serializer()
         # The start an interrupted resume's input carried is a pending write until its step finishes. The library's read applies it.
-        start: StartSettings = shape(saver).get_state({"configurable": {"thread_id": thread}}).values["start"]
-    return OpenRun(start.human_login, None if pause is None or is_dict(pause) and pause.get("reason") in PAUSES else parse_output(HumanPrompt, pause))
+        graph = shape(saver)
+        config: RunnableConfig = {"configurable": {"thread_id": thread}}
+        snapshot = graph.get_state(config)
+        start: StartSettings = snapshot.values["start"]
+        prompts: tuple[HumanPrompt, ...] = ()
+        target: RunState = snapshot.values["run"]
+        if "implement" in snapshot.next and LargePlan.from_request(target.request) is not None:
+            full = graph.get_state(snapshot.config, subgraphs=True)
+            if (lanes := _lane_values(full)) is not None:
+                prompts = tuple(_open_lane_prompts(LiveWorkspace(Path(target.workspace), target.repo), lanes))
+    question = None if pause is None or is_dict(pause) and pause.get("reason") in PAUSES else parse_output(HumanPrompt, pause)
+    return OpenRun(start.human_login, question, prompts)
+
+
+def _lane_values(snapshot: StateSnapshot) -> DeliveryGraphState | None:
+    for task in snapshot.tasks:
+        if task.name == "implement" and isinstance(task.state, StateSnapshot) and "lane_build" in task.state.values:
+            return checkpoint_state({**snapshot.values, **task.state.values})
+    return None
+
+
+def _open_lane_prompts(workspace: Workspace, state: DeliveryState) -> list[HumanPrompt]:
+    build = state.get("lane_build")
+    if build is not None and any(cursor.question for cursor in build.cursors.values()) and (plan := pinned_lanes(workspace, state)):
+        return [row.prompt for row in lane_questions(state, plan) if row.answer is None]
+    return []
 
 
 def saved_stage(graph: Graph, config: RunnableConfig, saved: StateSnapshot) -> str | None:
@@ -595,14 +620,16 @@ def _reported_heads(workspace: Workspace, state: DeliveryState | DeliveryResult,
     return [(child, work.branch, sha) for child, sha in prefix(workspace, state, work.published_head)]
 
 
-def _run_report(workspace: Workspace, state: DeliveryState | DeliveryResult, start: StartSettings | None,
-                call: Running | None = None, cut_off: CutOffCall | None = None,
-                wave: DeliveryState | None = None) -> str:
+def _with_run_report(status: Status, workspace: Workspace, state: DeliveryState | DeliveryResult, start: StartSettings | None,
+                     call: Running | None = None, cut_off: CutOffCall | None = None,
+                     wave: DeliveryState | None = None) -> Status:
     current = wave if wave is not None else cast(DeliveryState, state)
     plan = pinned_lanes(workspace, current) if current.get("lane_build") is not None else None
     by_child = {item.issue: lane.id for lane in plan.lanes for item in lane.slices if item.issue is not None} if plan else {}
-    return run_report(state, start, call, cut_off, lane_heads=_reported_heads(workspace, current, plan),
-                      lane_calls=[saved.running for saved in _wave_calls(current, plan)], lane_by_child=by_child)
+    report = run_report(state, start, call, cut_off, lane_heads=_reported_heads(workspace, current, plan),
+                        lane_calls=[saved.running for saved in _wave_calls(current, plan)], lane_by_child=by_child)
+    questions = question_status(current, plan) if plan else []
+    return replace(status, report=report, facts=[*status.facts, *questions])
 
 
 def _shown(result: DeliveryResult, saved: StateSnapshot, workspace: Workspace) -> Status | None:
@@ -613,8 +640,8 @@ def _shown(result: DeliveryResult, saved: StateSnapshot, workspace: Workspace) -
     status = status_of(result, last, prompt)
     if status is None or not result["run"].base_sha:
         return status
-    return replace(status, report=_run_report(workspace, result, result.get("start"), cut_off=result.get("cut_off"),
-                                              wave=_saved_wave(saved)))
+    return _with_run_report(status, workspace, result, result.get("start"), cut_off=result.get("cut_off"),
+                            wave=_saved_wave(saved))
 
 
 class Wake(NamedTuple):
@@ -662,6 +689,10 @@ def _wake(graph: Graph, config: RunnableConfig, saved: StateSnapshot, client: Fo
         if _saved_wave(saved) is not None:
             return Wake(None)
         cancelled: DeliveryGraphUpdate = {"stop": "cancelled", "halt": None, "halt_detail": "", "steps": values.get("steps", [])}
+        if stage == "implement" and (lanes := _lane_values(saved)) is not None:
+            cancelled.update(plan=lanes["plan"], checks=lanes["checks"], work=lanes.get("work", WorkState()),
+                             attempts=lanes.get("attempts", []), steps=values.get("steps", lanes.get("steps", [])),
+                             lane_build=lanes.get("lane_build", LaneBuild()))
         if (call := call_under_way(saved)) is not None:
             cancelled["steps"] = call.state.get("steps", [])
             if journal.read(call.reservation) is not True:
@@ -745,11 +776,12 @@ def run_live_delivery(
             """Rewrite the admitted run's report at a moment inside the run, from the state its checkpoint holds then."""
             if state["run"].base_sha:
                 try:
-                    report_text = _run_report(run.workspace, state, start, call)
+                    status = running(next(iter(state.get("steps", [])[-1:]), "").partition(".")[0])
+                    shown = _with_run_report(status, run.workspace, state, start, call)
                 except (WorkspaceError, InvalidOutput) as exc:
                     log(f"status not written: {exc}")
                 else:
-                    mirror(running(next(iter(state.get("steps", [])[-1:]), "").partition(".")[0], report_text))
+                    mirror(shown)
 
         def reporting(node: str, model: ModelSpec | None, state: DeliveryState, instruction: str, /) -> Outcome:
             """A worker call starts once dispatch has saved its reservation, so the report shows it running."""
@@ -870,12 +902,23 @@ def run_live_delivery(
                                                     "stop": Halt.git_failed})
                 resumes = False  # Like any early result, the origin's refusal resumes nothing.
         prompt: HumanPrompt | None = None
+        marker_revision: str | None = None
         merge_changed = False
         if saved.interrupts and not merge_wait and saved_values is not None and resumes:
             prompt = parse_output(HumanPrompt, saved.interrupts[0].value)
-            if prompt.revision is not None:
-                paused = checkpoint_state(paused_values(saved))
-                assert paused is not None and paused["run"].issue is not None
+            paused = checkpoint_state(paused_values(saved))
+            assert paused is not None and paused["run"].issue is not None
+            if prompt.stage == "implement" and paused.get("steps", [])[-1:] == ["implement.lane_wave"]:
+                if wake or answer is not None:
+                    prompts = _open_lane_prompts(run.workspace, paused)
+                    read = woken.comments if woken.comments is not None else human_comments(client, paused["start"].human_login, repo, issue)
+                    replies = latest_replies(prompts, read)
+                    if answer is not None and answer not in replies.values():
+                        raise AnswerError("This question needs a matching answer posted under the configured GitHub identity.")
+                    marker_revision = next((revision for revision, reply in replies.items() if reply == "cancel"),
+                                           next((revision for revision, reply in replies.items() if answer is None or reply == answer), None))
+                    answer = replies[marker_revision] if marker_revision is not None else None
+            elif prompt.revision is not None:
                 used = {qa["answer"] for qa in paused["plan"].human_qa if qa.get("revision") == prompt.revision}
                 read = woken.comments if woken.comments is not None else human_comments(client, paused["start"].human_login, paused["run"].repo, paused["run"].issue)
                 replies = [reply for comment in read if (reply := prompt.answer_in(comment)) and reply not in used]
@@ -915,7 +958,10 @@ def run_live_delivery(
         if not resumes:
             pass
         elif answer is not None and saved.interrupts and saved_values is not None and not merge_gate:
-            invoke(Command(resume=GateReply(interrupt=saved.interrupts[0].id, answer=answer)))
+            reply = GateReply(interrupt=saved.interrupts[0].id, answer=answer)
+            if marker_revision is not None:
+                reply["revision"] = marker_revision
+            invoke(Command(resume=reply))
         elif saved_values is None:
             # Triage admits the issue: its identity, slice, prerequisites and pinned base.
             assert start is not None

@@ -17,6 +17,7 @@ class OpenRun(NamedTuple):
 
     login: str
     question: HumanPrompt | None
+    lane_questions: tuple[HumanPrompt, ...] = ()
 
 
 class MergeRun(NamedTuple):
@@ -58,7 +59,7 @@ def accept_event(name: str, payload: object, runs: SavedRuns, *, merge_repositor
     an issue whose saved run this release cannot read raises CheckpointVersionError, like a comment.
 
     Wake on an `issue_comment` delivery that GitHub created under the open run's saved login whose first line is a stop, or is
-    the reply marker of the question the run is paused on (rules.gates.continuation). Record an escape on a comment whose
+    the reply marker of an open question (rules.gates.continuation). Record an escape on a comment whose
     first line is foreman escape, under the saved login of the issue's run once its pull request merged. A stop wakes the run whatever it is
     doing, and a running run's wake waits for its lock. An edit wakes nothing, and neither does a delivery for a run that ended
     with a result other than a halt, or an answer once the question is closed. The wake reads the issue itself.
@@ -95,7 +96,8 @@ def accept_event(name: str, payload: object, runs: SavedRuns, *, merge_repositor
         run = runs.open(repo, number)
         if run is None or not isinstance(login, str) or not isinstance(body, str) or login.casefold() != run.login.casefold():
             return []
-        wakes = is_stop(body) or run.question is not None and run.question.answer_in(body) is not None
+        wakes = (is_stop(body) or run.question is not None and run.question.answer_in(body) is not None
+                 or any(prompt.answer_in(body) is not None for prompt in run.lane_questions))
         return [Accepted("wake", repo, number)] if wakes else []
     if (name, payload.get("action")) == ("issues", "closed"):
         issue, repository = payload.get("issue"), payload.get("repository")

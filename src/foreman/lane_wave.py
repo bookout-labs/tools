@@ -13,9 +13,10 @@ from foreman.budget import budget_stop, claude_spend, work_tokens
 from foreman.config import ModelSpec
 from foreman.dispatch import DispatchQuote, DispatchResult, DispatchRun, DispatchState, DispatchUpdate
 from foreman.dispatch_outcome import settle
+from foreman.lane_questions import lane_questions, latest_replies, revisions, save_replies
 from foreman.lanes import BuildLane, LanePlan
 from foreman.outcomes import RESUMABLE_HALTS, Halt, stopped
-from foreman.stage_output import AttemptRecord, DispatchContinuation, DispatchStage, GateReply, HumanAnswer, HumanPrompt, spec_digest
+from foreman.stage_output import AttemptRecord, DispatchContinuation, DispatchStage, GateReply, HumanPrompt
 from foreman.state import DeliveryState, DeliveryUpdate, LaneBuild, LaneCall, LaneCursor, LaneHalt, LaneTurn, StartSettings
 from foreman.report import no_rewrite
 from foreman.slices import only
@@ -36,9 +37,10 @@ def lane_state(state: DeliveryState, lane: BuildLane, cursor: LaneCursor) -> Del
     children = {item.issue for item in lane.slices}
     models = {name: model for name, model in state.get("models_used", {}).items() if name != "implement"}
     child = lane.slices[cursor.next.slice].issue
+    assert child is not None
     original = state["plan"]
-    qa = [answer for index, answer in enumerate(original.human_qa) if answer["stage"] != "implement" or
-          answer.get("revision") == _revision(state, lane, cursor, answer["question"], index)]
+    markers = set(revisions(state, lane, child))
+    qa = [answer for answer in original.human_qa if answer["stage"] != "implement" or answer.get("revision") in markers]
     scoped = only(original, child).model_copy(update={"human_qa": qa})
     return {**state, "plan": scoped, "work": cursor.work, "checks": cursor.checks, "builder_session": cursor.builder_session,
             "human_answers": [answer["answer"] for answer in qa], "models_used": {**models, **({"implement": cursor.model} if cursor.model else {})},
@@ -58,8 +60,8 @@ def _partition(value: int, count: int) -> list[int]:
     return [share + (i < extra) for i in range(count)]
 
 
-def _boundary(state: DeliveryState, run: StageRun, build: LaneBuild) -> DeliveryUpdate:
-    if stop := human_stop(state, replace(run, rewrite=no_rewrite)):
+def _boundary(state: DeliveryState, run: StageRun, build: LaneBuild, *, comments: list[str] | None = None) -> DeliveryUpdate:
+    if stop := human_stop(state, replace(run, rewrite=no_rewrite), comments=comments):
         return stop
     failures = state["checks"].verify_failures
     if failures >= run.max_rounds:
@@ -77,11 +79,18 @@ def prepare_wave(state: DeliveryState, run: StageRun, plan: LanePlan, steps: Lan
     initial = LaneCursor(checks=state["checks"].model_copy(update={"verify_failures": 0}))
     cursors = {lane.id: build.cursors.get(lane.id, initial) for lane in plan.lanes}
     build = build.model_copy(update={"cursors": cursors})
-    if boundary := _boundary(state, run, build):
+    comments: list[str] = []
+    if boundary := _boundary(state, run, build, comments=comments):
         return {"lane_build": build, **boundary}
-    run.rewrite(state, None)
-    if any(cursor.question for cursor in cursors.values()):
-        return {"lane_build": build}
+    state = {**state, "lane_build": build}
+    questions = lane_questions(state, plan)
+    replies = latest_replies([row.prompt for row in questions if row.answer is None], comments)
+    if "cancel" in replies.values():
+        return {"lane_build": build, **cancel(state, run)}
+    answered = save_replies(state, questions, replies)
+    state = {**state, **answered}
+    build = state["lane_build"]
+    cursors = build.cursors
     cap = int(os.environ.get("FOREMAN_MAX_ACTIVE_LANES", "2"))
     if cap <= 0:
         raise ValueError("FOREMAN_MAX_ACTIVE_LANES must be positive.")
@@ -99,10 +108,12 @@ def prepare_wave(state: DeliveryState, run: StageRun, plan: LanePlan, steps: Lan
     paid: list[tuple[int, DispatchStage, DispatchRun, DispatchState, DispatchQuote]] = []
     wave: list[LaneTurn] = []
     metered = 0
+    eligible = False
     for lane in plan.lanes:
         cursor = cursors[lane.id]
-        if cursor.next.slice == len(lane.slices) or not confirmed.issuperset(lane.prerequisites):
+        if cursor.question or cursor.next.slice == len(lane.slices) or not confirmed.issuperset(lane.prerequisites):
             continue
+        eligible = True
         turn = LaneTurn(lane=lane.id, step=cursor.next.step)
         if (stage := paid_stage(cursor)) is not None:
             if blocked or len(paid) == work_left:
@@ -119,7 +130,7 @@ def prepare_wave(state: DeliveryState, run: StageRun, plan: LanePlan, steps: Lan
                     cursor = cursor.model_copy(update={"builder_session": {"model": held[0], "session": held[1],
                                                                            "fingerprint": cursor.dispatch.get("fingerprint", "")}})
                 next_build = build.model_copy(update={"cursors": {**cursors, lane.id: cursor.model_copy(update={"halt": halt})}})
-                return {"lane_build": next_build, **stopped(halt.code, halt.detail)}
+                return {**answered, "lane_build": next_build, **stopped(halt.code, halt.detail)}
             claude = ModelSpec.parse(offer.plan["models"][offer.index]).family == "claude"
             if claude and metered == cents:
                 continue
@@ -128,8 +139,8 @@ def prepare_wave(state: DeliveryState, run: StageRun, plan: LanePlan, steps: Lan
         wave.append(turn)
         if len(wave) == cap:
             break
-    if not wave and blocked and any(cursors[lane.id].next.slice < len(lane.slices) for lane in plan.lanes):
-        return {"lane_build": build, **stopped(Halt.budget_exceeded, blocked)}
+    if not wave and blocked and eligible:
+        return {**answered, "lane_build": build, **stopped(Halt.budget_exceeded, blocked)}
     shares = iter(_partition(cents, metered) if metered else [])
     for (position, stage, dispatch, inputs, offer), tokens in zip(paid, _partition(work_left, len(paid)) if paid else [], strict=True):
         chosen, index = offer.plan, offer.index
@@ -138,31 +149,17 @@ def prepare_wave(state: DeliveryState, run: StageRun, plan: LanePlan, steps: Lan
         continuation: DispatchContinuation = {**build.cursors[wave[position].lane].dispatch, "plan": chosen, "index": index}
         call = LaneCall(stage=stage, reservation=reserve, dispatch=continuation, start=start)
         wave[position] = wave[position].model_copy(update={"call": call})
-    return {"lane_build": build.model_copy(update={"wave": wave})}
+    return {**answered, "lane_build": build.model_copy(update={"wave": wave})}
 
 
-def _revision(state: DeliveryState, lane: BuildLane, cursor: LaneCursor, question: str, ordinal: int) -> str:
-    child = lane.slices[cursor.next.slice].issue
-    return spec_digest(["implement", state["review"].review_run_id, state["run"].target(),
-                        lane.id, child, cursor.work.attempt_head, question, ordinal])
-
-
-def _question(state: DeliveryState, run: StageRun, plan: LanePlan, build: LaneBuild) -> DeliveryUpdate:
-    for lane in plan.lanes:
-        cursor = build.cursors[lane.id]
-        if not cursor.question:
-            continue
-        revision = _revision(state, lane, cursor, cursor.question, len(state["plan"].human_qa))
-        reply: GateReply = interrupt(HumanPrompt(stage="implement", question=cursor.question, revision=revision).model_dump())
-        answer = reply["answer"]
-        if answer == "cancel":
-            return cancel(state, run)
-        asked = HumanAnswer(stage="implement", question=cursor.question, answer=answer, revision=revision)
-        cursors = {**build.cursors, lane.id: cursor.model_copy(update={"question": ""})}
-        return {"lane_build": build.model_copy(update={"cursors": cursors}),
-                "human_answers": [*state.get("human_answers", []), answer],
-                "plan": state["plan"].model_copy(update={"human_qa": [*state["plan"].human_qa, asked]})}
-    return {}
+def _question(state: DeliveryState, run: StageRun, plan: LanePlan) -> DeliveryUpdate:
+    pending = HumanPrompt(stage="implement", question="The remaining lanes are waiting for drawing answers.")
+    reply: GateReply = interrupt(pending.model_dump())
+    if reply["answer"] == "cancel":
+        return cancel(state, run)
+    revision = reply.get("revision")
+    assert revision is not None
+    return save_replies(state, lane_questions(state, plan), {revision: reply["answer"]})
 
 
 def _cap_halt(call: LaneCall, result: DispatchUpdate, record: AttemptRecord) -> LaneHalt:
@@ -198,7 +195,7 @@ def run_wave(state: DeliveryState, run: StageRun, plan: LanePlan, steps: LaneSte
     build = state.get("lane_build")
     assert build is not None
     if not build.wave:
-        return _boundary(state, run, build) or _question(state, run, plan, build)
+        return _boundary(state, run, build) or _question(state, run, plan)
     assert run.start is not None
     lanes = {lane.id: lane for lane in plan.lanes}
     cursors = dict(build.cursors)

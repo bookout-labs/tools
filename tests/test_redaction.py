@@ -274,6 +274,7 @@ class RedactionTest(unittest.TestCase):
             ("workspace.py", "LiveWorkspace._git"): 2,
             ("github.py", "redact_slice"): 9,
             ("github.py", "status_body"): 2,
+            ("status.py", "question_status"): 2,
             ("github.py", "LiveForge.ensure_label"): 1,
             ("github.py", "LiveForge.edit_labels"): 1,
             ("github.py", "LiveForge.add_blocker"): 1,

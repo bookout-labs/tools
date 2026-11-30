@@ -349,6 +349,8 @@ def accept_review(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
 
 def implement_preparation(state: "DeliveryState", workspace: Workspace, forge: Forge) -> Preparation:
     """Render the drawn context's exact repository check, granted as written so a wrapped or split run is denied, and the related checkouts implement's scope names."""
+    from foreman.lane_workspace import LaneWorkspace
+
     check = state["checks"].check
     granted = (f"\n\nRepository check, granted exactly as written. Run it unchanged, with no wrapper, prefix, suffix or chained command, "
                f"and never run one segment of it alone:\n{check}") if check else ""
@@ -356,6 +358,10 @@ def implement_preparation(state: "DeliveryState", workspace: Workspace, forge: F
         granted += selection.instructions()
         if "work" in state and (child := active(workspace, state)):
             granted += f"\nBuild only filed child #{child} on attempt parent {state['work'].attempt_head}."
+    if isinstance(workspace, LaneWorkspace):
+        granted += ("\nFor an undrawn choice, cite the approved drawing, describe current behavior with a concrete example, "
+                    "and give options with their costs and a recommendation in human_question. If a saved answer calls for "
+                    "behavior outside the approved drawing, build nothing and ask again, citing that answer as the proposed ruling.")
     return Preparation(granted + related_checkouts(state))
 
 

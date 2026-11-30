@@ -654,6 +654,7 @@ class GateReply(TypedDict):
     beside the new question, so only the name tells which question an answer closed."""
     interrupt: str
     answer: str
+    revision: NotRequired[str]
 
 
 class HumanPrompt(Contract):
