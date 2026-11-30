@@ -4851,6 +4851,77 @@ class MergeStageTest(WakeTest):
 
     REPLIES = [{"triage": "plan"}, {"implementation": "built"}, APPROVE]
 
+    def test_ready_finishes_a_merge_saved_during_wake_shutdown(self):
+        self.github.queue_merges = False
+        self.assertEqual(self.walk(self.REPLIES)["stop"], "merge_pending")
+        script = r"""
+import json, os, signal, sys
+from contextlib import contextmanager
+from pathlib import Path
+from threading import Event
+from unittest.mock import patch
+from foreman.cli import main
+from foreman.delivery import LiveRun
+from foreman.process_group import signals_end_foreman
+from test_runner import FakeGitHub, FakeWorkspace
+
+terminated = Event()
+
+@contextmanager
+def observe_sigterm():
+    with signals_end_foreman():
+        stop = signal.getsignal(signal.SIGTERM)
+        def received(signum, frame):
+            terminated.set()
+            stop(signum, frame)
+        signal.signal(signal.SIGTERM, received)
+        yield
+
+class Forge(FakeGitHub):
+    def readiness(self, *args):
+        result = super().readiness(*args)
+        os.kill(os.getpid(), signal.SIGTERM)
+        assert terminated.wait(10), "Foreman did not receive SIGTERM"
+        return result
+
+    def arm_auto_merge(self, *args, **kwargs):
+        raise AssertionError("re-armed during wake")
+
+forge = Forge()
+forge.merge_calls = json.loads(sys.argv[2])
+with patch("foreman.cli.signals_end_foreman", observe_sigterm):
+    sys.exit(main(["wake", "--repo", "Example/Engine", "--issue", "8"],
+                  checkpoint=Path(sys.argv[1]), live_run=LiveRun(forge, FakeWorkspace(Path.cwd()))))
+"""
+        bootstrap = f"import sys; sys.path[:0] = {[str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]!r}\n"
+        wake = subprocess.run([sys.executable, "-c", bootstrap + script, str(self.checkpoint), json.dumps(self.github.merge_calls)],
+                              cwd=self.cwd, capture_output=True, text=True, timeout=30)
+        self.assertEqual(wake.returncode, 128 + signal.SIGTERM, wake.stderr)
+        config = {"configurable": {"thread_id": issue_thread("Example/Engine", 8)}}
+        with SqliteSaver.from_conn_string(str(self.checkpoint)) as saver:
+            saver.serde = checkpoint_serializer()
+            record = saver.get_tuple(config)
+            self.assertEqual(record.checkpoint["channel_values"]["stop"], "none")
+            self.assertIn(("stop", "merged"), [(channel, value) for _, channel, value in record.pending_writes])
+
+        self.assertEqual(self.deliver("pull_request", pull_delivery(12, "closed")), "ignored")
+        self.github.ready_again(8)
+        ready = {"action": "labeled", "label": {"name": "Ready"}, "issue": {"number": 8, "labels": [{"name": "Ready"}]},
+                 "repository": {"full_name": "Example/Engine"}}
+        self.assertEqual(self.deliver("issues", ready), "start Example/Engine#8")
+        code, output, result = self.command(["start", "--repo", "Example/Engine", "--issue", "8"],
+                                            replies=[{"score": 1, "evidence": "Confirmed merge"}] * 2)
+        self.assertEqual(code, 0, output)
+        self.assertIn("done merged", output)
+        self.assertTrue(shows(self.github, "Example/Engine", 8, "Done"))
+        self.assertEqual(self.github.merge_calls, [("Example/Engine", 8, BRANCH, HEAD)])
+        merge = result["merge"]
+        self.assertEqual(Observation.model_validate(merge.observation).pr.head.sha, result["checks"].verified_head)
+        self.assertEqual((merge.merge_commit_sha, merge.production_check.exit_code), (MERGE_COMMIT, 0))
+        with SqliteSaver.from_conn_string(str(self.checkpoint)) as saver:
+            saver.serde = checkpoint_serializer()
+            self.assertEqual(saver.get_tuple(config).checkpoint["channel_values"]["stop"], "merged")
+
     def test_studio_release_completion_resumes_observe_without_running_the_check_early(self):
         original = FakeWorkspace.tracked_file
         production = json.dumps({"command": PRODUCTION_COMMAND, "not_deployed_exit": 3, "timeout_seconds": 60})

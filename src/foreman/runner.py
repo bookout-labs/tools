@@ -875,6 +875,9 @@ def run_live_delivery(
             invoke(None, restart=(saved.config, {"plan": plan, "merge": saved_values.get("merge", MergeState()),
                                                 "steps": saved_values.get("steps", []), "halt": None, "halt_detail": "",
                                                 "stop": "none"}, "review"))
+        elif finished and saved_values.get("stop") != channels.get("stop"):
+            # The score update routes from the committed checkpoint, so finish this superstep first.
+            graph.invoke(None, config, context=run, durability="sync")
         elif starting and (ready or saved.next or saved_values.get("halt") != Halt.budget_exceeded or not batch(saved_values)):
             assert start is not None
             update: dict[str, object] = {"start": start}
