@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import unittest
@@ -328,3 +329,20 @@ class VerdictTest(unittest.TestCase):
         for attempts in ([codex_verify], [attempt("claude-4", "review", "quota")],
                          [attempt("gpt-6", "review", "cli_missing"), codex_ran]):
             self.assertFalse(t1_unavailable({"attempts": attempts}))
+
+    def test_studio_journal_uses_wal_and_busy_timeout(self):
+        with TemporaryDirectory() as directory:
+            journal = Journal(Path(directory) / "studio.sqlite3")
+            with journal.connect() as db:
+                mode = db.execute("PRAGMA journal_mode").fetchone()[0]
+                timeout = db.execute("PRAGMA busy_timeout").fetchone()[0]
+            self.assertEqual(mode.lower(), "wal")
+            self.assertGreaterEqual(timeout, 30000)
+
+    def test_studio_production_check_rejects_missing_or_invalid_sha(self):
+        script = Path(__file__).resolve().parents[1] / ".foreman/studio-production-check.py"
+        for argv in ([], ["../etc/passwd"], ["not-a-sha"]):
+            with self.subTest(argv=argv):
+                result = subprocess.run([sys.executable, str(script), *argv], capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode, 3)
+                self.assertIn("Expected a full commit SHA", result.stderr)
