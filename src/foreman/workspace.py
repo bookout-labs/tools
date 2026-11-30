@@ -389,9 +389,9 @@ def commit_commands(message: str, *, allow_empty: bool = False) -> list[list[str
     return [["git", "add", "--all"], ["git", "commit", *options, "-m", redact(message)]]
 
 
-def push_command(remote: str, branch: str) -> list[str]:
+def push_command(remote: str, branch: str, *, head: str | None = None) -> list[str]:
     ref = f"refs/heads/{redact(branch)}"
-    return ["git", "push", "--no-follow-tags", remote, f"{ref}:{ref}"]
+    return ["git", "push", "--no-follow-tags", remote, f"{head or ref}:{ref}"]
 
 
 def lock_file(*key: str) -> Path:
@@ -948,7 +948,8 @@ class LiveWorkspace:
                 == f"{' '.join(parents)}\n{redact(message)}".strip())
 
     def slice_history(self, base: str, head: str) -> list[tuple[str, str, str]]:
-        log = self._git("log", "--no-show-signature", "--reverse", "--first-parent", "--format=%H%x00%P%x00%(trailers:key=Foreman-Slice,valueonly,separator=%x1f)",
+        log = self._git("--no-replace-objects", "log", "--no-show-signature", "--reverse", "--first-parent",
+                        "--format=%H%x00%P%x00%(trailers:key=Foreman-Slice,valueonly,unfold,separator=%x1f)",
                         f"{base}..{head}", "--")
         rows: list[tuple[str, str, str]] = []
         for line in os.fsdecode(log).splitlines():
@@ -969,7 +970,8 @@ class LiveWorkspace:
 
     def changed_files(self, base: str, tree: str) -> frozenset[str]:
         """The paths a tree adds, changes or deletes from a commit."""
-        before, after = changed_paths(self._git("--no-replace-objects", "diff-tree", "-r", "-z", "--name-status", base, tree, "--"))
+        before, after = changed_paths(self._git("--no-replace-objects", "diff-tree", "-r", "-z", "--no-renames", "--name-status",
+                                                base, tree, "--"))
         return before | after
 
     def changed_lines(self, base: str, tree: str) -> list[str]:
@@ -1047,17 +1049,23 @@ class LiveWorkspace:
         except (OSError, subprocess.SubprocessError, UnicodeError):
             raise WorktreeInspectionFailed("Cannot inspect origin transport. Repair the repository and resume.") from None
 
-    def push(self, branch: str, repo: str) -> None:
+    def push(self, branch: str, repo: str, *, head: CommitSHA | None = None) -> None:
         if credentials.configured:
             if repo != self.repo:
                 raise WorkspaceError("Push repository differs from the authorized run repository.")
         else:
             self._validate_remote(repo)
-        self._git(*push_command("origin", branch)[1:])
+        self._git(*push_command("origin", branch, head=head)[1:])
 
     def remote_head(self, branch: str) -> str | None:
-        observed = self._git("ls-remote", "origin", f"refs/heads/{redact(branch)}").split()
-        return os.fsdecode(observed[0]) if observed else None
+        ref = f"refs/heads/{redact(branch)}"
+        for line in os.fsdecode(self._git("ls-remote", "--refs", "origin", ref)).splitlines():
+            sha, _, name = line.partition("\t")
+            if not name or commit_sha(sha) is None:
+                raise WorktreeInspectionFailed(f"Git did not report a valid remote ref for {ref}.")
+            if name == ref:
+                return sha
+        return None
 
     def _review_base(self, base: str, head: str) -> str:
         if not (FULL_SHA.fullmatch(base) and FULL_SHA.fullmatch(head)):
