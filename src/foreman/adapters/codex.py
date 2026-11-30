@@ -61,11 +61,11 @@ def read_usage(report: object) -> Usage | None:
     })
 
 
-def rollout_usage(session_id: str) -> Usage | None:
-    """The usage of a session's last turn, from the rollout Codex writes after each model response.
+def rollout_usage(session_id: str, *, reported_total: Usage | None = None) -> Usage | None:
+    """Subtract the last turn's starting count from its final count.
 
-    A turn that stops on quota never reports usage in its stream, but its rollout keeps the cumulative count up to the
-    last response. The turn's usage is that count minus the count when the turn started.
+    Quota stops lack a stream total. For a completed resume, the rollout must show the preceding count
+    and end at the total reported by the CLI.
     """
     if not re.fullmatch(r"[0-9a-f-]+", session_id):
         return None
@@ -75,7 +75,7 @@ def rollout_usage(session_id: str) -> Usage | None:
     if len(rollouts) != 1:
         return None
     fields = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens")
-    total: dict[str, int] = dict.fromkeys(fields, 0)
+    total: dict[str, int] | None = None
     start: dict[str, int] | None = None
     counted = False
     try:
@@ -86,6 +86,8 @@ def rollout_usage(session_id: str) -> Usage | None:
                     continue
                 if payload.get("type") == "task_started":
                     start, counted = total, False
+                    if start is None and reported_total is None:
+                        start = dict.fromkeys(fields, 0)
                 elif payload.get("type") == "token_count" and is_dict(info := payload.get("info")):
                     counts = info.get("total_token_usage")
                     if not is_dict(counts) or not all(isinstance(counts.get(field), int) for field in fields):
@@ -94,7 +96,9 @@ def rollout_usage(session_id: str) -> Usage | None:
     except (OSError, ValidationError):
         return None
     # Model items prove paid work, so a turn whose usage the rollout doesn't show stays unknown, not zero.
-    if start is None or not counted:
+    if start is None or not counted or total is None:
+        return None
+    if reported_total is not None and read_usage(total) != reported_total:
         return None
     return read_usage({field: total[field] - start[field] for field in fields})
 
@@ -194,28 +198,30 @@ class CodexAdapter:
             session_id=turn.session_id, detail=detail,
         )
 
-        if outcome.usage is None and kind == "quota":
+        usage = outcome.usage
+        if usage is None and kind == "quota":
             # A quota stop before any model item did no paid work. A later one is charged what the session's rollout
             # logged for the turn, and stays unknown without it.
             if not turn.worked:
                 usage = Usage(input_tokens=0, output_tokens=0, cache_read_input_tokens=0, cache_creation_input_tokens=0)
             else:
                 usage = rollout_usage(turn.session_id) if turn.session_id else None
-            outcome = replace(outcome, usage=usage)
-        if outcome.usage is None:
+        if usage is None:
             return outcome
         report = NativeUsage(
             family=self.model.family, aggregation="turn_total", entries={
                 "turn": NativeUsageTokens(
-                    input_tokens=outcome.usage.input_tokens,
-                    output_tokens=outcome.usage.output_tokens,
-                    cache_read_input_tokens=outcome.usage.cache_read_input_tokens,
-                    cache_creation_input_tokens=outcome.usage.cache_creation_input_tokens,
-                    total_cost_usd=outcome.usage.total_cost_usd,
+                    input_tokens=usage.input_tokens,
+                    output_tokens=usage.output_tokens,
+                    cache_read_input_tokens=usage.cache_read_input_tokens,
+                    cache_creation_input_tokens=usage.cache_creation_input_tokens,
+                    total_cost_usd=usage.total_cost_usd,
                 ),
             },
         )
-        return replace(outcome, native_usage=report, totals=report)
+        if call.resume is not None and outcome.usage is not None:
+            usage = rollout_usage(turn.session_id, reported_total=usage) if turn.session_id else None
+        return replace(outcome, usage=usage, native_usage=report, totals=report)
 
     def _result(self, returncode: int, turn: CodexTurn) -> tuple[OutcomeKind, dict[str, object] | None, str]:
         if turn.reroute:

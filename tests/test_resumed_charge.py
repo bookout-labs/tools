@@ -1,4 +1,4 @@
-"""#446: a resumed Claude call is charged the conversation's running total less the total its session saved."""
+"""Dispatch charges each resumed call for that turn's usage."""
 
 import tests
 
@@ -8,12 +8,13 @@ from pathlib import Path
 from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from foreman.adapters import Call, NativeUsage, Outcome, Session
+from foreman.adapters import Call, Outcome, Session
 from foreman.adapters.claude import ClaudeAdapter
 from foreman.adapters.codex import CodexAdapter
-from foreman.budget import claude_spend
-from foreman.config import ModelSpec
+from foreman.budget import claude_spend, work_tokens
+from foreman.config import ModelSpec, load_config
 from foreman.dispatch import DispatchRun
 from foreman.dry_run import ScriptHandler
 from foreman.stage_output import DispatchPlan
@@ -21,7 +22,7 @@ from foreman.state import BuilderSession, StartSettings
 from foreman.steps import follow
 from foreman.worker import CliWorker
 from tests.test_adapters import codex_events, codex_process
-from test_delivery import walk
+from test_delivery import walk, with_model_order
 
 FIXTURES = Path(__file__).with_name("fixtures")
 # Opus through ClaudeAdapter.command (tests/capture-claude-resume-totals.py): a parent, its fork, the fork's fork, and a
@@ -197,17 +198,54 @@ class ResumedChargeTests(unittest.TestCase):
         outcome = read(HAIKU, json.dumps({**json.loads(envelope(PARENT, SESSIONS[0])), "modelUsage": None}))
         self.assertEqual((outcome.session_id, outcome.session), (SESSIONS[0], None))
 
-    def test_a_resumed_codex_call_is_charged_as_before(self):
-        # T2-11: only Claude subtracts.
-        codex = CodexAdapter(ModelSpec.parse("gpt-6.1-sol-high"))
-        totals = NativeUsage(family="gpt", aggregation="turn_total", entries={"turn": {
-            "input_tokens": 10**6, "output_tokens": 10**6, "cache_read_input_tokens": 10**6, "cache_creation_input_tokens": 10**6,
-            "total_cost_usd": None}})
-        with TemporaryDirectory() as folder:
-            fresh = codex.read(codex_process(codex_events()), Call("", "{}", False, Path(folder)))
-            resumed = codex.read(codex_process(codex_events()), Call("", "{}", False, Path(folder), resume=Session(id=SESSIONS[0], totals=totals)))
-        self.assertIsNotNone(fresh.usage)
-        self.assertEqual(resumed.usage, fresh.usage)
+    def test_codex_repair_turn_charges_the_rollout_delta_or_the_remaining_allowance(self):
+        # Codex 0.172.0 rollout with content and intermediate counts removed. The resumed
+        # turn's recorded usage is 21,601 uncached input, 1,584,896 cache reads and 2,517 output.
+        lines = (FIXTURES / "codex" / "session-record" / "resumed-rollout.jsonl").read_text().splitlines()
+        session = json.loads(lines[0])["payload"]["id"]
+        totals = [json.loads(lines[i])["payload"]["info"]["total_token_usage"] for i in (2, 5)]
+        config = load_config()
+        with_model_order(config, "triage", "gpt-6.1-sol-high")
+
+        for evidence in ("complete", "missing", "lower total"):
+            with self.subTest(evidence=evidence), TemporaryDirectory() as folder, \
+                    patch.object(CodexAdapter, "env", {"CODEX_HOME": folder}):
+                home = Path(folder)
+                day = home / "sessions" / "2026" / "11" / "30"
+                day.mkdir(parents=True)
+                rollout = day / f"rollout-2026-11-30T00-53-59-{session}.jsonl"
+                launches = []
+
+                def run(args, cwd, env):
+                    resumed = args[:3] == ["codex", "exec", "resume"]
+                    launches.append(args[-2] if resumed else None)
+                    events = codex_events()
+                    counts = totals[resumed]
+                    if resumed and evidence == "lower total":
+                        counts = {**totals[0], "output_tokens": totals[0]["output_tokens"] - 1}
+                    events[-1]["usage"] = counts
+                    if not resumed:
+                        events[-2]["item"]["text"] = "{}"
+                    rows = lines[:4] if not resumed else lines[:5] if evidence == "missing" else lines
+                    rollout.write_text("\n".join(rows) + "\n")
+                    return codex_process(events)
+
+                result = walk(CliWorker(Path.cwd(), run, scratch_root=home), config=config)
+                first, repair = result["attempts"]
+                self.assertEqual(launches, [None, session])
+                self.assertEqual([attempt["outcome"] for attempt in (first, repair)], ["ran", "ran"])
+                self.assertEqual(work_tokens([first]), 290718)
+                self.assertEqual(repair["native_usage"]["entries"]["turn"]["output_tokens"],
+                                 29801 if evidence == "lower total" else 32319)
+                if evidence == "complete":
+                    self.assertEqual(work_tokens([repair]), 24118)
+                    self.assertEqual(work_tokens([first, repair]), 314836)
+                    self.assertEqual(repair["usage"]["cache_read"], 1584896)
+                    self.assertNotIn("work_charge", repair)
+                else:
+                    self.assertIsNone(repair["usage"])
+                    self.assertEqual(repair["work_charge"], result["start"].max_tokens - 290718)
+                    self.assertTrue(repair["detail"].startswith("usage_unknown:"))
 
     def test_the_plan_hands_the_worker_the_totals_so_a_recovered_answer_is_charged_as_the_live_one(self):
         # T2-8: the totals ride in the dispatch plan; reading the same answer under that plan gives the same charge.

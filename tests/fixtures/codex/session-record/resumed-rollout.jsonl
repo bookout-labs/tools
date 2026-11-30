@@ -1,0 +1,7 @@
+{"type":"session_meta","payload":{"id":"00000000-0000-4000-8000-000000000001","cli_version":"0.172.0"}}
+{"type":"event_msg","payload":{"type":"task_started","turn_id":"00000000-0000-4000-8000-000000000002"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":16861748,"cached_input_tokens":16600832,"cache_write_input_tokens":0,"output_tokens":29802,"reasoning_output_tokens":11062,"total_tokens":16891550}}}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"00000000-0000-4000-8000-000000000002"}}
+{"type":"event_msg","payload":{"type":"task_started","turn_id":"00000000-0000-4000-8000-000000000003"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":18468245,"cached_input_tokens":18185728,"cache_write_input_tokens":0,"output_tokens":32319,"reasoning_output_tokens":12007,"total_tokens":18500564}}}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"00000000-0000-4000-8000-000000000003"}}
