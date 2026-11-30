@@ -1,5 +1,6 @@
 """Read the queue, route the release smoke, then drain and switch on its verdict."""
 
+from contextlib import suppress
 import http.client
 import json
 import subprocess
@@ -20,6 +21,7 @@ from foreman.studio.journal import Deployment, Envelope
 from foreman.studio.publish import Publisher, TagConflict
 
 LOCAL_FAILURE = (OSError, subprocess.SubprocessError, http.client.HTTPException, ValidationError)
+HANDOFF_CLOSE_TIMEOUT = 2
 
 
 class Controller:
@@ -74,14 +76,18 @@ class Controller:
             if (restored.sha, restored.schema_version) != (pending.previous, self.active().schema_version):
                 raise OSError("Restored receiver does not match the previous release receipt.")
         except LOCAL_FAILURE as exc:
-            self.intake.drain()
+            with suppress(TimeoutError):
+                self.intake.drain()
             recovery = pending.model_copy(update={"phase": "failed", "evidence": (
                 f"{pending.evidence}\nRecovery required. Could not restore {pending.previous}: {redact(str(exc))}"
             )})
             self.publisher.report(recovery)
             raise
-        failed = pending.model_copy(update={"phase": "failed",
-                                            "evidence": f"{pending.evidence}\nActive receiver verified at {restored.sha}."})
+        self.settle_failure(pending, f"Active receiver verified at {restored.sha}.")
+
+    def settle_failure(self, deployment: Deployment, detail: str) -> None:
+        evidence = f"{deployment.evidence}\n{detail}".strip()
+        failed = deployment.model_copy(update={"phase": "failed", "evidence": evidence})
         self.settle(failed)
         self.publisher.report(failed)
         self.reported.add(failed.sha)
@@ -118,9 +124,17 @@ class Controller:
             try:
                 code, output = self.host.smoke(deployment.sha)
             finally:
-                self.intake.drain(candidate=True)
-                candidate.stop()
-                self.intake.route_smoke(None)
+                try:
+                    try:
+                        self.intake.drain(candidate=True)
+                    finally:
+                        candidate.stop()
+                except TimeoutError:
+                    with suppress(TimeoutError):
+                        self.intake.drain(candidate=True, timeout=HANDOFF_CLOSE_TIMEOUT)
+                    raise
+                finally:
+                    self.intake.route_smoke(None)
         except LOCAL_FAILURE as exc:
             self.fail(deployment, f"Smoke: {exc}")
             return None
@@ -174,8 +188,12 @@ class Controller:
                 passed = self.smoke(Deployment(sha=fresh.sha, previous=active.sha, phase="smoking"))
             if passed is None:
                 return
-            self.intake.drain()
             try:
+                try:
+                    self.intake.drain()
+                except TimeoutError as exc:
+                    self.settle_failure(passed, f"Switch: {redact(str(exc))}")
+                    return
                 final = self.publisher.batch()
                 if final.queue.entries.totalCount or final.sha != passed.sha:
                     if final.sha != passed.sha and not final.queue.entries.totalCount:
@@ -184,7 +202,7 @@ class Controller:
                 switching = passed.model_copy(update={"phase": "switching", "tag": self.publisher.next_tag()})
                 self.journal.save(switching)
             finally:
-                if not any(item.phase == "switching" for item in self.journal.deployments()):
+                if self.intake.held and not any(item.phase == "switching" for item in self.journal.deployments()):
                     self.intake.replay(ACTIVE_PORT)
             self.promote(switching)
             self.changed.set()

@@ -10,7 +10,7 @@ from threading import Event, Thread
 
 from pydantic import BaseModel
 
-from foreman.process_group import owned_group
+from foreman.process_group import owned_group, stop_group
 from foreman.studio import TOOLS
 from foreman.studio.journal import Envelope
 
@@ -18,6 +18,7 @@ LOCAL = "127.0.0.1"
 ACTIVE_PORT = 8788
 CANDIDATE_PORT = 8789
 START_TIMEOUT = 180
+STOP_GRACE = 2
 GIT_TIMEOUT = 120
 SMOKE_TIMEOUT = 3900  # The two-target deadline is 3605 seconds before launcher overhead.
 
@@ -62,9 +63,7 @@ class Worker:
     health: Health
 
     def stop(self) -> None:
-        if self.process.poll() is None:
-            self.process.terminate()
-        self.process.wait(timeout=START_TIMEOUT)
+        stop_group(self.process, grace=STOP_GRACE, kill_timeout=STOP_GRACE)
 
 
 class Host:
@@ -87,7 +86,8 @@ class Host:
     def start(self, sha: str, port: int) -> Worker:
         command = ["uvx", "--from", f"git+https://github.com/{TOOLS}@{sha}", "foreman",
                    "receive", "--managed", "--port", str(port)]
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
+                                   start_new_session=True)
         ready = Event()
         installed = Event()
 
@@ -114,9 +114,7 @@ class Host:
                 raise OSError(f"Receiver {sha} exited during startup.")
             return Worker(port, process, running)
         except (OSError, ValueError, http.client.HTTPException):
-            if process.poll() is None:
-                process.terminate()
-            process.wait(timeout=START_TIMEOUT)
+            stop_group(process, grace=STOP_GRACE, kill_timeout=STOP_GRACE)
             raise
 
     def fetch(self, sha: str) -> None:
