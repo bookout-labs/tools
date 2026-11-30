@@ -27,6 +27,7 @@ from foreman.config import ModelSpec, SkillPin, load_config
 from foreman.outcomes import PAUSES, RELEASED_STOPS, Halt, RESUMABLE_HALTS
 from foreman.delivery import LiveRun, compile_delivery, halted, read_delivery_state, shape
 from foreman.readiness import Escape, MergeState, MergeWait
+from foreman.redaction import register_public_shas
 from foreman.release import release
 from foreman.state import (ReviewState, PlanState, ChecksState, CutOffCall, RunState, StartSettings, SCHEMA_VERSION,
                            DeliveryGraphState, DeliveryGraphUpdate, DeliveryResult, DeliveryState, DeliveryUpdate, checkpoint_serializer, pull_request_number,
@@ -552,8 +553,21 @@ def _reported_heads(workspace: Workspace, state: DeliveryState | DeliveryResult)
     return prefix(workspace, state, work.published_head)
 
 
+def _register_run_shas(state: DeliveryState | DeliveryResult) -> None:
+    work = state.get("work", WorkState())
+    register_public_shas((
+        state["run"].base_sha,
+        *(related.commit for related in state.get("related", [])),
+        work.head_sha or "",
+        work.base_merge.head if work.base_merge else "",
+        state["checks"].verified_head,
+        state.get("merge", MergeState()).merge_commit_sha,
+    ))
+
+
 def _shown(result: DeliveryResult, saved: StateSnapshot, workspace: Workspace) -> Status | None:
     """The status the issue shows for the run's result, with the question it is paused on and, once admitted, its report."""
+    _register_run_shas(result)
     pending = saved.interrupts[0].value if saved.interrupts else None
     prompt = parse_output(HumanPrompt, pending) if result["stop"] == "needs_human" and pending is not None else None
     last = next(iter(result.get("steps", [])[-1:]), "").partition(".")[0] or None
@@ -689,6 +703,7 @@ def run_live_delivery(
         def rewrite(state: DeliveryState, call: Running | None) -> None:
             """Rewrite the admitted run's report at a moment inside the run, from the state its checkpoint holds then."""
             if state["run"].base_sha:
+                _register_run_shas(state)
                 try:
                     report_text = run_report(state, start, call, lane_heads=_reported_heads(run.workspace, state))
                 except WorkspaceError as exc:

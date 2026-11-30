@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from pydantic import ValidationError
 
@@ -20,16 +20,16 @@ from foreman.adapters import Outcome
 from foreman.config import load_config
 from foreman.contract import CONTRACT_PATH
 from foreman.dry_run import ScriptHandler, SCRIPTED_USAGE
-from foreman.redaction import redact
+from foreman.redaction import redact, register_test_values
 from foreman.github import BOT_LOGIN, CLOSE_MARKER, ForgeError, LiveForge
-from foreman.pr_explanation import HEADINGS, drawings, managed_section
+from foreman.pr_explanation import HEADINGS, drawings, explanation, managed_section
 from foreman.publication import publish_pr
 from foreman.delivery import LiveRun
 from foreman.stage_output import Slice, merge_marker
-from foreman.state import ChecksState
+from foreman.state import ChecksState, PlanState, ReviewState, RunState
 from foreman.runner import ready_resumes, issue_thread, run_live_delivery
 from foreman.steps import CANCELLATION, implement
-from foreman.workspace import WorkState, WorkspaceError, LiveWorkspace
+from foreman.workspace import BaseMerge, WorkState, WorkspaceError, LiveWorkspace
 from foreman.container import ContainerSpec, DockerHost, Mount, TimedOut, stream
 from publication_fixture import (CHECK, EMPTY_SLICE, IMAGE, MUTATION, PROOF_LAUNCHER, PublicationFixture, REPO, TOTALS, VERIFY_SKILL_PATH, contract_text,
                                  proof_command, resume_id, run_subprocess, slice_body)
@@ -39,6 +39,32 @@ BUILDER_SESSION = "00000000-0000-4000-8000-00000000b11d"
 
 
 class PublicationTest(PublicationFixture):
+    @patch("foreman.redaction._PUBLIC_SHAS", new_callable=set)
+    @patch("foreman.redaction._TEST_VALUES", new_callable=set)
+    def test_explanation_preserves_pinned_commits_in_prose_and_drawings(self, _test_values, _public_shas):
+        original, base, head, other, test_value = [
+            f"0123456789abcdef0123456789abcdef{value:08x}" for value in range(5)
+        ]
+        register_test_values([test_value])
+        compare = f"git diff {base} {head}"
+        native = f"flowchart TD\n    a[{head}]"
+        workspace = Mock(spec=LiveWorkspace)
+        workspace.changed_files.return_value = {"items.txt"}
+        workspace.run.side_effect = lambda command, *, base, log: log(json.dumps({"stages": {"implement": native}, "unknown": []})) or 0
+        workspace.tracked_file.return_value = f"flowchart TD\n    a[{original}]".encode()
+        body = explanation({
+            "run": RunState(repo="bookout-labs/tools", base_sha=original),
+            "checks": ChecksState(), "plan": PlanState(), "review": ReviewState(),
+            "work": WorkState(head_sha=head, base_merge=BaseMerge(head=base)),
+            "implementation": f"### How you can check it\n\n{compare}\nOriginal base: {original}\nOther: {other}\nTest: {test_value}",
+        }, workspace)
+        self.assertIn(compare, body)
+        self.assertIn(f"Original base: {original}", body)
+        self.assertIn(f"a[{original}]", body)
+        self.assertIn(f"a[{head}]", body)
+        self.assertIn("Other: [redacted:Hex High Entropy String]", body)
+        self.assertIn("Test: [redacted:Test Value]", body)
+
     def test_pu3_review_repairs_an_inaccurate_explanation_without_a_commit(self):
         self.check_explanation_repair("The list displays each item once.", "The list displays each item twice.")
 

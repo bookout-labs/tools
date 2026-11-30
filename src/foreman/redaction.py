@@ -18,6 +18,8 @@ _SETTINGS_LOCK = Lock()
 # The exact test values this process supplied to an attempt container (contract secrets). Each line of a value is one entry,
 # because output is redacted line by line as it streams.
 _TEST_VALUES: set[str] = set()
+_PUBLIC_SHAS: set[str] = set()
+_PUBLIC_SHA = re.compile(r"[0-9a-f]{40}")
 _JWT_SIGNATURE_CHARS = frozenset(ascii_letters + digits + "-_+/=")
 
 
@@ -106,7 +108,13 @@ def register_test_values(values: Iterable[str]) -> None:
         _TEST_VALUES.update(line for value in values for line in value.splitlines() if line.strip())
 
 
-def _matches(text: str, plugins: list[BasePlugin]) -> Iterator[_Match]:
+def register_public_shas(values: Iterable[str]) -> None:
+    """Keep known public commit SHAs out of hex entropy redaction."""
+    with _SETTINGS_LOCK:
+        _PUBLIC_SHAS.update(value for value in values if _PUBLIC_SHA.fullmatch(value))
+
+
+def _matches(text: str, plugins: list[BasePlugin], allowed_shas: set[str]) -> Iterator[_Match]:
     for value in _TEST_VALUES:
         start = text.find(value)
         while start != -1:
@@ -126,6 +134,10 @@ def _matches(text: str, plugins: list[BasePlugin]) -> Iterator[_Match]:
             elif isinstance(plugin, HighEntropyStringsPlugin):
                 priority = 2
             for start, stop in _spans(plugin, line):
+                if plugin.secret_type == "Hex High Entropy String":
+                    value = line[start:stop]
+                    if (value in allowed_shas or value in _PUBLIC_SHAS) and value not in _TEST_VALUES:
+                        continue
                 first, end = offset + start, offset + stop
                 if isinstance(plugin, PrivateKeyDetector):
                     first, end = _private_key_span(text, first, line[start:stop])
@@ -139,10 +151,11 @@ def _matches(text: str, plugins: list[BasePlugin]) -> Iterator[_Match]:
         offset += len(raw_line)
 
 
-def redact(text: str, *, credentials_only: bool = False) -> str:
+def redact(text: str, *, credentials_only: bool = False, allow_shas: Iterable[str] = ()) -> str:
     """Replace overlapping detections with one marker, preferring provider-specific kinds."""
+    allowed_shas = {value for value in allow_shas if _PUBLIC_SHA.fullmatch(value)}
     with _SETTINGS_LOCK, default_settings():
-        matches = sorted(_matches(text, get_plugins()), key=lambda match: (match.start, match.end, match.kind))
+        matches = sorted(_matches(text, get_plugins(), allowed_shas), key=lambda match: (match.start, match.end, match.kind))
     if credentials_only:
         matches = [match for match in matches if match.kind in {
             "GitHub Token", "JSON Web Token", "Credential", "Private Key", "Basic Auth Credentials", "Test Value",

@@ -20,7 +20,7 @@ from detect_secrets.settings import default_settings, get_plugins
 from foreman.cli import main
 from foreman.delivery import run_delivery
 from foreman.github import LiveForge
-from foreman.redaction import redact, register_test_values
+from foreman.redaction import redact, register_public_shas, register_test_values
 from foreman.stage_output import load_stored_slice as _load_slice
 from foreman.stage_output import StoredSlice
 
@@ -66,6 +66,32 @@ SYNTHETIC_CASES = {
 
 
 class RedactionTest(unittest.TestCase):
+    @patch("foreman.redaction._PUBLIC_SHAS", new_callable=set)
+    @patch("foreman.redaction._TEST_VALUES", new_callable=set)
+    def test_only_exact_public_shas_escape_hex_entropy_redaction(self, _test_values, _public_shas):
+        public, allowed, test_value = (SYNTHETIC_HEX[offset:offset + 40] for offset in (0, 1, 2))
+        unknown = SYNTHETIC_HEX[3:43]
+        invalid = (public.upper(), public[:-1], public + "a")
+        register_public_shas([public, test_value, *invalid])
+        register_test_values([test_value])
+
+        self.assertEqual(redact(f"git diff {public} {allowed}", allow_shas=[allowed]), f"git diff {public} {allowed}")
+        self.assertEqual(redact(allowed), "[redacted:Hex High Entropy String]")
+        self.assertEqual(redact(unknown), "[redacted:Hex High Entropy String]")
+        self.assertEqual(redact(test_value, allow_shas=[test_value]), "[redacted:Test Value]")
+        for value in invalid:
+            with self.subTest(value=value):
+                self.assertEqual(redact(value, allow_shas=[value]), "[redacted:Hex High Entropy String]")
+
+    @patch("foreman.redaction._PUBLIC_SHAS", new_callable=set)
+    def test_allowing_a_sha_does_not_bypass_other_detectors(self, _public_shas):
+        register_public_shas([SYNTHETIC_SHA, SYNTHETIC_GITHUB])
+        self.assertEqual(redact(f'password="{SYNTHETIC_SHA}"'), 'password="[redacted:Secret Keyword]"')
+        token = f"ghp_{SYNTHETIC_SHA}"
+        self.assertEqual(redact(token, allow_shas=[SYNTHETIC_SHA, token]), "[redacted:GitHub Token]")
+        block = f"-----BEGIN PRIVATE KEY-----\n{SYNTHETIC_SHA}\n-----END PRIVATE KEY-----"
+        self.assertEqual(redact(block, allow_shas=[SYNTHETIC_SHA, block]), "[redacted:Private Key]")
+
     def test_a_registered_test_value_is_removed_exactly_from_every_later_text_line_by_line(self):
         """DQ4: each test value the run supplied, matched as written, which no pattern would find, and each line of one that
         spans lines, because check output is redacted as it streams, one line at a time."""
