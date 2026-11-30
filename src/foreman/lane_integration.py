@@ -9,8 +9,10 @@ from foreman.lane_tree import assemble_tree, integration_sources
 from foreman.lane_workspace import visible_tests
 from foreman.lanes import LanePlan, pinned_lanes
 from foreman.outcomes import Halt, stopped
+from foreman.pr_explanation import combine_implementations
 from foreman.proof import digest, weakened
 from foreman.publication import commit_message
+from foreman.stage_output import ImplementOutput
 from foreman.state import ChecksState, DeliveryState, DeliveryUpdate
 from foreman.workspace import ImplementationRejected, LiveWorkspace, Workspace, ended
 
@@ -126,10 +128,20 @@ def commit_integration(state: DeliveryState, run: "StageRun") -> DeliveryUpdate:
         observed = workspace.inspect()
     if not observed.clean or workspace.tree(observed.head) != checks.checked_tree or not workspace.committed(parents, message):
         return stopped(Halt.dirty_worktree, "HEAD differs from the expected checked integration commit. It is preserved.")
-    contributors = list(dict.fromkeys(
-        name for row in state.get("attempts", []) if row["stage"] == "implement" and row.get("slice_issue") is not None
-        and row["outcome"] == "ran" and (name := row["model"]) is not None
-    ))
+    builders = [row for row in state.get("attempts", []) if row["stage"] == "implement" and row.get("slice_issue") is not None
+                and row["outcome"] == "ran"]
+    contributors = list(dict.fromkeys(row["model"] for row in builders if row["model"] is not None))
+    attempts = {row.get("slice_issue"): row.get("attempt_id") for row in builders}
+    journal = run.dispatch("implement", state, "").journal
+    implementations: list[str] = []
+    if journal is not None:
+        for lane in plan.lanes:
+            for item in lane.slices:
+                if attempt := attempts.get(item.issue):
+                    receipt = journal.read(attempt)
+                    if not isinstance(receipt, bool):
+                        implementations.append(ImplementOutput.model_validate(receipt.outcome.output).implementation)
     return {"work": work.model_copy(update={"head_sha": observed.head}),
             "models_used": {**state.get("models_used", {}), "implement": model}, "implement_models": contributors,
+            "implementation": combine_implementations(implementations),
             "checks": checks.model_copy(update={"verified_head": observed.head})}

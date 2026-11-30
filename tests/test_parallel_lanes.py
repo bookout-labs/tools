@@ -81,7 +81,7 @@ class WaveTest(TestCase):
         self.start = StartSettings(max_tokens=11, max_budget_usd="0.03", human_login="owner")
         self.dry = DryRun()
         self.run = StageRun(self.dry, self.dry, None, 3, Mock(), Mock(), start=self.start)
-        self.steps = LaneSteps(self.dispatch, self.advance)
+        self.steps = LaneSteps(self.dispatch, self.advance, Mock(side_effect=AssertionError("unexpected Prepare")))
 
     def dispatch(self, lane, caller, stage):
         workspace = self.workspaces[lane.id]
@@ -117,15 +117,20 @@ class WaveTest(TestCase):
 
     def test_cap_isolates_workers_and_settles_in_pinned_order(self):
         both = Barrier(2, timeout=5)
-        beta_saved = Event()
+        beta_returned = Event()
+        proofs = Barrier(2, timeout=5)
+        finished_lanes = []
         finish = self.journal.finish
         coordinator = get_ident()
 
         def finished(identity, receipt):
             self.assertEqual(get_ident(), coordinator)
             finish(identity, receipt)
-            if receipt.outcome.output["lane"] == "beta":
-                beta_saved.set()
+            finished_lanes.append(receipt.outcome.output["lane"])
+
+        def advance(lane, state, cursor, result):
+            proofs.wait()
+            return self.advance(lane, state, cursor, result)
 
         def worker(lane, projected):
             self.assertNotEqual(get_ident(), coordinator)
@@ -136,18 +141,22 @@ class WaveTest(TestCase):
             (workspace / "output").write_text(lane)
             both.wait()
             if lane == "alpha":
-                self.assertTrue(beta_saved.wait(5))
+                self.assertTrue(beta_returned.wait(5))
+            else:
+                beta_returned.set()
             return Outcome("ran", {"lane": lane}, usage=SCRIPTED_USAGE)
 
         self.worker = worker
+        self.steps = replace(self.steps, advance=advance)
         ready = self.prepare(self.state())
         self.assertEqual([(turn.lane, turn.call.reservation["work_allowance"], turn.call.reservation["dollar_allowance"])
                           for turn in ready["lane_build"].wave], [("alpha", 6, "0.02"), ("beta", 5, "0.01")])
         self.assertEqual(self.calls, [])
         with patch.object(self.journal, "finish", side_effect=finished), issue_lock("test/repo#7"):
             saved = self.execute(ready)
+        self.assertEqual(finished_lanes, ["alpha", "beta"])
         self.assertEqual([row["slice_issue"] for row in saved["attempts"]], [11, 12])
-        self.assertEqual(self.advanced, ["alpha", "beta"])
+        self.assertCountEqual(self.advanced, ["alpha", "beta"])
         self.assertEqual((self.root / "alpha/output").read_text(), "alpha")
         self.assertEqual((self.root / "beta/output").read_text(), "beta")
         self.assertFalse((self.root / "gamma").exists())
@@ -374,7 +383,7 @@ class WaveTest(TestCase):
             return advanced.model_copy(update={"checks": ChecksState(verify_failures=2),
                                                "halt": LaneHalt(code=Halt.failed_check_cap, detail="cap") if lane.id == "alpha" else None})
 
-        self.steps = LaneSteps(self.dispatch, fail)
+        self.steps = replace(self.steps, advance=fail)
         result = self.execute(self.prepare(self.state()))
         self.assertEqual(result["halt"], Halt.failed_check_cap)
         self.assertEqual(result["checks"].verify_failures, 4)
@@ -682,11 +691,21 @@ class IntegrationTest(TestCase):
         forge.body = f"large plan {drawing} plan.yaml\n\nBuild the parallel fixture."
         forge.settings["FOREMAN_MAX_TOKENS"] = "1000"
         script = ScriptHandler(slices=slices, reviews=["changes", "approve"])
+        first_setup = Barrier(2, timeout=20)
         first_calls = Barrier(2)
+        prepared = set()
+        prepare_container = LaneWorkspace.prepare_container
         completed = Event()
         invoked, verify_heads, opened, pushed = [], [], [], []
         attempts = {}
         interrupted = self.items[2].title
+
+        def prepare_together(workspace, **kwargs):
+            lane = workspace.branch.rsplit("/", 1)[-1]
+            if lane in {"alpha", "beta"} and lane not in prepared:
+                prepared.add(lane)
+                first_setup.wait()
+            prepare_container(workspace, **kwargs)
 
         def implement(item, stage, model, state, prompt):
             title = item.title
@@ -701,6 +720,9 @@ class IntegrationTest(TestCase):
             if item.files:
                 self.edit(item, root)
             output = script(stage, model, state, prompt)
+            output = replace(output, output={**output.output,
+                "implementation": f"### What changed and why\n\nBuilt {title}.\n\n"
+                                  f"### How you can check it\n\nTry the {title} example."})
             if not item.files:
                 output = replace(output, output={**output.output, "no_change": "The acceptance already holds on this parent."})
             if item == self.items[0]:
@@ -753,8 +775,10 @@ class IntegrationTest(TestCase):
         approval = re.search(r"approve [0-9a-f ]{146}", admitted["halt_detail"])[0]
         self.assertEqual(reply(admitted["halt_detail"], approval), [Accepted("wake", repo, 7)])
 
-        with self.assertRaisesRegex(RuntimeError, "worker interrupted"):
-            walk(wake=True)
+        with patch.object(LaneWorkspace, "prepare_container", prepare_together):
+            with self.assertRaisesRegex(RuntimeError, "worker interrupted"):
+                walk(wake=True)
+        self.assertEqual(prepared, {"alpha", "beta"})
         forge.settings["FOREMAN_MAX_TOKENS"] = "3000"
         forge.settings["FOREMAN_MAX_BUDGET_USD"] = "10"
         forge.ready_again(7)
@@ -807,6 +831,9 @@ class IntegrationTest(TestCase):
         self.assertEqual(len(opened), 1)
         self.assertEqual(opened[0][-1].splitlines()[:6], ["Closes #7", *(f"Closes #{child}" for child in gate["plan"].batch_issues)])
         self.assertIn("### What changed", opened[0][-1])
+        self.assertNotIn("The builder supplied no success or failure example", opened[0][-1])
+        for item in self.items:
+            self.assertIn(f"Try the {item.title} example.", opened[0][-1])
         children = dict(zip((item["title"] for item in gate["plan"].build_slices),
                             gate["plan"].batch_issues, strict=True))
         lane_build = gate["lane_build"]

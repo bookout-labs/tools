@@ -1,7 +1,7 @@
 """Select, execute and settle one checkpointed Implement batch."""
 
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -29,6 +29,7 @@ from foreman.worker import WorkerResult
 class LaneSteps:
     dispatch: Callable[[BuildLane, DeliveryState, DispatchStage], DispatchRun]
     advance: Callable[[BuildLane, DeliveryState, LaneCursor, DispatchResult | None], LaneCursor]
+    prepare: Callable[[BuildLane, DeliveryState, LaneCursor], Callable[[], LaneCursor]]
 
 
 def lane_state(state: DeliveryState, lane: BuildLane, cursor: LaneCursor) -> DeliveryState:
@@ -234,92 +235,104 @@ def run_wave(state: DeliveryState, run: StageRun, plan: LanePlan, steps: LaneSte
                     launches[lane] = launch
                 else:
                     results[lane] = {**launch}
-    unpaid = [turn for turn in build.wave if turn.call is None and turn.step in {"edit", "mutate"} and not boundary]
-    checked: dict[str, Future[LaneCursor]] = {}
     if results:
         launches.clear()
-    if launches or unpaid:
-        if launches:
-            run.rewrite(state, None)
-        with ThreadPoolExecutor(max_workers=len(launches) + len(unpaid)) as pool:
-            for turn in unpaid:
-                lane, cursor = lanes[turn.lane], cursors[turn.lane]
-                local = lane_state(state, lane, cursor)
-                checked[lane.id] = pool.submit(copy_context().run, steps.advance, lane, local, cursor, None)
-            pending: dict[Future[WorkerResult], str] = {}
-            for lane, launch in launches.items():
-                call, dispatch, _, _ = calls[lane]
-                assert dispatch.journal is not None
-                dispatch.journal.send(call.reservation["id"])
-                pending[pool.submit(copy_context().run, launch)] = lane
-            errors: list[Exception] = []
-            for task in as_completed(pending):
-                lane = pending[task]
-                call, dispatch, inputs, _ = calls[lane]
-                assert dispatch.journal is not None
-                try:
-                    evidence = task.result()
-                except Exception as exc:
-                    errors.append(exc)
-                    continue
-                dispatch.journal.finish(call.reservation["id"], evidence)
-                calls[lane] = call, dispatch, inputs, evidence
-            if errors:
-                raise errors[0]
+    if launches:
+        run.rewrite(state, None)
     charges: list[AttemptRecord] = []
     failures = state["checks"].verify_failures
-    for turn in build.wave:
-        lane, cursor = lanes[turn.lane], cursors[turn.lane]
-        local: DeliveryState = lane_state(state, lane, cursor)
-        result = results.get(lane.id)
-        if turn.call is not None:
-            call, dispatch, inputs, evidence = calls[lane.id]
-            if evidence is not True:
-                caller: DeliveryState = {**inputs["caller"], "attempts": state.get("attempts", [])}
-                result = settle({**inputs, "caller": caller}, dispatch, call.reservation,
-                                evidence if isinstance(evidence, WorkerResult) else None)
-            if result is None:
+    with ThreadPoolExecutor(max_workers=len(build.wave)) as pool:
+        checked: dict[str, tuple[LaneCursor, Future[LaneCursor]]] = {}
+        for turn in build.wave:
+            if turn.call is None and turn.step in {"edit", "mutate"} and not boundary:
+                lane, cursor = lanes[turn.lane], cursors[turn.lane]
+                local = lane_state(state, lane, cursor)
+                checked[lane.id] = cursor, pool.submit(copy_context().run, steps.advance, lane, local, cursor, None)
+        pending: dict[str, Future[WorkerResult]] = {}
+        for lane, launch in launches.items():
+            call, dispatch, _, _ = calls[lane]
+            assert dispatch.journal is not None
+            dispatch.journal.send(call.reservation["id"])
+            pending[lane] = pool.submit(copy_context().run, launch)
+        errors: list[Exception] = []
+        for lane, task in pending.items():
+            call, dispatch, inputs, _ = calls[lane]
+            assert dispatch.journal is not None
+            try:
+                evidence = task.result()
+            except Exception as exc:
+                errors.append(exc)
                 continue
-            for record in result.get("attempts", []):
-                child = lane.slices[cursor.next.slice].issue
-                assert child is not None
-                record["slice_issue"] = child
-                charges.append(record)
-            continuation: DispatchContinuation = {
-                **call.dispatch, "index": result.get("index", call.dispatch.get("index", 0)),
-                "followup": result.get("followup", call.dispatch.get("followup")),
-                "fingerprint": result.get("fingerprint", call.reservation["fingerprint"]),
-                "sessions": result.get("sessions", call.dispatch.get("sessions", {})),
-            }
-            cursor = cursor.model_copy(update={"dispatch": continuation})
-            last = result.get("attempts", [])
-            if last and last[-1]["outcome"] in {"interrupted", "budget_exhausted"}:
-                if last[-1]["outcome"] == "interrupted":
-                    continuation["followup"] = None
-                    try:
-                        dispatch.workspace.remove_leftover_containers()
-                    except ContainerUnavailable:
-                        pass  # The next prepare retries cleanup before a paid call can start.
-                halt = _cap_halt(call, result, last[-1])
-                cursors[lane.id] = cursor.model_copy(update={"halt": None if _can_resume(halt, run.start) else halt,
-                                                             "builder_session": None if "session" in result else cursor.builder_session,
-                                                             "dispatch": continuation})
+            dispatch.journal.finish(call.reservation["id"], evidence)
+            calls[lane] = call, dispatch, inputs, evidence
+        if errors:
+            raise errors[0]
+        for turn in build.wave:
+            lane, cursor = lanes[turn.lane], cursors[turn.lane]
+            local: DeliveryState = lane_state(state, lane, cursor)
+            result = results.get(lane.id)
+            if turn.call is not None:
+                call, dispatch, inputs, evidence = calls[lane.id]
+                if evidence is not True:
+                    caller: DeliveryState = {**inputs["caller"], "attempts": state.get("attempts", [])}
+                    result = settle({**inputs, "caller": caller}, dispatch, call.reservation,
+                                    evidence if isinstance(evidence, WorkerResult) else None)
+                if result is None:
+                    continue
+                for record in result.get("attempts", []):
+                    child = lane.slices[cursor.next.slice].issue
+                    assert child is not None
+                    record["slice_issue"] = child
+                    charges.append(record)
+                continuation: DispatchContinuation = {
+                    **call.dispatch, "index": result.get("index", call.dispatch.get("index", 0)),
+                    "followup": result.get("followup", call.dispatch.get("followup")),
+                    "fingerprint": result.get("fingerprint", call.reservation["fingerprint"]),
+                    "sessions": result.get("sessions", call.dispatch.get("sessions", {})),
+                }
+                cursor = cursor.model_copy(update={"dispatch": continuation})
+                last = result.get("attempts", [])
+                if last and last[-1]["outcome"] in {"interrupted", "budget_exhausted"}:
+                    if last[-1]["outcome"] == "interrupted":
+                        continuation["followup"] = None
+                        try:
+                            dispatch.workspace.remove_leftover_containers()
+                        except ContainerUnavailable:
+                            pass  # The next prepare retries cleanup before a paid call can start.
+                    halt = _cap_halt(call, result, last[-1])
+                    cursors[lane.id] = cursor.model_copy(update={"halt": None if _can_resume(halt, run.start) else halt,
+                                                                 "builder_session": None if "session" in result else cursor.builder_session,
+                                                                 "dispatch": continuation})
+                    continue
+                if "halt" in result:
+                    cursors[lane.id] = cursor.model_copy(update={"halt": LaneHalt(code=result["halt"], detail=result.get("detail", "Dispatch could not start the call."))})
+                    continue
+                if "output" not in result:
+                    continue
+                dispatch_plan = call.dispatch.get("plan")
+                assert dispatch_plan is not None
+                result["plan"] = dispatch_plan
+            elif boundary:
+                if boundary.get("stop") != "cancelled" or turn.step not in {"commit", "publish"}:
+                    continue
+                local = {**local, "stop": "cancelled"}
+            if lane.id in checked:
                 continue
-            if "halt" in result:
-                cursors[lane.id] = cursor.model_copy(update={"halt": LaneHalt(code=result["halt"], detail=result.get("detail", "Dispatch could not start the call."))})
-                continue
-            if "output" not in result:
-                continue
-            dispatch_plan = call.dispatch.get("plan")
-            assert dispatch_plan is not None
-            result["plan"] = dispatch_plan
-        elif boundary:
-            if boundary.get("stop") != "cancelled" or turn.step not in {"commit", "publish"}:
-                continue
-            local = {**local, "stop": "cancelled"}
-        advanced = checked[lane.id].result() if lane.id in checked else steps.advance(lane, local, cursor, result)
-        failures += advanced.checks.verify_failures - cursor.checks.verify_failures
-        cursors[lane.id] = advanced
+            if turn.step == "prepare":
+                check = steps.prepare(lane, local, cursor)
+                checked[lane.id] = cursor, pool.submit(copy_context().run, check)
+            elif turn.step in {"tests", "edit"}:
+                checked[lane.id] = cursor, pool.submit(copy_context().run, steps.advance, lane, local, cursor, result)
+            else:
+                advanced = steps.advance(lane, local, cursor, result)
+                failures += advanced.checks.verify_failures - cursor.checks.verify_failures
+                cursors[lane.id] = advanced
+        for turn in build.wave:
+            if pending_check := checked.get(turn.lane):
+                cursor, task = pending_check
+                advanced = task.result()
+                failures += advanced.checks.verify_failures - cursor.checks.verify_failures
+                cursors[turn.lane] = advanced
     build = build.model_copy(update={"cursors": cursors, "wave": []})
     base = state["run"].base_sha
     baseline = state["checks"].base_tests

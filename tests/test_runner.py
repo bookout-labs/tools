@@ -2584,15 +2584,14 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
     def test_large_plan_legacy_and_explicit_single_lane_use_the_same_serial_route(self):
         from foreman.stage_output import LARGE_PLAN_TRACE
 
-        third = {**EMPTY_SLICE, "title": "Document items"}
-        children = (101, 102, 103)
-        for label, index in (
-            ("legacy", {}),
-            ("one", {"lanes": [{"id": "serial", "slices": [BUILDER["title"], CONSUMER["title"], third["title"]]}]}),
+        slices = [{**EMPTY_SLICE, "title": title} for title in ("One", "Two")]
+        for label, index, children in (
+            ("legacy", {}, (101, 102)),
+            ("one", {"lanes": [{"id": "serial", "slices": ["Two", "One"]}]}, (102, 101)),
         ):
             with self.subTest(index=label):
                 self.checkpoint = self.cwd.parent / f"serial-{label}.sqlite3"
-                workspace, draft = self.large_plan(slices=[CONSUMER, third, BUILDER], index_fields=index)
+                workspace, draft = self.large_plan(slices=slices, index_fields=index)
                 gate = self.walk([draft], workspace=workspace)
                 self.assertEqual(gate["stop"], "needs_human", gate.get("halt_detail"))
                 self.github.answer(self.question, re.search(r"approve [0-9a-f ]{146}", self.question)[0])

@@ -96,6 +96,10 @@ def assert_channels(test, values, expected, *, names=None):
         if names is not None and owner.name not in names:
             continue
         with test.subTest(owner=owner.name):
+            if owner.name == "lane_build":
+                test.assertEqual(owner.name in values, owner.name in expected)
+                if owner.name not in expected:
+                    continue
             test.assertIsInstance(values[owner.name], type(owner.value))
             test.assertEqual(values[owner.name], expected[owner.name])
 

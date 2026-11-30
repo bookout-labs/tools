@@ -221,6 +221,14 @@ def file_children(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             return observe()
         return observe_write(observe, lagging=lambda found: not found)
 
+    assignments = []
+    if batch and (selection := LargePlan.from_request(target.request)):
+        try:
+            assignments = selection.read(run.workspace, target.base_sha).get("lanes", [])
+        except InvalidOutput as exc:
+            return stopped(Halt.invalid_output, str(exc))
+        except WorkspaceError as exc:
+            return stopped(Halt.git_failed, str(exc))
     try:
         # The candidate lists slices in checked dependency order, so every blocker is filed before its dependents.
         for raw in plan.slices:
@@ -261,7 +269,12 @@ def file_children(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     if batch:
         rulings = [*history.rulings_for(*plan.slices), *answers]
         review = state["review"].model_copy(update={"settled_rulings": [ruling.record() for ruling in rulings]})
-        return {"plan": plan.model_copy(update={"batch_issues": list(numbers.values())}), "review": review}
+        slices = plan.slices
+        if len(assignments) == 1:
+            by_title = {item["title"]: item for item in slices}
+            slices = [by_title[title] for title in assignments[0].slices]
+        return {"plan": plan.model_copy(update={"slices": slices, "batch_issues": [numbers[item["title"]] for item in slices]}),
+                "review": review}
     return {"stop": "children_filed", "released": [f"{repo}#{number}" for number in released]}
 
 
