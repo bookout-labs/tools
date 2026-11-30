@@ -84,6 +84,7 @@ class StageRun:
     production_confirmation: ProductionConfirmation = no_production_confirmation
     resumed_step: StepResume | None = None
     merged_pr: int | None = None
+    for_lane: Callable[[str, str], "StageRun"] | None = None
 
     def compile(
         self, stage: str, graph: StateGraph[DeliveryState, None, StageInput, DeliveryState],

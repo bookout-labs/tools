@@ -3,8 +3,10 @@
 from collections.abc import Callable
 from html import escape
 from subprocess import TimeoutExpired
+import textwrap
 from typing import TYPE_CHECKING
 
+from foreman.config import family
 from foreman.finding import describe_weight
 from foreman.github import ForgeError, PublishedPullRequest, reread_git
 from foreman.github_http import observe_write
@@ -20,6 +22,15 @@ from foreman.workspace import Workspace, WorkspaceError, WorkState
 if TYPE_CHECKING:
     from foreman.state import DeliveryState, DeliveryUpdate
     from foreman.steps import StageRun
+
+
+COAUTHOR_EMAILS = {"gpt": "noreply@openai.com", "claude": "noreply@anthropic.com", "grok": "noreply@x.ai"}
+
+
+def commit_message(state: "DeliveryState", model: str) -> str:
+    title = redact(state['plan'].build_title(state['run'].request))
+    subject = f"{state['run'].issue or '<issue>'}: {' '.join(title.split())}"
+    return f"{textwrap.shorten(subject, width=72, placeholder='')}\n\nCo-Authored-By: {redact(model)} <{COAUTHOR_EMAILS[family(model)]}>"
 
 
 def publish_pr(state: "DeliveryState", run: "StageRun", references: list[str],

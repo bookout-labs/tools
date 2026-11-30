@@ -16,6 +16,7 @@ from foreman.contracts import Contract, InvalidOutput, Text
 
 if TYPE_CHECKING:
     from foreman.stage_output import SliceRecord
+    from foreman.state import DeliveryResult, DeliveryState
     from foreman.workspace import LargePlanIndex, Workspace
 
 
@@ -162,3 +163,15 @@ def resolve_lanes(index: "LargePlanIndex", slices: Sequence["SliceRecord"], work
             raise InvalidOutput(f"integration.generated_files path {path} must be a tracked regular file at {base}.")
     check_ownership(workspace, base, verify_skill, {**owners, **dict.fromkeys(generated, "integration")})
     return LanePlan(tuple(lanes), Integration(check, generated, regenerate))
+
+
+
+def pinned_lanes(workspace: "Workspace", state: "DeliveryState | DeliveryResult") -> LanePlan | None:
+    from foreman.workspace import LargePlan
+
+    plan, run = state["plan"], state["run"]
+    if not plan.batch_issues or (selection := LargePlan.from_request(run.request)) is None:
+        return None
+    index = selection.read(workspace, run.base_sha)
+    return resolve_lanes(index, plan.build_slices, workspace, run.base_sha, state["checks"].verify_skill,
+                         batch_issues=plan.batch_issues)

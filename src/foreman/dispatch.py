@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from functools import cached_property
 import operator
-from typing import Annotated, NotRequired, Protocol
+from typing import Annotated, NotRequired, Protocol, TypedDict
 from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
@@ -14,15 +14,16 @@ from langgraph.runtime import Runtime
 
 from foreman._raw import is_dict, is_list
 from foreman.adapters import Outcome, Session
-from foreman.budget import Remaining, budget_stop, cut_off, dollar_admission, dollar_detail, work_tokens
+from foreman.budget import Remaining, budget_stop, cut_off, dollar_admission, work_tokens
 from foreman.config import ModelDependencyMissing, ModelSpec
 from foreman.contracts import InvalidOutput as InvalidOutput
-from foreman.finding import apply_weights, reported_findings, weighing_prompt
+from foreman.dispatch_outcome import settle
+from foreman.finding import reported_findings, weighing_prompt
 from foreman.github import ForgeError, ReviewMoved
 from foreman.outcomes import Halt
 from foreman.redaction import redact
 from foreman.stage_output import (Attempt, AttemptRecord, AttemptUsage, DispatchContinuation, DispatchPlanRecord,
-                                  DispatchTarget, Followup, Reservation, spec_digest)
+                                  Reservation, spec_digest)
 from foreman.state import DeliveryState, StartSettings
 from foreman.stages import STAGES
 from foreman.usd import BudgetUsd, usd_text
@@ -39,17 +40,32 @@ class DispatchInput(DispatchContinuation):
     stage: str
 
 
-class DispatchResult(DispatchTarget, total=False):
+class DispatchResult(DispatchContinuation, total=False):
     attempts: Annotated[list[AttemptRecord], operator.add]
     output: dict[str, object]
     halt: Halt
     detail: str
     session: Session | None  # The native session of an accepted builder answer, which the builder keeps for the PR, or None to end it (D5).
-    sessions: dict[str, Session]  # The builder conversations its quota-stopped calls left on the current tree, by model, which a halt keeps (D5).
 
 
 class DispatchState(DispatchInput, DispatchResult):
     reservation: NotRequired[Reservation | None]
+
+
+class DispatchUpdate(DispatchResult, total=False):
+    reservation: Reservation | None
+
+
+class DispatchFailure(TypedDict):
+    halt: Halt
+    detail: str
+
+
+@dataclass(frozen=True)
+class DispatchQuote:
+    plan: DispatchPlanRecord
+    index: int
+    fingerprint: str
 
 
 @dataclass(frozen=True)
@@ -99,15 +115,17 @@ class DispatchRun:
             return {**self.plan, "resume": saved["session"]}
         return {**self.plan}
 
-    def launch(self, state: DispatchState, reservation: Reservation, model: ModelSpec) -> WorkerResult | dict[str, object]:
-        """Run the reserved call once, or return the halt that prevents it."""
+    def prepare_launch(self, state: DispatchState, reservation: Reservation,
+                       model: ModelSpec) -> Callable[[], WorkerResult] | DispatchFailure:
+        """Check a reservation before send and return the worker call without journal access."""
         stage, plan = state["stage"], state.get("plan")
         assert plan is not None
         try:
             if (saved := plan["target"]) and (current := self.plan["target"]) and (
                     saved["number"], saved["headRefOid"], saved["baseRefOid"]) != (current["number"], current["headRefOid"], current["baseRefOid"]):
                 raise ReviewMoved()
-            worker_plan: DispatchPlanRecord = {**self.resume(state, reservation, model), "budget_usd": reservation["dollar_allowance"]}
+            allowance = reservation["dollar_allowance"]
+            worker_plan: DispatchPlanRecord = {**self.resume(state, reservation, model), "budget_usd": allowance if allowance != "0" else None}
             worker_state, _ = STAGES[stage].project({**state["caller"], "dispatch_plan": worker_plan}, self.workspace)
             if reservation["fingerprint"] != self.fingerprint():
                 return {"halt": Halt.dirty_worktree, "detail": dirty_report(self.workspace.root, "The checkout differs from the tree saved on the reservation of a call never sent. Restore it to that tree, then add Ready.", ())}
@@ -117,14 +135,23 @@ class DispatchRun:
             raise
         except (ForgeError, WorkspaceError) as exc:
             return {"halt": Halt.git_failed, "detail": str(exc)}
+        def invoke() -> WorkerResult:
+            outcome = self.clean(self.handler(stage, model, worker_state, worker_plan.get("weigh") or worker_plan["instruction"]))
+            try:
+                fingerprint: str | None = self.fingerprint()
+            except WorkspaceError:
+                fingerprint = None
+            return WorkerResult(outcome, fingerprint)
+
+        return invoke
+
+    def launch(self, state: DispatchState, reservation: Reservation, model: ModelSpec) -> WorkerResult | DispatchFailure:
+        invoke = self.prepare_launch(state, reservation, model)
+        if not callable(invoke):
+            return invoke
         if self.journal is not None:
             self.journal.send(reservation["id"])
-        outcome = self.clean(self.handler(stage, model, worker_state, worker_plan.get("weigh") or worker_plan["instruction"]))
-        try:
-            fingerprint: str | None = self.fingerprint()
-        except WorkspaceError:
-            fingerprint = None
-        result = WorkerResult(outcome, fingerprint)
+        result = invoke()
         if self.journal is not None:
             self.journal.finish(reservation["id"], result)
         return result
@@ -156,109 +183,76 @@ class DispatchRun:
         return record
 
 
-def reserve(state: DispatchState, runtime: Runtime[DispatchRun]) -> dict[str, object]:
-    run, caller, stage = runtime.context, state["caller"], state["stage"]
-    attempts, limits, caps = caller.get("attempts", []) + state.get("attempts", []), caller["run"], run.start
-    charged = attempts[caps.budget_attempt_offset:]
+    def quote(self, state: DispatchState) -> DispatchQuote | DispatchFailure | None:
+        caller, stage = state["caller"], state["stage"]
+        attempts = caller.get("attempts", []) + state.get("attempts", [])
+        index = state.get("index", 0)
+        try:
+            plan = state.get("plan") or self.plan
+            if index >= len(plan["models"]):
+                return None if plan["models"] else {"halt": Halt.model_dependency_missing, "detail": f"No model is configured for {stage}. Fix models.toml."}
+            fingerprint = self.fingerprint()
+            # A checkout this dispatch or the attempt already owns continues as it is, worker commits included.
+            if self.edits and fingerprint not in (saved := {state.get("fingerprint"), self.owned} - {None, ""}):
+                worktree = self.workspace.inspect()
+                if detail := caller.get("work", WorkState()).misplaced(self.workspace.root, worktree):
+                    return {"halt": Halt.dirty_worktree, "detail": detail}
+                if not worktree.clean and not cut_off(attempts, stage):
+                    detail = "The worktree edits differ from the saved attempt." if saved else "Unowned edits exist before this attempt."
+                    return {"halt": Halt.dirty_worktree, "detail": detail}
+        except ModelDependencyMissing as exc:
+            return {"halt": Halt.model_dependency_missing, "detail": str(exc)}
+        except InvalidOutput as exc:
+            return {"halt": Halt.invalid_output, "detail": str(exc)}
+        except ReviewMoved:
+            raise
+        except (ForgeError, WorkspaceError) as exc:
+            return {"halt": Halt.git_failed, "detail": str(exc)}
+        return DispatchQuote(plan, index, fingerprint)
+
+
+    def reserve_share(self, state: DispatchState, plan: DispatchPlanRecord, index: int,
+                      fingerprint: str, tokens: int, budget: str) -> Reservation:
+        caller, model = state["caller"], plan["models"][index]
+        limits = caller["run"]
+        identity = spec_digest([uuid4().hex, limits.repo.lower(), limits.issue, state["stage"], limits.base_sha,
+                                caller["plan"].spec_candidate, plan["target"], str(self.workspace.root.resolve()),
+                                model, tokens, budget, fingerprint])
+        if self.journal is not None:
+            self.journal.reserve(identity)
+        return Reservation(id=identity, model=model, work_allowance=tokens, dollar_allowance=budget, fingerprint=fingerprint)
+
+
+def reserve(state: DispatchState, runtime: Runtime[DispatchRun]) -> DispatchUpdate:
+    run, caps = runtime.context, runtime.context.start
+    charged = (state["caller"].get("attempts", []) + state.get("attempts", []))[caps.budget_attempt_offset:]
     if detail := budget_stop(caps.max_tokens, caps.max_budget_usd, charged):
         return {"halt": Halt.budget_exceeded, "detail": detail}
-    index = state.get("index", 0)
-    try:
-        plan = state.get("plan") or run.plan
-        if index >= len(plan["models"]):
-            return {"reservation": None} if plan["models"] else {"halt": Halt.model_dependency_missing, "detail": f"No model is configured for {stage}. Fix models.toml."}
-        fingerprint = run.fingerprint()
-        # A checkout this dispatch or the attempt already owns continues as it is, worker commits included.
-        if run.edits and fingerprint not in (saved := {state.get("fingerprint"), run.owned} - {None, ""}):
-            worktree = run.workspace.inspect()
-            if detail := caller.get("work", WorkState()).misplaced(run.workspace.root, worktree):
-                return {"halt": Halt.dirty_worktree, "detail": detail}
-            if not worktree.clean and not cut_off(attempts, stage):
-                detail = "The worktree edits differ from the saved attempt." if saved else "Unowned edits exist before this attempt."
-                return {"halt": Halt.dirty_worktree, "detail": detail}
-    except ModelDependencyMissing as exc:
-        return {"halt": Halt.model_dependency_missing, "detail": str(exc)}
-    except InvalidOutput as exc:
-        return {"halt": Halt.invalid_output, "detail": str(exc)}
-    except ReviewMoved:
-        raise
-    except (ForgeError, WorkspaceError) as exc:
-        return {"halt": Halt.git_failed, "detail": str(exc)}
+    prepared = run.quote(state)
+    if prepared is None:
+        return {"reservation": None}
+    if not isinstance(prepared, DispatchQuote):
+        return {**prepared}
+    plan, index = prepared.plan, prepared.index
     assert (work := work_tokens(charged)) is not None
     dollars = dollar_admission(BudgetUsd(Decimal(caps.max_budget_usd)), charged)
-    assert isinstance(dollars, Remaining)  # budget_stop stopped every other admission.
-    budget = usd_text(BudgetUsd(dollars.usd))
-    model = plan["models"][index]
-    identity = spec_digest([uuid4().hex, limits.repo.lower(), limits.issue, stage, limits.base_sha,
-                            caller["plan"].spec_candidate, plan["target"], str(run.workspace.root.resolve()),
-                            model, caps.max_tokens - work, budget, fingerprint])
-    if run.journal is not None:
-        run.journal.reserve(identity)
-    return {"reservation": Reservation(id=identity, model=model, work_allowance=caps.max_tokens - work,
-                                       dollar_allowance=budget, fingerprint=fingerprint),
-            "index": index, "plan": plan}
+    assert isinstance(dollars, Remaining)
+    reservation = run.reserve_share(state, plan, index, prepared.fingerprint, caps.max_tokens - work,
+                                usd_text(BudgetUsd(dollars.usd)))
+    return {"reservation": reservation, "index": index, "plan": plan}
 
 
-def reconcile(state: DispatchState, runtime: Runtime[DispatchRun]) -> dict[str, object]:
-    stage, run, caps = state["stage"], runtime.context, runtime.context.start
+def reconcile(state: DispatchState, runtime: Runtime[DispatchRun]) -> DispatchUpdate:
+    run, stage = runtime.context, state["stage"]
     if (reservation := state.get("reservation")) is None:
-        # Every qualified model answered quota or has no CLI. Ready makes the call again; Foreman never waits for capacity.
         tried = "; ".join(a.get("detail") or "" for a in state.get("attempts", []) if a["outcome"] in {"quota", "cli_missing"})
         return {"halt": Halt.worker_unavailable, "detail": f"No qualified worker available for {stage}. {tried}".strip()}
-    model, plan = ModelSpec.parse(reservation["model"]), state.get("plan")
-    assert plan is not None
     evidence = run.journal.read(reservation["id"]) if run.journal is not None else True
     if evidence is True:
-        evidence = run.launch(state, reservation, model)
+        evidence = run.launch(state, reservation, ModelSpec.parse(reservation["model"]))
         if not isinstance(evidence, WorkerResult):
             return {**evidence, "reservation": None}
-    outcome = evidence.outcome if isinstance(evidence, WorkerResult) else None
-    record = run.charge(state, reservation, model, outcome)
-    # A returned call keeps the fingerprint of what the worker left, so even a halt hands the caller its edits.
-    returned = {"fingerprint": evidence.fingerprint} if isinstance(evidence, WorkerResult) and evidence.fingerprint is not None else {}
-    # Held sessions saw the reserved tree. A call that changed it ends them all, whatever it answered, and a cut-off builder call ends the builder's own (D5).
-    moved = returned.get("fingerprint", reservation["fingerprint"]) != reservation["fingerprint"]
-    held, ended = {} if moved else state.get("sessions", {}), {"session": None} if run.edits and not isinstance(evidence, WorkerResult) else {}
-    update: dict[str, object] = {"attempts": [record], "reservation": None, **returned, **ended, **({"sessions": held} if moved else {})}
-    if outcome and outcome.kind == "failed":  # Invalid output stays stopped, charged like any attempt.
-        return {**update, "halt": Halt.invalid_output, "detail": f"{stage} output from {model.name}: {outcome.detail}"}
-    attempts = (state["caller"].get("attempts", []) + state.get("attempts", []) + [record])[caps.budget_attempt_offset:]
-    if outcome and outcome.kind == "budget_exhausted":
-        parts = (f"{stage} {model.name} exhausted its dollar budget.", dollar_detail(caps.max_budget_usd, attempts),
-                 record.get("detail"), outcome.detail)
-        return {**update, "halt": Halt.budget_exceeded, "detail": " ".join(part for part in parts if part)}
-    turn = state.get("followup")
-    if not isinstance(evidence, WorkerResult) or outcome is None:
-        if detail := budget_stop(caps.max_tokens, caps.max_budget_usd, attempts):
-            return {**update, "halt": Halt.budget_exceeded, "detail": detail}
-        return {**update, "sessions": {}, "followup": None if turn and turn["session"] else turn}
-    try:
-        if evidence.fingerprint is None:
-            return {**update, "halt": Halt.git_failed, "detail": "Could not read the worker's resulting worktree."}
-        if evidence.fingerprint != run.fingerprint():
-            return {**update, "halt": Halt.dirty_worktree, "detail": "The worktree differs from the saved result."}
-        if outcome.kind in {"quota", "cli_missing"}:
-            sessions = dict(held)
-            if run.edits and not (turn and turn["session"]) and outcome.session:
-                sessions[model.name] = outcome.session
-            # A stopped continuation never resumes. The next model receives the original instruction.
-            return {**update, "index": state.get("index", 0) + 1, "sessions": sessions,
-                    "followup": {**turn, "session": None} if turn and isinstance(turn["answer"], str) else None}
-        original = turn["answer"] if turn and turn["session"] else None
-        output = apply_weights(stage, original, outcome.output) if isinstance(original, dict) else outcome.output
-        run.validate(plan, model.name, output)
-        if not isinstance(original, dict) and reported_findings(stage, output):
-            if outcome.session is None:
-                raise InvalidOutput("Findings were returned without a session to weigh them.")
-            return {**update, "followup": Followup(session=outcome.session, answer=output)}
-    except InvalidOutput as exc:
-        if turn is not None or not outcome.session:
-            return {**update, "halt": Halt.invalid_output, "detail": f"{stage} output from {model.name}: {exc}"}
-        sessions = {name: session for name, session in held.items() if name != model.name}
-        return {**update, "sessions": sessions, "followup": Followup(session=outcome.session, answer=str(exc))}
-    except WorkspaceError as exc:
-        return {**update, "halt": Halt.git_failed, "detail": str(exc)}
-    return {**update, "output": output, **({"session": outcome.session} if run.edits else {})}
+    return settle(state, run, reservation, evidence if isinstance(evidence, WorkerResult) else None)
 
 
 def compile_dispatch() -> CompiledStateGraph[DispatchState, DispatchRun, DispatchInput, DispatchResult]:

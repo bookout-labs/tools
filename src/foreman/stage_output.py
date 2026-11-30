@@ -229,6 +229,7 @@ class AttemptRecord(TypedDict):
     detail: NotRequired[str | None]
     provenance: NotRequired[ReviewSelectionRecord]
     attempt_id: NotRequired[str]
+    slice_issue: NotRequired[PositiveInt]
     work_charge: NotRequired[NonNegativeInt]
     dollar_charge: NotRequired[str]
 
@@ -247,7 +248,7 @@ class AttemptUsage(RecordContract[AttemptUsageRecord]):
 
 
 class Attempt(RecordContract[AttemptRecord]):
-    optional_record_fields: ClassVar[set[str]] = RecordContract.optional_record_fields | {"prompt_bytes", "native_usage", "detail"}
+    optional_record_fields: ClassVar[set[str]] = RecordContract.optional_record_fields | {"prompt_bytes", "native_usage", "detail", "slice_issue"}
 
     @classmethod
     @override
@@ -265,6 +266,7 @@ class Attempt(RecordContract[AttemptRecord]):
     detail: str | None = None
     provenance: ReviewSelection | None = None
     attempt_id: str | None = None
+    slice_issue: PositiveInt | None = None
     work_charge: NonNegativeInt | None = None
     dollar_charge: str | None = None
 
@@ -304,6 +306,7 @@ class DispatchTarget(TypedDict, total=False):
 class DispatchContinuation(DispatchTarget, total=False):
     index: int
     followup: Followup | None
+    sessions: dict[str, Session]
 
 
 class DispatchPlan(RecordContract[DispatchPlanRecord]):

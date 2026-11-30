@@ -3,7 +3,7 @@
 It holds only what Foreman's own code names or counts, so no text a CLI, a provider, a worker or a person wrote reaches it.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
 from importlib.metadata import version
 import re
@@ -30,6 +30,8 @@ class Running(NamedTuple):
     stage: str
     model: str
     methods: list[str]
+    lane: str | None = None
+    child: int | None = None
 
 
 # Writes the run report at a moment inside the run, from the state the run's checkpoint holds then.
@@ -80,7 +82,8 @@ def _row(cells: Sequence[str]) -> str:
 
 
 def run_report(state: DeliveryState | DeliveryResult, start: StartSettings | None, running: Running | None = None,
-               cut_off: CutOffCall | None = None, *, lane_heads: Sequence[tuple[int, str]] = ()) -> str:
+               cut_off: CutOffCall | None = None, *, lane_heads: Sequence[tuple[int, str, str]] = (),
+               lane_calls: Sequence[Running] = (), lane_by_child: Mapping[int, str] | None = None) -> str:
     """The report of the step under way, or of the step where the run stopped, which the run's steps end with. The caps are the
     run's saved start, and a call a stop cut off after it was sent shows as interrupted with unknown spend."""
     run, plan, checks, steps = state["run"], state["plan"], state["checks"], state.get("steps", [])
@@ -118,8 +121,7 @@ def run_report(state: DeliveryState | DeliveryResult, start: StartSettings | Non
         lines.append(f"Verify evidence: {evidence}")
     lines += [f"Released: {issue}" for issue in state.get("released", [])]
     repository = f"https://github.com/{run.repo}"
-    if lane_heads and (work := state.get("work")) is not None:
-        lines += [f"Lane head: #{child} on `{work.branch}` [{sha}]({repository}/commit/{sha})" for child, sha in lane_heads]
+    lines += [f"Lane head: #{child} on `{branch}` [{sha}]({repository}/commit/{sha})" for child, branch, sha in lane_heads]
     for escape in merge.escapes:
         name = ESCAPE_KINDS[escape.kind]
         if escape.kind == "revert" and merge.revert_issue is not None:
@@ -137,12 +139,20 @@ def run_report(state: DeliveryState | DeliveryResult, start: StartSettings | Non
         lines.append(f"Score: {score['scorer']} {score['label'] or 'unknown'}{model}. Scorer spend: {spend}, outside the run's budget.")
     table = [_row(COLUMNS), _row(["---"] * len(COLUMNS))]
     for attempt in attempts:
+        child = attempt.get("slice_issue")
         drawn_stage, _, drawn_step = STAGES[attempt["stage"]].step.partition(".")
+        if child is not None:
+            lane = (lane_by_child or {}).get(child)
+            drawn_step += f" ({lane} #{child})" if lane else f" (#{child})"
         table.append(_row([drawn_stage, drawn_step, attempt["model"] or "none",
                            _skills(attempt["stage"], attempt["methods"], pins, run.repo),
                            attempt["outcome"], _cell(work_tokens([attempt])), _dollars(attempt)]))
-    for call, cells in ((running, ["running", "", ""]), (cut_off and Running(**cut_off), ["interrupted", "unknown", "unknown"])):
+    live = [*lane_calls, *([running] if running else [])]
+    for call, cells in [*((call, ["running", "", ""]) for call in live),
+                        (cut_off and Running(**cut_off), ["interrupted", "unknown", "unknown"])]:
         if call:
             drawn_stage, _, drawn_step = STAGES[call.stage].step.partition(".")
+            if call.lane is not None:
+                drawn_step += f" ({call.lane} #{call.child})"
             table.append(_row([drawn_stage, drawn_step, call.model, _skills(call.stage, call.methods, pins, run.repo), *cells]))
     return "\n".join(["Run report", "", *lines, "", *table])

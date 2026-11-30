@@ -55,6 +55,13 @@ class VisibleTests:
     declarations: dict[str, str]
 
 
+@dataclass(frozen=True)
+class LaneProof:
+    item: "LaneSlice"
+    prior: VisibleTests
+    current: dict[str, str]
+
+
 def visible_tests(workspace: Workspace, parent: str, confirmed: Mapping[int, str], accepted_receipts: Mapping[int, str],
                   journal: "AttemptJournal") -> VisibleTests:
     """Read accepted writer evidence for confirmed slices contained in the attempt parent."""
@@ -137,17 +144,10 @@ class LaneWorkspace(LiveWorkspace):
         if confirmed_head is None or confirmed_head == initial_parent:
             return {}
         rows = self.slice_history(initial_parent, confirmed_head)
-        if not rows or len(rows) > len(lane.slices) or rows[-1][0] != confirmed_head:
+        count = len(rows)
+        if not 0 < count <= len(lane.slices) or rows[0][1] != initial_parent:
             raise ImplementationRejected(f"{confirmed_head} is outside the confirmed slice prefix of {self.branch}.")
-        checked: dict[int, str] = {}
-        parent = initial_parent
-        for (sha, parents, trailer), item in zip(rows, lane.slices):
-            child = item.issue
-            if child is None or parents != parent or trailer != f"#{child}":
-                raise ImplementationRejected(f"{sha} must have one parent {parent} and one Foreman-Slice: #{child} trailer.")
-            checked[child] = sha
-            parent = sha
-        return checked
+        return confirmed_heads(self, initial_parent, lane, count, confirmed_head)
 
     def _matches_slice(self, head: str, parent: str, tree: str, child: int) -> bool:
         return self.slice_history(parent, head) == [(head, parent, f"#{child}")] and self.tree(head) == tree
@@ -179,7 +179,8 @@ class LaneWorkspace(LiveWorkspace):
             raise UnrecognizedCheckout(dirty_report(self.root, "HEAD differs from the expected slice commit.", ()))
         return observed.head
 
-    def publish_slice(self, work: WorkState, item: "LaneSlice", checks: "ChecksState") -> "DeliveryUpdate":
+    def publish_slice(self, work: WorkState, item: "LaneSlice", checks: "ChecksState", *,
+                      recover_only: bool = False) -> "DeliveryUpdate":
         """Confirm the checked SHA on the owned ref, including adoption after a lost response."""
         child, head = item.issue, commit_sha(work.head_sha or "")
         assert child is not None
@@ -194,7 +195,11 @@ class LaneWorkspace(LiveWorkspace):
         except WorkspaceError as exc:
             return stopped(Halt.git_failed, str(exc))
         try:
-            self._publish_head(head, work.published_head, work.attempt_head)
+            if recover_only:
+                if reread_git(lambda: self.remote_head(self.branch)) != head:
+                    return {}
+            else:
+                self._publish_head(head, work.published_head, work.attempt_head)
         except WorkspaceError as exc:
             return stopped(Halt.publication_unreconciled, str(exc))
         return {"work": work.model_copy(update={"published_head": head})}
@@ -221,3 +226,18 @@ class LaneWorkspace(LiveWorkspace):
             remote = reread_git(read)
         if remote != head:
             raise WorkspaceError(f"Git could not confirm {head} on {self.branch}." + (f" {error}" if error else ""))
+
+
+def confirmed_heads(workspace: Workspace, base: str, lane: "BuildLane", count: int, head: str | None) -> dict[int, str]:
+    if count == 0:
+        return {}
+    assert head is not None
+    rows = workspace.slice_history(base, head)[-count:]
+    if len(rows) != count or rows[-1][0] != head:
+        raise ImplementationRejected(f"{head} does not contain the confirmed prefix for lane {lane.id}.")
+    result: dict[int, str] = {}
+    for (sha, parent, trailer), item in zip(rows, lane.slices):
+        if item.issue is None or commit_sha(parent) is None or trailer != f"#{item.issue}":
+            raise ImplementationRejected(f"{sha} is not the checked commit for {item.title} in lane {lane.id}.")
+        result[item.issue] = sha
+    return result

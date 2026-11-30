@@ -24,12 +24,16 @@ from foreman._raw import is_dict, is_list
 from foreman.accept import MergeRun, OpenRun
 from foreman.budget import reservation_with_known_charges
 from foreman.config import ModelSpec, SkillPin, load_config
+from foreman.contracts import InvalidOutput
 from foreman.outcomes import PAUSES, RELEASED_STOPS, Halt, RESUMABLE_HALTS
 from foreman.delivery import LiveRun, compile_delivery, halted, read_delivery_state, shape
+from foreman.lane_wave import resume_lane_build
+from foreman.lane_workspace import LaneWorkspace, confirmed_heads
+from foreman.lanes import LanePlan, pinned_lanes
 from foreman.readiness import Escape, MergeState, MergeWait
 from foreman.release import release
 from foreman.state import (ReviewState, PlanState, ChecksState, CutOffCall, RunState, StartSettings, SCHEMA_VERSION,
-                           DeliveryGraphState, DeliveryGraphUpdate, DeliveryResult, DeliveryState, DeliveryUpdate, checkpoint_serializer, pull_request_number,
+                           DeliveryGraphState, DeliveryGraphUpdate, DeliveryResult, DeliveryState, DeliveryUpdate, LaneBuild, checkpoint_serializer, pull_request_number,
                            readable, require_schema_version)
 from foreman.adapters import Outcome
 from foreman.dispatch import Handler
@@ -43,7 +47,7 @@ from foreman.slices import batch, prefix
 from foreman.status import Status, not_continued, refused, running, status_of, write_status
 from foreman.steps import SPEC_ENTRIES, STAGE_ENTRIES, TOO_LATE, StepResume, is_escape, read_stop, resumed, settle_cancellation
 from foreman.workspace import LargePlan, LiveWorkspace, Workspace, WorkState, WorkspaceError, commit_sha, lock_file
-from foreman.worker import AttemptJournal, worker_lock
+from foreman.worker import AttemptJournal, CliWorker, worker_lock
 
 _CHECKPOINT_STATE = TypeAdapter(DeliveryGraphState)
 _DELIVERY_UPDATE = TypeAdapter(DeliveryGraphUpdate)
@@ -99,18 +103,48 @@ class CallUnderWay(NamedTuple):
     reservation: str
 
 
-def call_under_way(snapshot: StateSnapshot) -> CallUnderWay | None:
-    """The run's state and its call under way, read from the checkpoint: the dispatch that saved a reservation and has
-    not recorded its result. Its caller holds the run's state and attempts as the dispatch began."""
+def _wave_calls(state: DeliveryState, plan: LanePlan | None = None) -> list[CallUnderWay]:
+    if (build := state.get("lane_build")) is None:
+        return []
+    lanes = {lane.id: lane for lane in plan.lanes} if plan else {}
+    found: list[CallUnderWay] = []
+    for turn in build.wave:
+        if (call := turn.call) is None:
+            continue
+        child = lanes[turn.lane].slices[build.cursors[turn.lane].next.slice].issue if turn.lane in lanes else None
+        dispatch_plan = call.dispatch.get("plan")
+        assert dispatch_plan is not None
+        found.append(CallUnderWay(state, Running(call.stage, call.reservation["model"], dispatch_plan["methods"],
+                                                turn.lane, child), call.reservation["id"]))
+    return found
+
+
+def _saved_wave(snapshot: StateSnapshot) -> DeliveryState | None:
     for task in snapshot.tasks:
-        if isinstance(task.state, StateSnapshot) and (found := call_under_way(task.state)) is not None:
+        if isinstance(task.state, StateSnapshot) and (found := _saved_wave(task.state)) is not None:
+            return found
+    if isinstance(build := snapshot.values.get("lane_build"), LaneBuild) and build.wave:
+        return cast(DeliveryState, snapshot.values)
+    return None
+
+
+def calls_under_way(snapshot: StateSnapshot, plan: LanePlan | None = None) -> list[CallUnderWay]:
+    """Enumerate each saved reservation, whether active in a wave or in a serial Dispatch."""
+    if (wave := _saved_wave(snapshot)) is not None:
+        return _wave_calls(wave, plan)
+    for task in snapshot.tasks:
+        if isinstance(task.state, StateSnapshot) and (found := calls_under_way(task.state, plan)):
             return found
     values: dict[str, Any] = snapshot.values
     if (reservation := values.get("reservation")) is None:
-        return None
+        return []
     caller: DeliveryState = values["caller"]
     state: DeliveryState = {**caller, "attempts": [*caller.get("attempts", []), *values.get("attempts", [])]}
-    return CallUnderWay(state, Running(values["stage"], reservation["model"], values["plan"]["methods"]), reservation["id"])
+    return [CallUnderWay(state, Running(values["stage"], reservation["model"], values["plan"]["methods"]), reservation["id"])]
+
+
+def call_under_way(snapshot: StateSnapshot) -> CallUnderWay | None:
+    return next(iter(calls_under_way(snapshot)), None)
 
 
 def call_left_running(checkpoint: Path, thread: str) -> bool:
@@ -118,8 +152,9 @@ def call_left_running(checkpoint: Path, thread: str) -> bool:
     run commands in the run's container (dispatch's lock item)."""
     with SqliteSaver.from_conn_string(str(checkpoint)) as saver, closing(sqlite3.connect(checkpoint)) as connection:
         saver.serde = checkpoint_serializer()
-        call = call_under_way(shape(saver).get_state({"configurable": {"thread_id": thread}}, subgraphs=True))
-        return call is not None and AttemptJournal(connection).read(call.reservation) is False
+        calls = calls_under_way(shape(saver).get_state({"configurable": {"thread_id": thread}}, subgraphs=True))
+        journal = AttemptJournal(connection)
+        return any(journal.read(call.reservation) is False for call in calls)
 
 
 def checkpoint_state(values: dict[str, object]) -> DeliveryGraphState | None:
@@ -545,11 +580,29 @@ def saved_run(checkpoint: Path, thread: str) -> SavedRun | None:
     return SavedRun(snapshot_result(saved), bool(saved.tasks) and not question, any(waits[1:]))
 
 
-def _reported_heads(workspace: Workspace, state: DeliveryState | DeliveryResult) -> list[tuple[int, str]]:
-    work = state.get("work")
-    if work is None:
+def _reported_heads(workspace: Workspace, state: DeliveryState | DeliveryResult,
+                    lanes: LanePlan | None = None) -> list[tuple[int, str, str]]:
+    if lanes is not None and (build := state.get("lane_build")) is not None:
+        found: dict[int, tuple[str, str]] = {}
+        for lane in lanes.lanes:
+            if (cursor := build.cursors.get(lane.id)) is not None:
+                for child, sha in confirmed_heads(workspace, state["run"].base_sha, lane, cursor.next.slice,
+                                                  cursor.work.published_head).items():
+                    found[child] = cursor.work.branch, sha
+        return [(child, *found[child]) for child in state["plan"].batch_issues if child in found]
+    if (work := state.get("work")) is None:
         return []
-    return prefix(workspace, state, work.published_head)
+    return [(child, work.branch, sha) for child, sha in prefix(workspace, state, work.published_head)]
+
+
+def _run_report(workspace: Workspace, state: DeliveryState | DeliveryResult, start: StartSettings | None,
+                call: Running | None = None, cut_off: CutOffCall | None = None,
+                wave: DeliveryState | None = None) -> str:
+    current = wave if wave is not None else cast(DeliveryState, state)
+    plan = pinned_lanes(workspace, current) if current.get("lane_build") is not None else None
+    by_child = {item.issue: lane.id for lane in plan.lanes for item in lane.slices if item.issue is not None} if plan else {}
+    return run_report(state, start, call, cut_off, lane_heads=_reported_heads(workspace, current, plan),
+                      lane_calls=[saved.running for saved in _wave_calls(current, plan)], lane_by_child=by_child)
 
 
 def _shown(result: DeliveryResult, saved: StateSnapshot, workspace: Workspace) -> Status | None:
@@ -560,8 +613,8 @@ def _shown(result: DeliveryResult, saved: StateSnapshot, workspace: Workspace) -
     status = status_of(result, last, prompt)
     if status is None or not result["run"].base_sha:
         return status
-    return replace(status, report=run_report(result, result.get("start"), cut_off=result.get("cut_off"),
-                                             lane_heads=_reported_heads(workspace, result)))
+    return replace(status, report=_run_report(workspace, result, result.get("start"), cut_off=result.get("cut_off"),
+                                              wave=_saved_wave(saved)))
 
 
 class Wake(NamedTuple):
@@ -606,6 +659,8 @@ def _wake(graph: Graph, config: RunnableConfig, saved: StateSnapshot, client: Fo
         # A gate-paused run reads its answer from these comments.
         return Wake(current if held == "halted" else None, comments=comments)
     if settled.get("stop"):
+        if _saved_wave(saved) is not None:
+            return Wake(None)
         cancelled: DeliveryGraphUpdate = {"stop": "cancelled", "halt": None, "halt_detail": "", "steps": values.get("steps", [])}
         if (call := call_under_way(saved)) is not None:
             cancelled["steps"] = call.state.get("steps", [])
@@ -690,8 +745,8 @@ def run_live_delivery(
             """Rewrite the admitted run's report at a moment inside the run, from the state its checkpoint holds then."""
             if state["run"].base_sha:
                 try:
-                    report_text = run_report(state, start, call, lane_heads=_reported_heads(run.workspace, state))
-                except WorkspaceError as exc:
+                    report_text = _run_report(run.workspace, state, start, call)
+                except (WorkspaceError, InvalidOutput) as exc:
                     log(f"status not written: {exc}")
                 else:
                     mirror(running(next(iter(state.get("steps", [])[-1:]), "").partition(".")[0], report_text))
@@ -703,7 +758,16 @@ def run_live_delivery(
             return dispatcher(node, model, state, instruction)
 
         journal = AttemptJournal(connection)
-        run = replace(run, journal=journal, rewrite=rewrite, greens=GreenChecks(connection), reverts=partial(recorded_revert, checkpoint), production_confirmation=partial(production_confirmation, checkpoint))
+
+        def lane_handler(workspace: LaneWorkspace) -> Handler:
+            if not isinstance(dispatcher, CliWorker):
+                return dispatcher
+            assert workspace.scratch is not None
+            return CliWorker(workspace.root, dispatcher.run, scratch_root=workspace.scratch, containers=workspace.container_route)
+
+        run = replace(run, journal=journal, rewrite=rewrite, greens=GreenChecks(connection),
+                      reverts=partial(recorded_revert, checkpoint), production_confirmation=partial(production_confirmation, checkpoint),
+                      lane_handler=run.lane_handler or lane_handler, lane_workspaces={})
         saved_run = RunState.model_validate(channels["run"]) if prior is not None else None
         delivery_config = load_config(model_orders=saved_run.model_orders if saved_run is not None else None)
         run_state = saved_run or RunState(
@@ -756,6 +820,8 @@ def run_live_delivery(
                     for node, raw in part["data"].items():
                         if not node.startswith("__") and raw is not None:
                             presentation.updates.append(_DELIVERY_UPDATE.validate_python(raw, strict=True))
+            for lane_workspace in run.lane_workspaces.values():
+                lane_workspace.remove_container()
 
         saved = _asked(graph, saver, config)
         if start is None:
@@ -875,6 +941,8 @@ def run_live_delivery(
             invoke(None, restart=(saved.config, {"plan": plan, "merge": saved_values.get("merge", MergeState()),
                                                 "steps": saved_values.get("steps", []), "halt": None, "halt_detail": "",
                                                 "stop": "none"}, "review"))
+        elif wake and _saved_wave(saved) is not None:
+            invoke(None)
         elif starting and (ready or saved.next or saved_values.get("halt") != Halt.budget_exceeded or not batch(saved_values)):
             assert start is not None
             update: dict[str, object] = {"start": start}
@@ -889,7 +957,13 @@ def run_live_delivery(
             if previous.values.get("halt") in RESUMABLE_HALTS:
                 stage = saved_stage(graph, config, previous)
                 assert stage is not None
-                resume_at, continuation = halted_step(graph, saver, previous, stage, thread)
+                lane_build = saved_values.get("lane_build")
+                lanes = pinned_lanes(run.workspace, saved_values) if lane_build is not None and stage == "implement" else None
+                if lane_build is not None and lanes is not None and any(
+                        lane_build.cursors[lane.id].next.slice < len(lane.slices) for lane in lanes.lanes):
+                    resume_at = "implement.prepare"
+                else:
+                    resume_at, continuation = halted_step(graph, saver, previous, stage, thread)
                 entry = SPEC_ENTRIES[saved_values["plan"].triage] if stage == "spec" else STAGE_ENTRIES[stage]
                 if resume_at == "merge.observe" and saved_values.get("halt") in RESUMABLE_HALTS:
                     # Reconcile an arm whose observation failed before carrying on with merge.
@@ -919,7 +993,9 @@ def run_live_delivery(
                 if not interrupted and not stop.get("stop"):
                     # Keep the halt until stream enters the blocked stage. Saving the offset here lets a crash recover both
                     # the scheduled stage and its original dispatch continuation.
-                    schedule = Command(goto=stage)
+                    scheduled: DeliveryGraphUpdate = {}
+                    if lane_build is not None and resume_at == "implement.prepare":
+                        scheduled["lane_build"] = resume_lane_build(lane_build, start)
                     if resume_at and saved_values.get("halt") == Halt.budget_exceeded and batch(saved_values):
                         caps, attempts = saved_values["start"], saved_values.get("attempts", [])
                         if reservation_with_known_charges(caps.max_tokens, caps.max_budget_usd,
@@ -927,11 +1003,11 @@ def run_live_delivery(
                             start = start.model_copy(update={"budget_attempt_offset": len(attempts)})
                             run = replace(run, start=start)
                             update["start"] = start
-                            schedule = Command(goto=stage, update={"start": start})
-                    restart = (saved.config, schedule, stage)
+                            scheduled["start"] = start
+                    restart = (saved.config, Command(goto=stage, update=scheduled or None), stage)
             if not stop.get("stop") and (restart is not None or interrupted):
                 # The interrupted step and any answer it took already live on the checkpoint.
-                if interrupted:
+                if interrupted and _saved_wave(saved) is None:
                     run.workspace.remove_leftover_containers()
                 taken = [value for _, channel, value in (prior.pending_writes or []) if channel == RESUME] if prior else []
                 invoke(Command(update=update, resume=taken[-1] if taken else None),
@@ -948,12 +1024,19 @@ def run_live_delivery(
         if early_result is None:
             try:
                 final_status = _shown(result, saved, run.workspace)
-            except WorkspaceError as exc:
+            except (WorkspaceError, InvalidOutput) as exc:
                 log(f"status not written: {exc}")
         if result.get("stop") in RELEASED_STOPS and early_result is None:
             # A finished run's clean checkout is removed. A halted run keeps its checkout as evidence.
             heads = {head for head in (result["run"].base_sha, result.get("work", WorkState()).published_head) if head}
             try:
+                if isinstance(run.workspace, LiveWorkspace) and (build := result.get("lane_build")) is not None:
+                    for lane, cursor in build.cursors.items():
+                        work = cursor.work
+                        if work.branch:
+                            parent_branch = work.branch.removeprefix("foreman-lanes/").removesuffix(f"/{lane}")
+                            LaneWorkspace(run.workspace, parent_branch, lane).release(
+                                {head for head in (work.attempt_head, work.published_head) if head})
                 if run.workspace.release(heads):
                     log(f"released {run.workspace.root}")
             except WorkspaceError as exc:

@@ -39,6 +39,11 @@ def active(workspace: "Workspace", state: "DeliveryState") -> int | None:
     children = batch(state)
     if not children:
         return None
+    from foreman.lane_workspace import LaneWorkspace
+
+    if isinstance(workspace, LaneWorkspace):
+        assert len(children) == 1
+        return children[0]
     work = state.get("work", WorkState())
     completed = len(prefix(workspace, state, work.attempt_head or work.published_head))
     return children[completed] if completed < len(children) else None

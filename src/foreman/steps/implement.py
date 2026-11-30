@@ -2,18 +2,17 @@
 
 from collections.abc import Callable
 import re
-import textwrap
 
 from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from foreman.check_output import CheckOutput, ReportUnreadable
-from foreman.config import family
-from foreman.dispatch import DISPATCH
+from foreman.dispatch import DISPATCH, DispatchResult
+from foreman.lane_workspace import LaneProof, slice_edit_problem
 from foreman.github import ForgeError
 from foreman.outcomes import Halt, stopped
 from foreman.proof import digest, needs_tests, protected_drift, recorded_batch_tests, red_proof, survived, weakened, weakened_paths
-from foreman.publication import publish_delivery
+from foreman.publication import commit_message, publish_delivery
 from foreman.redaction import redact
 from foreman.slices import active, batch, only, through
 from foreman.review_round import history
@@ -25,7 +24,6 @@ from foreman.workspace import (BaseMerge, ContainerUnavailable, ImplementationRe
 
 HALTS = [Halt.dirty_worktree, Halt.env_unavailable, Halt.git_failed, Halt.implementation_rejected, Halt.failed_check_cap,
          Halt.publish_failed, Halt.publication_model_missing, Halt.publication_unreconciled, Halt.base_check_failed, Halt.base_protected_changed]
-COAUTHOR_EMAILS = {"gpt": "noreply@openai.com", "claude": "noreply@anthropic.com", "grok": "noreply@x.ai"}
 VERDICTS = {"edit": ({"pass": "checked", "weakened": "checks_weakened"}, "check_failed"),
             "mutate": ({"survived": "mutation_survived"}, "mutations_caught")}
 def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
@@ -119,10 +117,11 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     return {"work": attempt, "checks": cleared}
 
 
-def tests(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
+def tests(state: DeliveryState, run: StageRun, *, receipt: DispatchResult | None = None,
+          lane: LaneProof | None = None) -> DeliveryUpdate:
     """A verifier-role worker writes acceptance tests, and plain code proves the check collects them and they fail (IM5)."""
     assert "work" in state
-    receipt = run.call(DISPATCH, "implement_tests", state)
+    receipt = receipt if receipt is not None else run.call(DISPATCH, "implement_tests", state)
     update = run.apply("implement_tests", state, receipt)
     if halt := update.get("halt"):
         return {**update, "stop": halt}
@@ -136,12 +135,14 @@ def tests(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         base = work.base_merge.head if work.base_merge else state["run"].base_sha
         child = active(workspace, state)
         weakness = weakened_paths(workspace, prior if child else checks, workspace.changed_files(base, workspace.tree(None)))
+        if lane:
+            weakness = slice_edit_problem(workspace, lane.item, work.attempt_head, workspace.tree(None), prior, lane.prior.paths)
         evidence = weakness
         if not weakness:
             try:
                 checked = workspace.check(base=state["run"].base_sha, log=output)
                 evidence = red_proof(workspace, state, checked, receipt["output"], run.dispatch("implement", state, "").journal,
-                                     child=child, log=run.check_log)
+                                     child=child, log=run.check_log, visible=lane.prior.declarations if lane else None)
             except ReportUnreadable as exc:
                 evidence = str(exc)
     except (ContainerUnavailable, WorkspaceError) as exc:
@@ -161,7 +162,8 @@ def tests(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     return {**update, "work": work, "checks": checks}
 
 
-def edit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
+def edit(state: DeliveryState, run: StageRun, *, receipt: DispatchResult | None = None,
+         lane: LaneProof | None = None) -> DeliveryUpdate:
     assert "work" in state
     work, checks = state["work"], state["checks"]
     workspace = run.workspace
@@ -174,13 +176,19 @@ def edit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     if not work.built or checks.verify in FAILED:
         try:
             # The builder's call finds the run's container, built again if a check ended at its limit removed it.
-            workspace.prepare_container(base=state["run"].base_sha, log=run.check_log)
+            if receipt is None:
+                workspace.prepare_container(base=state["run"].base_sha, log=run.check_log)
         except ContainerUnavailable as exc:
             return finish(stopped(Halt.env_unavailable, str(exc)))
         except WorkspaceError as exc:
             return finish(stopped(Halt.git_failed, str(exc)))
-        scope: list[object] = [state["run"].issue, work.attempt_head]
-        consulted, owned = run.consult(DISPATCH, "implement", state, lambda _: scope, owned=work.owned)
+        if receipt is not None:
+            consulted, owned = run.apply("implement", state, receipt), receipt.get("fingerprint", work.owned)
+            if consulted.get("human_question"):
+                return {**consulted, "work": work.model_copy(update={"owned": owned})}
+        else:
+            scope: list[object] = [state["run"].issue, work.attempt_head]
+            consulted, owned = run.consult(DISPATCH, "implement", state, lambda _: scope, owned=work.owned)
         update.update(consulted)
         checks = update.get("checks", checks)
         if update.get("stop") == "no_change":
@@ -204,7 +212,7 @@ def edit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             work = work.model_copy(update={"candidate": candidate})
         if candidate is None:
             candidate = workspace.reconcile(work.attempt_head, work.branch, work.base,
-                                            base=work.base_merge.head if work.base_merge else None)
+                                            base=work.attempt_head if lane else work.base_merge.head if work.base_merge else None)
             candidate = {"tree": workspace.tree(work.head_sha)} if work.head_sha else candidate
             if candidate is None:
                 # The builder returned edits that are gone, so a resumed edit asks the builder again.
@@ -215,9 +223,10 @@ def edit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         tree = workspace.tree(None)
         if tree != candidate["tree"]:
             return finish(stopped(Halt.dirty_worktree, "The edits changed after reconciliation. They are preserved."))
-        base = work.base_merge.head if work.base_merge else state["run"].base_sha
+        base = work.attempt_head if lane else work.base_merge.head if work.base_merge else state["run"].base_sha
         changed = workspace.changed_files(base, tree)
-        weakness = weakened_paths(workspace, checks, changed, state["plan"])
+        weakness = (slice_edit_problem(workspace, lane.item, work.attempt_head, tree, checks, lane.prior.paths)
+                    if lane else weakened_paths(workspace, checks, changed, state["plan"]))
         if not weakness and checks.verify == "pass" and checks.checked_tree == tree:
             return finish({})
         output = CheckOutput(run.check_log)
@@ -237,8 +246,9 @@ def edit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                 stable = workspace.tree(None) == tree
                 if exit_code == 0 and stable:
                     proof = through(state["plan"], active(workspace, state))
+                    declarations = lane.current if lane else recorded_batch_tests(state, dispatch.journal, proof)
                     weakness = weakened(workspace, checks, proof, changed, evidence,
-                                        recorded_batch_tests(state, dispatch.journal, proof))
+                                        declarations, lane.prior.declarations if lane else None)
             work = work.model_copy(update={"owned": before if stable else dispatch.fingerprint(checked)})
     except UnrecognizedCheckout as exc:
         return finish(stopped(Halt.dirty_worktree, str(exc)))
@@ -263,10 +273,10 @@ def edit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     return finish({})
 
 
-def mutate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
+def mutate(state: DeliveryState, run: StageRun, *, attempt_parent: str | None = None) -> DeliveryUpdate:
     """Plain code flips a capped sample of the checked tree's changed lines, and a mutation no test notices returns to edit (IM6)."""
     try:
-        checks = survived(run.workspace, state, output=CheckOutput(run.check_log))
+        checks = survived(run.workspace, state, output=CheckOutput(run.check_log), attempt_parent=attempt_parent)
     except (ContainerUnavailable, WorkspaceError) as exc:
         return stopped(Halt.env_unavailable if isinstance(exc, ContainerUnavailable) else Halt.git_failed, str(exc))
     if checks.verify == "survived" and checks.verify_failures >= run.max_rounds:
@@ -278,12 +288,10 @@ def mutate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
 def commit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     assert "work" in state
     work, checks = state["work"], state["checks"]
-    title = redact(state['plan'].build_title(state['run'].request))
-    subject = f"{state['run'].issue or '<issue>'}: {' '.join(title.split())}"
     model = state.get("models_used", {}).get("implement")
     if not model:
         return stopped(Halt.publication_model_missing, "Publication needs the implement model.")
-    message = f"{textwrap.shorten(subject, width=72, placeholder='')}\n\nCo-Authored-By: {redact(model)} <{COAUTHOR_EMAILS[family(model)]}>"
+    message = commit_message(state, model)
     workspace = run.workspace
     try:
         child = active(workspace, state)

@@ -1,7 +1,8 @@
 """The delivery graph. Edges live here. Models live in models.toml."""
 
 from uuid import uuid4
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -17,6 +18,7 @@ from foreman.contract import parse_contract
 from foreman.dry_run import DRY_CONTRACT, DryRun, ScriptHandler
 from foreman.dispatch import DispatchResult, DispatchRun, Handler
 from foreman.report import Rewrite, no_rewrite
+from foreman.lane_workspace import LaneWorkspace
 from foreman.doctor import DEFAULT_BUDGET_USD, DEFAULT_TOKEN_CAP, GreenChecks
 from foreman.github import ProductionConfirmation, Forge
 from foreman.skill_rules import SkillMissing, SkillSource, export_skills, stage_methods
@@ -30,7 +32,7 @@ from foreman.state import (BuilderSession, ReviewState, ChecksState, RunState, S
 from foreman.outcomes import Halt, halted
 from foreman.usd import BudgetUsd, usd_text
 from foreman.worker import AttemptJournal
-from foreman.workspace import WorkspaceError, CheckLog, Workspace
+from foreman.workspace import WorkspaceError, CheckLog, LiveWorkspace, Workspace
 
 GRAPH_NAME = "delivery"
 PACKAGE = Path(__file__).parent
@@ -59,6 +61,8 @@ class LiveRun:
     reverts: Reverts = no_reverts
     production_confirmation: ProductionConfirmation = no_production_confirmation
     merged_pr: int | None = None
+    lane_handler: Callable[[LaneWorkspace], Handler] | None = None
+    lane_workspaces: dict[tuple[str, str], LaneWorkspace] = field(default_factory=dict[tuple[str, str], LaneWorkspace])
 
 
 def run_tokens(attempts: list[AttemptRecord]) -> int:
@@ -118,11 +122,12 @@ def compile_delivery(
         review_state = state["review"]
         return {**state, "review": review_state.model_copy(update={"review_run_id": review_state.review_run_id or uuid4().hex})}
 
-    def dispatch_run(name: DispatchStage, state: DeliveryState, owned: str = "") -> DispatchRun:
+    def dispatch_run(name: DispatchStage, state: DeliveryState, owned: str = "", *,
+                     workspace: Workspace = run.workspace, handler: Handler = dispatcher) -> DispatchRun:
         def prepare_plan() -> DispatchPlanRecord:
             models = STAGES[name].models(name, state, config)
-            prepared = STAGES[name].prepare(state, run.workspace, run.forge)
-            methods_text, methods, read_roots = stage_methods(name, state, methods_root, run.workspace) if methods_root is not None else ("", [], [])
+            prepared = STAGES[name].prepare(state, workspace, run.forge)
+            methods_text, methods, read_roots = stage_methods(name, state, methods_root, workspace) if methods_root is not None else ("", [], [])
             # Every worker reads the related checkouts and none writes them.
             read_roots += [*(str(root) for root in prepared.read_roots), *(related.checkout for related in state.get("related", []))]
             instruction = prompts[name]
@@ -134,25 +139,27 @@ def compile_delivery(
 
         def validate(plan: DispatchPlanRecord, model: str, output: dict[str, object]) -> None:
             try:
-                answer(name, {**state, "dispatch_plan": plan}, model, output)
+                answer(name, {**state, "dispatch_plan": plan}, model, output, workspace=workspace)
             except InvalidSlicePlan:
                 pass  # A rejected candidate is a plan revision that spec counts, not an invalid answer to repair.
 
         assert run.start is not None
-        return DispatchRun(dispatcher, run.workspace, run.journal, config.pstack.commit, name == "implement", prepare_plan, validate,
+        return DispatchRun(handler, workspace, run.journal, config.pstack.commit,
+                           name == "implement" or (name == "implement_tests" and isinstance(workspace, LaneWorkspace)), prepare_plan, validate,
                            run.start, owned)
 
     def answer(name: DispatchStage, state: DeliveryState, model: str | None, output: dict[str, object],
-               attempt: AttemptRecord | None = None) -> DeliveryUpdate:
+               attempt: AttemptRecord | None = None, *, workspace: Workspace = run.workspace) -> DeliveryUpdate:
         """The stage's update for an answer, after its schema and the stage's own checks of it."""
         contract = STAGES[name].output
         assert contract is not None
-        _, citation_context = STAGES[name].project(state, run.workspace)
+        _, citation_context = STAGES[name].project(state, workspace)
         parsed = parse_output(contract, output, context=citation_context)
-        return stage_update(name, parsed, state, model, workspace=run.workspace,
+        return stage_update(name, parsed, state, model, workspace=workspace,
                             accepted_model=ModelSpec.parse(model) if model else None, config=config, attempt=attempt)
 
-    def apply(name: DispatchStage, state: DeliveryState, result: DispatchResult) -> DeliveryUpdate:
+    def apply(name: DispatchStage, state: DeliveryState, result: DispatchResult, *,
+              workspace: Workspace = run.workspace) -> DeliveryUpdate:
         # The nested graph owns the paid attempts and has already checked the answer. The stage applies a result once.
         attempts = result.get("attempts", [])
         stopped: DeliveryUpdate = {"attempts": attempts}
@@ -170,7 +177,7 @@ def compile_delivery(
         model = attempts[-1]["model"]
         state = {**state, "dispatch_plan": plan}
         try:
-            update = answer(name, state, model, result["output"], attempts[-1])
+            update = answer(name, state, model, result["output"], attempts[-1], workspace=workspace)
         except InvalidSlicePlan as exc:
             revision = spec_digest([state["run"].target(), result["output"]])
             return {**stopped, **reject_candidate(state["plan"], revision, str(exc), config.max_review_rounds, exc.reason)}
@@ -189,6 +196,23 @@ def compile_delivery(
         start=run.start, greens=run.greens, reverts=run.reverts, production_confirmation=run.production_confirmation,
         resumed_step=resumed_step, merged_pr=run.merged_pr)
 
+    def for_lane(branch: str, lane: str) -> StageRun:
+        assert isinstance(run.workspace, LiveWorkspace)
+        key = (branch, lane)
+        if key not in run.lane_workspaces:
+            run.lane_workspaces[key] = LaneWorkspace(run.workspace, branch, lane)
+        workspace = run.lane_workspaces[key]
+        handler = run.lane_handler(workspace) if run.lane_handler else dispatcher
+        def dispatch_lane(name: DispatchStage, state: DeliveryState, owned: str) -> DispatchRun:
+            return dispatch_run(name, state, owned, workspace=workspace, handler=handler)
+
+        def apply_lane(name: DispatchStage, state: DeliveryState, result: DispatchResult) -> DeliveryUpdate:
+            return apply(name, with_run_id(state), result, workspace=workspace)
+
+        return replace(stage, workspace=workspace, rewrite=no_rewrite, resumed_step=None,
+                       dispatch=dispatch_lane, apply=apply_lane)
+
+    stage = replace(stage, for_lane=for_lane)
     def outcome(state: DeliveryState, success: str) -> str:
         """The typed result a stage carries to the top router."""
         if state.get("halt") or state.get("stop") == "blocked":
