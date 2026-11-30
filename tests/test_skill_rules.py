@@ -5,15 +5,22 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+from pydantic import ValidationError
+
 from foreman.stages import STAGES
 from foreman.config import MATT_SKILLS_PIN, PSTACK_PIN
 from foreman.dry_run import DryRun
-from foreman.skill_rules import PACKAGE_SKILLS, export_skills, stage_methods
+from foreman.skill_rules import PACKAGE_SKILLS, SkillRule, export_skills, stage_methods
 from foreman.state import PlanState
 from skill_fixture import skill_fixture
 
 
 class SkillRulesTest(unittest.TestCase):
+    def test_stateful_is_rejected_as_a_skill_eligibility_condition(self):
+        with self.assertRaises(ValidationError) as rejected:
+            SkillRule.model_validate({"skill": {"path": "statechart/SKILL.md", "kind": "skill"}, "when": "stateful"})
+        self.assertEqual({error["loc"][0] for error in rejected.exception.errors()}, {"when"})
+
     def test_methods_load_whole_skill_files(self):
         """RE4: a pinned method is its whole file, with no line range."""
         with skill_fixture() as (config, scratch):
