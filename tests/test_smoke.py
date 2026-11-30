@@ -366,7 +366,7 @@ class RelatedServiceTest(unittest.TestCase):
         from container_double import HostContainers
         from foreman.container import Mount
         from foreman.workspace import LiveWorkspace
-        from publication_fixture import contract_text
+        from publication_fixture import contract_text, write_proof_launcher
         from foreman.contract import CONTRACT_PATH
 
         def git(cwd: Path, *args: str) -> str:
@@ -389,6 +389,7 @@ class RelatedServiceTest(unittest.TestCase):
         git(home, "init", "-qb", "main", str(target))
         (target / CONTRACT_PATH).parent.mkdir()
         (target / CONTRACT_PATH).write_bytes(contract_text(check, extra=f"related_repositories: [{{repository: Acme/Api, start: {json.dumps(start)}, health: {json.dumps(health)}, timeout_seconds: 10}}]\n"))
+        write_proof_launcher(target)
         git(target, "add", "--all")
         git(target, "commit", "-qm", "Base")
         base = git(target, "rev-parse", "HEAD")

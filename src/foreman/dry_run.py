@@ -337,6 +337,14 @@ class DryRun:
     def tracked_file(self, base: str, path: str) -> bytes | None:
         return LiveWorkspace(self.checkout).tracked_file("HEAD" if base == self.head else base, path) if self.checkout is not None else None
 
+    def verify_skill_tree(self, base: str, entry: str) -> dict[str, bool]:
+        return LiveWorkspace(self.checkout).verify_skill_tree("HEAD", entry) if self.checkout is not None else {}
+
+    def pin_verify_skill(self, base: str, entry: str) -> Path | None:
+        if self.checkout is not None and self.scratch is not None and self.tracked_path(base, entry) == "file":
+            return LiveWorkspace(self.checkout, scratch=self.scratch).pin_verify_skill("HEAD", entry)
+        return None
+
     def fetch_commit(self, revision: str) -> None:
         if self.checkout is None:
             raise WorkspaceError("A large-plan dry run needs the pinned drawing in its checkout.")

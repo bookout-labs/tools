@@ -4,7 +4,8 @@ Read the exact candidate, the originating issue and, as needed, the pinned targe
 repository checkouts. Keep repository and GitHub state read-only.
 
 1. Does the plan cover what the issue asks? Check that the slices belong in the target repository,
-   that any removed or renamed test is justified by the issue, and that any protected change has its own slice.
+   that any removed or renamed test is justified by the issue, and that each change under `.foreman/`, the pinned
+   verify skill directory or `.github/workflows`, and each protected change to an accepted test, has its own protected slice.
 2. Does any slice dictate code in place of behavior? Flag a prescribed edit, expression or function to write.
 3. Can each criterion be proven the way the plan says? Check the proof against the pinned files and
    any assumptions it relies on, including the reason given for a criterion marked not drivable.

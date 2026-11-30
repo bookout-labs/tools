@@ -23,7 +23,7 @@ from foreman.stage_output import (
     spec_digest,
 )
 from foreman.stages import check_assumptions, check_files, check_proofs, clean_slices, reject_candidate
-from foreman.state import DeliveryState, DeliveryUpdate
+from foreman.state import ChecksState, DeliveryState, DeliveryUpdate
 from foreman.steps import StageInput, StageRun, cancel, human_stop
 from foreman.workspace import LargePlan, WorkspaceError
 
@@ -65,6 +65,7 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return {}
     target = state["run"].target()
     repo, base = target["repo"], target["base"]
+    verify_skill = state.get("checks", ChecksState()).verify_skill
     supplied = plan.slice is not None and not plan.spec_gate
     pending = [plan.slice] if supplied and plan.slice is not None else plan.slices
     # A supplied slice carries its parent plan's assumptions, which are checked as a draft's are.
@@ -81,10 +82,10 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         check_assumptions(items, assumptions, state.get("related", []))
         if supplied and plan.issue_kind == "slice":
             # A filed slice's files are checked in the pinned tree, and it keeps its stored record. Admit owns its blockers.
-            check_files(items, run.workspace, base)
+            check_files(items, run.workspace, base, verify_skill)
             slices = pending
         else:
-            slices = clean_slices(items, run.workspace, base)
+            slices = clean_slices(items, run.workspace, base, verify_skill)
     except InvalidSlicePlan as exc:
         return reject_candidate(plan, spec_digest([target, plan.spec, plan.work_kind, pending, plan.assumptions]), str(exc),
                                 run.max_rounds, exc.reason)
@@ -97,7 +98,7 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             index = selection.read(run.workspace, base)
             indexed = run.workspace.tracked_file(selection.drawing, index["slices"])
             assert indexed is not None
-            expected = clean_slices(TypeAdapter(list[StoredSlice]).validate_python(yaml.safe_load(indexed)), run.workspace, base)
+            expected = clean_slices(TypeAdapter(list[StoredSlice]).validate_python(yaml.safe_load(indexed)), run.workspace, base, verify_skill)
         except (InvalidOutput, InvalidSlicePlan, UnicodeError, yaml.YAMLError, ValidationError) as exc:
             return stopped(Halt.invalid_output, f"Correct the slices in the pinned plan index: {exc}")
         except WorkspaceError as exc:

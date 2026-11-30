@@ -18,14 +18,14 @@ docs/graph/blueprint/prompts/implement.md:
       check command, which includes the accepted tests, and fix concrete failures
       within the allowance.
 
-      Never edit, delete or skip the accepted tests or an existing test, and never
-      change the check
+      Leave accepted tests and existing tests intact. A revert slice may delete the
+      tests its merge commit
 
-      command, CI workflows, the verify skill or the contract file, except the protected
-      files your slice
+      added. Leave `.foreman/` and the pinned verify skill directory intact except
+      for individual files
 
-      names. A revert slice may delete the tests its merge commit added. If the code
-      contradicts a fact the
+      named by a protected slice. Never change a CI workflow. If the code contradicts
+      a fact the
 
       plan states, do not build it. Ask a question that cites the plan fact and the
       code. On a first
@@ -64,10 +64,10 @@ docs/graph/blueprint/prompts/implement_tests.md:
       by test or contract,
 
       following the repository''s test conventions. Write only test and fixture files.
-      Do not edit source,
+      Leave source,
 
-      the check command, CI workflows, the verify skill or the contract file. A contract
-      criterion tests
+      `.foreman/`, the pinned verify skill directory and `.github/workflows/` untouched.
+      A contract criterion tests
 
       against the related repository''s real service, started as the contract says,
       or its recorded
@@ -251,11 +251,16 @@ docs/graph/blueprint/prompts/verify.md:
       contract starts. Write captures and scratch files to your attempt scratch, never
       to the
 
-      checkout. Follow the target repository''s verify skill to build and start the
-      app with test values
+      checkout. Follow the verify skill from the read-only copy Foreman supplies.
+      Open its recipes and helpers in
 
-      and test accounts. Use the named proof when it can run, including any real user
-      path it requires.
+      that copy. Use the published checkout for files outside the skill directory.
+      Build and start the app
+
+      with test values and test accounts, then drive each acceptance criterion through
+      the real user path.
+
+      Use the named proof when it can run.
 
       Use Foreman''s facts for the skill''s Git checks of the head and changed paths.
       Leave the skill''s Git check of

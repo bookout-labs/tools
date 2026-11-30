@@ -259,7 +259,7 @@
             "type": "string"
           },
           "kind": {
-            "description": "protected when the slice changes a protected file of the target contract: the check command, a CI workflow under .github/workflows, the verify skill, accepted tests or the contract file. Such a change is its own slice, and the feature slice that needs it depends on it. feature otherwise.",
+            "description": "protected when the slice changes a file under .foreman/, the pinned verify skill directory or .github/workflows, or changes an accepted test. Such a change has its own slice, which names each protected file it may change. The feature that needs it depends on that slice. Use feature otherwise.",
             "enum": [
               "feature",
               "protected"

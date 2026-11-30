@@ -29,7 +29,7 @@ def capture():
     captures = {}
     runs = [(kind, route, False) for kind in ("feature", "bug_fix", "refactoring", "perf_issue")
             for route in ("plan", "question")]
-    # Verify calls a worker only when the target checkout tracks a verify skill.
+    # Cover dispatch both with and without a pinned verify skill.
     for kind, route, skill in [*runs, ("feature", "plan", True)]:
         with verify_checkout() as checkout, TemporaryDirectory() as scratch_root:
             records = []
@@ -75,7 +75,7 @@ def capture():
                 "foreman.skill_rules.PACKAGE_SKILLS", Path("/LOCAL")), patch(
                 "foreman.delivery.PACKAGE", Path(__file__).resolve().parents[1] / "src/foreman"):
                 with patch("foreman.delivery.DryRun", side_effect=lambda **kwargs: DryRun(root=Path("/TARGET"), **kwargs)):
-                    result = run_delivery(dispatch, repo="Example/Engine", request="Change items", slice=None if route == "question" else item, scratch=Path("/FIXTURE"), skills=lambda *_: Path("/METHODS"),
+                    result = run_delivery(dispatch, repo="Example/Engine", request="Change items", slice=None if route == "question" else item, scratch=Path(scratch_root), skills=lambda *_: Path("/METHODS"),
                     checkout=checkout if skill else None)
             captures[f"{kind}/{route}" + ("/verify_skill" if skill else "")] = {"calls": records, "stop": result["stop"],
                 "attempts": [(a["stage"], a["model"], a["methods"]) for a in result["attempts"]]}

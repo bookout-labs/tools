@@ -9,7 +9,7 @@ from pathlib import Path
 import shlex
 from typing import ClassVar, Literal, TYPE_CHECKING, cast
 
-from foreman.contract import CONTRACT_PATH, parse_contract
+from foreman.contract import CONTRACT_PATH, parse_contract, protected
 from foreman.config import Config, ModelSpec, order_for, contributors_for, family
 from foreman.skill_rules import SkillMethod, SkillRule
 from foreman.outcomes import Halt, stopped
@@ -49,7 +49,7 @@ class Preparation:
     read_roots: tuple[Path, ...] = ()
 
 
-def check_files(raw: Sequence[StoredSlice], workspace: Workspace, base: str) -> None:
+def check_files(raw: Sequence[StoredSlice], workspace: Workspace, base: str, verify_skill: str = "") -> None:
     """A listed path names a tracked regular file at the pinned base, or is absent there when the slice adds it (rules.paths)."""
     for item in raw:
         for path in item.files:
@@ -58,6 +58,8 @@ def check_files(raw: Sequence[StoredSlice], workspace: Workspace, base: str) -> 
                 raise InvalidSlicePlan("file_path", f"{item.title} lists {path}, which is not a relative path without '.' or '..'.")
             if kind not in ("file", "absent"):
                 raise InvalidSlicePlan("file_path", f"{item.title} lists {path}, which is a {kind} at {base}, not a regular file.")
+            if item.kind == "feature" and protected(path, verify_skill):
+                raise InvalidSlicePlan("file_path", f"{item.title} lists the protected file {path}. Name it in its own protected slice.")
 
 
 def check_proofs(raw: Sequence[StoredSlice], work_kind: WorkKind | None) -> None:
@@ -96,11 +98,11 @@ def check_assumptions(items: Sequence[StoredSlice], assumptions: Sequence[Assump
                                        "related repository pinned for this run and the plan's assumption it proves.")
 
 
-def clean_slices(raw: Sequence[StoredSlice] | None, workspace: Workspace, base: str) -> list[SliceRecord]:
+def clean_slices(raw: Sequence[StoredSlice] | None, workspace: Workspace, base: str, verify_skill: str = "") -> list[SliceRecord]:
     """A candidate's slices in dependency order, each depending only on the titles of its siblings."""
     if not raw:
         raise InvalidOutput("slices: ready parent spec needs at least one slice")
-    check_files(raw, workspace, base)
+    check_files(raw, workspace, base, verify_skill)
     slices = {item.title: item for item in raw}
     if len(slices) != len(raw):
         raise InvalidSlicePlan("duplicate_title", "Slice titles must be unique.")

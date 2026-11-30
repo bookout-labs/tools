@@ -23,7 +23,7 @@ from foreman.finding import Weight, blocks
 from foreman.github import PullRequest, PullRequestRecord, ReviewReceipt
 from foreman.workspace import ReviewScopeRecord, repository_parts
 from foreman.contracts import InvalidOutput
-from foreman.contract import WORKFLOWS_PATH
+from foreman.contract import WORKFLOWS_PATH, under_directory
 
 
 TrimmedText = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"\S")]
@@ -400,9 +400,9 @@ class SliceContent(RecordContract[Record], Generic[Record, Kind]):
 
     title: TrimmedText = Field(description="Name the outcome.")
     kind: Kind = Field(description=(
-        "protected when the slice changes a protected file of the target contract: the check command, a CI workflow under "
-        ".github/workflows, the verify skill, accepted tests or the contract file. Such a change is its own slice, and the "
-        "feature slice that needs it depends on it. feature otherwise."))
+        "protected when the slice changes a file under .foreman/, the pinned verify skill directory or .github/workflows, "
+        "or changes an accepted test. Such a change has its own slice, which names each protected file it may change. "
+        "The feature that needs it depends on that slice. Use feature otherwise."))
     repository: TrimmedText | None = Field(default=None, description="Explicit slice repository as OWNER/NAME, or null to inherit the admitted repository.")
     stateful: bool = Field(description="Set true when the slice changes behavior across states or transitions.")
     criteria: list[Criterion] = Field(min_length=1, description="The slice's acceptance criteria, each with its proof.")
@@ -420,7 +420,7 @@ class SliceContent(RecordContract[Record], Generic[Record, Kind]):
     @property
     def ci_workflow(self) -> bool:
         """A protected slice that changes a CI workflow, which Foreman never builds (protected_rule)."""
-        return self.kind == "protected" and any(path.startswith(WORKFLOWS_PATH) for path in self.files)
+        return self.kind == "protected" and any(under_directory(path, WORKFLOWS_PATH) for path in self.files)
 
 
 class Slice(SliceContent[SliceRecord, SliceKind]):

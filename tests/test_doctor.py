@@ -2,6 +2,7 @@
 import tests
 
 import httpx
+import yaml
 
 from github_transport_fixture import patch_github
 
@@ -36,7 +37,7 @@ from foreman.steps import triage
 from foreman.check_output import CheckEvidence
 from foreman.workspace import DetachedContainer, LiveWorkspace
 from skill_fixture import fixture_skills
-from publication_fixture import SUBSCRIBED
+from publication_fixture import PROOF_LAUNCHER, PROOF_SCRIPT, SUBSCRIBED, proof_command
 from test_runner import FakeGitHub, FakeWorkspace
 
 SKILL = ".claude/skills/verify-web/SKILL.md"
@@ -74,6 +75,14 @@ secrets: [DATABASE_URL, AUTH0_SECRET]
 mutation: {{command: npx stryker run, sample_cap: 20}}
 production_check: {{command: ./confirm.sh, not_deployed_exit: 3, timeout_seconds: 900}}
 """
+
+
+def ready_contract(text):
+    terms = yaml.safe_load(text)
+    terms["check"] = proof_command(terms["check"])
+    for field in ("mutation", "production_check"):
+        terms[field]["command"] = proof_command(terms[field]["command"])
+    return yaml.safe_dump(terms)
 
 
 def git(root: Path, *args: str) -> str:
@@ -205,14 +214,14 @@ class AdmissionTest(unittest.TestCase):
         git(self.root, "init", "-q")
 
     def test_admission_reads_the_contract_at_the_pinned_base_whatever_the_branch_says(self):
-        base = commit(self.root, {CONTRACT_PATH: MINIMAL.replace("npm run check", "check-a"), SKILL: "# Verify\n"})
+        base = commit(self.root, {CONTRACT_PATH: ready_contract(MINIMAL.replace("npm run check", "check-a")), PROOF_LAUNCHER: PROOF_SCRIPT, SKILL: "# Verify\n"})
         git(self.root, "switch", "-qc", "8-items")
         commit(self.root, {CONTRACT_PATH: MINIMAL.replace("npm run check", "check-b")})
         workspace = Pinned(self.root, base)
         update = admit(workspace)
         self.assertNotIn("halt", update)
-        self.assertEqual(update["checks"], ChecksState(check="check-a", verify_skill=SKILL, test_report=["reports/junit.xml"],
-                                                       mutation="npx stryker run", sample_cap=20))
+        self.assertEqual(update["checks"], ChecksState(check=proof_command("check-a"), verify_skill=SKILL, test_report=["reports/junit.xml"],
+                                                       mutation=proof_command("npx stryker run"), sample_cap=20))
         self.assertEqual(update["run"].base_sha, base)
         # The contract is read after the base is pinned, at that base.
         self.assertEqual(workspace.calls[:2], ["pin_base", ("tracked_file", base, CONTRACT_PATH)])
@@ -243,6 +252,48 @@ class AdmissionTest(unittest.TestCase):
         for pinned in (base, git(self.root, "rev-parse", "HEAD")):
             with self.subTest(pinned=pinned), self.assertRaisesRegex(NotReady, "is not a tracked regular file"):
                 contract(LiveWorkspace(self.root), pinned)
+
+    def test_the_skill_requires_a_dedicated_directory_with_regular_files(self):
+        terms = ready_contract(MINIMAL)
+        base = commit(self.root, {CONTRACT_PATH: terms.replace(SKILL, "VERIFY.md"), "VERIFY.md": "# Verify\n"})
+        with self.assertRaisesRegex(NotReady, "dedicated directory"):
+            contract(LiveWorkspace(self.root), base)
+        commit(self.root, {CONTRACT_PATH: terms, SKILL: "# Verify\n", PROOF_LAUNCHER: PROOF_SCRIPT})
+        helper = (self.root / SKILL).parent / "linked.md"
+        helper.symlink_to(self.root / "VERIFY.md")
+        base = commit(self.root, {})
+        with self.assertRaisesRegex(NotReady, "linked.md, a tracked symlink"):
+            contract(LiveWorkspace(self.root), base)
+
+    def test_doctor_names_each_bad_command_path_and_accepts_quoted_literal_scripts(self):
+        valid = {
+            "check": "python './.foreman/check files.py'",
+            "mutation": {"command": "sh .foreman/run.sh", "sample_cap": 1},
+            "production_check": {"command": 'sh .foreman/run.sh "$1"', "not_deployed_exit": 3, "timeout_seconds": 60},
+        }
+        base = commit(self.root, {SKILL: "# Verify\n", PROOF_LAUNCHER: PROOF_SCRIPT, "check.sh": "",
+                                  ".foreman/check files.py": "", CONTRACT_PATH: yaml.safe_dump({**yaml.safe_load(MINIMAL), **valid})})
+        self.assertEqual(contract(LiveWorkspace(self.root), base).check, valid["check"])
+        (self.root / ".foreman/link").symlink_to("run.sh")
+        for field, command, hint in (
+            ("check", "sh .foreman/run.sh && sh ./check.sh", "./check.sh"),
+            ("mutation.command", "sh .foreman/link", ".foreman/link"),
+            ("production_check.command", 'sh "$LAUNCHER" "$1"', "no literal tracked script path"),
+            ("check", "sh '.foreman/run.sh", "invalid shell quoting"),
+        ):
+            with self.subTest(field=field, command=command):
+                terms = yaml.safe_load(yaml.safe_dump(valid))
+                key, separator, child = field.partition(".")
+                if separator:
+                    terms[key][child] = command
+                else:
+                    terms[key] = command
+                base = commit(self.root, {CONTRACT_PATH: yaml.safe_dump({**yaml.safe_load(MINIMAL), **terms})})
+                with self.assertRaises(NotReady) as raised:
+                    contract(LiveWorkspace(self.root), base)
+                self.assertIn(field, str(raised.exception))
+                self.assertIn(hint, str(raised.exception))
+                self.assertIn("commit the script under .foreman/", str(raised.exception))
 
     def test_the_tracked_file_reader_returns_content_only_for_a_tracked_regular_file(self):
         base = commit(self.root, {"a.txt": "one\n", "dir/b.txt": "two\n"})
@@ -289,10 +340,10 @@ class NotReadyRunTest(unittest.TestCase):
         self.assertEqual(github.label_calls, [])
         dispatch.assert_not_called()
         # Once the requirement is supplied, the next Ready starts a fresh admission.
-        workspace.base_files.update({CONTRACT_PATH: MINIMAL.encode(), SKILL: b"# Verify\n"})
+        workspace.base_files.update({CONTRACT_PATH: ready_contract(MINIMAL).encode(), SKILL: b"# Verify\n"})
         admitted = run_live_delivery(repo="Example/Engine", issue=8, checkpoint=checkpoint, dispatcher=ScriptHandler(triage="needs_human"),
                                      run=LiveRun(github, workspace, skills=fixture_skills))
-        self.assertEqual((admitted["stop"], admitted["checks"].check), ("needs_human", "npm run check"))
+        self.assertEqual((admitted["stop"], admitted["checks"].check), ("needs_human", proof_command("npm run check")))
 
 
 def remove(github: FakeGitHub, workspace: FakeWorkspace, requirement: str) -> None:
@@ -312,6 +363,9 @@ def remove(github: FakeGitHub, workspace: FakeWorkspace, requirement: str) -> No
             del workspace.base_files[CONTRACT_PATH]
         case 6:
             del workspace.base_files[SKILL]
+        case 7:
+            git(workspace.root, "rm", "--", PROOF_LAUNCHER)
+            commit(workspace.root, {})
 
 
 class QuickCheckTest(unittest.TestCase):
@@ -324,7 +378,8 @@ class QuickCheckTest(unittest.TestCase):
         ("Example/Engine has no Ready label", "create the Ready label in Example/Engine"),
         ("no single merge queue rule applies to Example/Engine's base branch main", "add a ruleset that targets main in Example/Engine"),
         (f"the contract file {CONTRACT_PATH} is not a tracked file", f"commit {CONTRACT_PATH} to the default branch"),
-        (f"the verify skill {SKILL} that the contract names is not a tracked regular file", f"commit the repository's verify skill at {SKILL}"),
+        (f"the verify skill {SKILL} that the contract names is not a tracked regular file", "Commit the entry point and its helpers as regular files"),
+        ("check has no literal tracked script path", "commit the script under .foreman/"),
     )
 
     def setUp(self):
@@ -340,7 +395,7 @@ class QuickCheckTest(unittest.TestCase):
                 result = run_live_delivery(repo="Example/Engine", issue=8, checkpoint=checkpoint, dispatcher=dispatch,
                                            run=LiveRun(github, workspace, skills=fixture_skills))
                 self.assertEqual(result["halt"], Halt.not_ready)
-                self.assertEqual(result.get("steps", []), ["triage.admit"] if requirement in QUICK[-2:] else [])
+                self.assertEqual(result.get("steps", []), ["triage.admit"] if requirement in QUICK[-3:] else [])
                 self.assertIn(f"Not ready: {missing}", result["halt_detail"])
                 self.assertIn(f"Fix: {fix}", result["halt_detail"])
                 self.assertIn(f"Not ready: {missing}", github.status[("Example/Engine", 8)])
@@ -473,7 +528,7 @@ class QuickCheckTest(unittest.TestCase):
 
     def test_the_command_prints_each_requirement_and_exits_non_zero_on_the_first_missing_one(self):
         git(self.root, "init", "-q")
-        base = commit(self.root, {CONTRACT_PATH: HOST_CONTRACT, SKILL: "# Verify\n"})
+        base = commit(self.root, {CONTRACT_PATH: ready_contract(HOST_CONTRACT), PROOF_LAUNCHER: PROOF_SCRIPT, SKILL: "# Verify\n"})
         store = self.root / "runs.sqlite3"
         self.enterContext(patch.dict(os.environ, {"FOREMAN_TEST_TOKEN": "fixture-token"}))
 
@@ -510,7 +565,8 @@ class FullCheckTest(unittest.TestCase):
         git(self.root, "init", "-q")
 
     def doctor(self, text, github=None):
-        base = commit(self.root, {CONTRACT_PATH: text, SKILL: "# Verify\n"})
+        text = ready_contract(text)
+        base = commit(self.root, {CONTRACT_PATH: text, PROOF_LAUNCHER: PROOF_SCRIPT, SKILL: "# Verify\n"})
         workspace, self.github = Pinned(self.root, base), github or FakeGitHub()
         with patch("foreman.cli.LiveWorkspace", return_value=workspace), \
                 contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
@@ -526,9 +582,9 @@ class FullCheckTest(unittest.TestCase):
         [(name, _)] = containers.created
         self.assertEqual((containers.specs[name].image, containers.specs[name].secrets), ("node:22", {"TOKEN": "fixture-token"}))
         self.assertEqual([ran.command for ran in containers.setups(name)][:3], ['printf %s "$TOKEN" > built', 'mkdir -p reports && touch reports/junit.xml',
-                                                                                    parse_contract(HOST_CONTRACT.encode()).check])
+                                                                                    proof_command(parse_contract(HOST_CONTRACT.encode()).check)])
         # The mutation command ran on the default branch with an empty sample.
-        self.assertIn("{\ncat >/dev/null\n} </dev/null", [ran.command for ran in containers.ran])
+        self.assertIn("{\n" + proof_command("cat >/dev/null") + "\n} </dev/null", [ran.command for ran in containers.ran])
         # The health command was asked until the app's start wrote its file, and the container is gone.
         self.assertGreater([ran.command for ran in containers.ran].count("test -f started"), 1)
         self.assertEqual(containers.stopped, [name])
@@ -551,20 +607,24 @@ class FullCheckTest(unittest.TestCase):
         self.assertTrue(lines[-1].startswith("Not ready: the check "))
 
     def test_each_failed_full_requirement_is_named_with_its_fix_and_records_nothing(self):
+        broken_check = HOST_CONTRACT.replace('= "$TOKEN"', '= other')
+        check = parse_contract(ready_contract(broken_check).encode()).check
+        mutation = proof_command("exit 6")
+        production = proof_command('test "$1" = other')
         cases = {
             SETUP: (HOST_CONTRACT.replace("printf %s", "exit 4; printf %s"), "Not ready: Setup command 'exit 4; printf %s \"$TOKEN\" > built' exited with 4",
                     f"Fix: correct the setup commands in {CONTRACT_PATH}"),
-            CHECK: (HOST_CONTRACT.replace('= "$TOKEN"', '= other'), "Not ready: the check 'test \"$(cat built)\" = other && echo \"<testsuite/>\" > reports/junit.xml' exited with 1 on the default branch",
-                    "Fix: make 'test \"$(cat built)\" = other && echo \"<testsuite/>\" > reports/junit.xml' pass on the default branch."),
+            CHECK: (broken_check, f"Not ready: the check {check!r} exited with 1 on the default branch",
+                    f"Fix: make {check!r} pass on the default branch."),
             MUTATION: (HOST_CONTRACT.replace("'cat >/dev/null'", "'exit 6'"),
-                       "Not ready: the mutation command 'exit 6' exited with 6 on the default branch",
-                       "Fix: make 'exit 6' exit 0 for an empty list on the default branch."),
+                       f"Not ready: the mutation command {mutation!r} exited with 6 on the default branch",
+                       f"Fix: make {mutation!r} exit 0 for an empty list on the default branch."),
             APP_START: (HOST_CONTRACT.replace("timeout_seconds: 30", "timeout_seconds: 1").replace("touch started", "true"),
                         "Not ready: the health command 'test -f started' did not answer within 1 seconds of 'sleep 1 && true'",
                         "Fix: make 'sleep 1 && true' start the app so 'test -f started' exits 0 within start.timeout_seconds."),
             PRODUCTION: (HOST_CONTRACT.replace('"$(git rev-parse HEAD)"', "other"),
-                         "Not ready: the production check 'test \"$1\" = other' exited with 1 against the default branch head",
-                         "Fix: make 'test \"$1\" = other' exit 0 or 3 for the default branch head."),
+                         f"Not ready: the production check {production!r} exited with 1 against the default branch head",
+                         f"Fix: make {production!r} exit 0 or 3 for the default branch head."),
         }
         for requirement, (text, missing, fix) in cases.items():
             with self.subTest(requirement):
@@ -601,8 +661,8 @@ class RelatedRepositoryCheckTest(unittest.TestCase):
         git(self.root, "init", "-q", str(self.target))
 
     def doctor(self, related, fails=()):
-        text = HOST_CONTRACT + f"related_repositories: {json.dumps(related)}\n"
-        base = commit(self.target, {CONTRACT_PATH: text, SKILL: "# Verify\n"})
+        text = ready_contract(HOST_CONTRACT + f"related_repositories: {json.dumps(related)}\n")
+        base = commit(self.target, {CONTRACT_PATH: text, PROOF_LAUNCHER: PROOF_SCRIPT, SKILL: "# Verify\n"})
         workspace = Pinned(self.target, base, clones=self.home / "clones", related=self.home / "related")
         run = workspace.containers.run
         # A start command in fails is one the container could not launch.
@@ -661,7 +721,7 @@ class FullCheckWorkspace(FakeWorkspace):
         self.built.append(commit)
         def run(command, seconds):
             return 3 if command in self.fails else 0
-        return contextlib.nullcontext(DetachedContainer(run, lambda: CheckEvidence(run("npm run check", 1800), {}, [])))
+        return contextlib.nullcontext(DetachedContainer(run, lambda: CheckEvidence(run(proof_command("npm run check"), 1800), {}, [])))
 
 
 class AdmissionFullCheckTest(unittest.TestCase):
@@ -695,15 +755,28 @@ class AdmissionFullCheckTest(unittest.TestCase):
         self.assertTrue(self.green(workspace))
 
     def test_a_failing_check_command_stops_not_ready_naming_the_check_and_no_run_or_paid_call_starts(self):
-        workspace = FullCheckWorkspace(self.root, fails={"npm run check"})
+        workspace = FullCheckWorkspace(self.root, fails={proof_command("npm run check")})
         dispatch = MagicMock(side_effect=AssertionError("not_ready makes no paid call"))
         result = self.admit(workspace, 8, dispatch)
         self.assertEqual((result["halt"], result["steps"]), (Halt.not_ready, ["triage.admit"]))
-        self.assertIn("Not ready: the check 'npm run check' exited with 3 on the default branch", result["halt_detail"])
-        self.assertIn("Fix: make 'npm run check' pass on the default branch.", result["halt_detail"])
+        self.assertIn(f"Not ready: the check {proof_command('npm run check')!r} exited with 3 on the default branch", result["halt_detail"])
+        self.assertIn(f"Fix: make {proof_command('npm run check')!r} pass on the default branch.", result["halt_detail"])
         dispatch.assert_not_called()
         self.assertIsNone(saved_workspace(self.checkpoint, issue_thread("Example/Engine", 8)))
         self.assertFalse(self.green(workspace))
+
+    def test_a_green_contract_record_does_not_allow_a_script_missing_at_the_new_pin(self):
+        workspace = FullCheckWorkspace(self.root)
+        self.assertEqual(self.admit(workspace, 8, ScriptHandler(triage="needs_human"))["stop"], "needs_human")
+        self.assertTrue(self.green(workspace))
+        git(self.root, "rm", "--", PROOF_LAUNCHER)
+        commit(self.root, {})
+        dispatch = MagicMock(side_effect=AssertionError("not_ready makes no paid call"))
+        result = self.admit(workspace, 9, dispatch)
+        self.assertEqual(result["halt"], Halt.not_ready)
+        self.assertIn("check has no literal tracked script path", result["halt_detail"])
+        self.assertEqual(len(workspace.built), 1)
+        dispatch.assert_not_called()
 
 
 class SetupPageTest(unittest.TestCase):

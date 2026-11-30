@@ -24,9 +24,10 @@ Never name a code edit, an expression or a function to write. Give each slice it
 list of files you expect it to touch. List each existing test a slice removes or renames, with the
 reason. List every fact the plan relies on outside the target
 checkout as an assumption, citing a tracked file in a related repository checkout at its pinned
-commit. If you cannot cite it, ask a grounded question instead. A plan that needs a change to the
-check command, CI workflows, the verify skill, accepted tests or the contract file puts that change
-in its own slice, filed as its own issue that the feature slice depends on. File a CI workflow slice
+commit. If you cannot cite it, ask a grounded question instead. A plan that changes a file under
+`.foreman/`, the pinned verify skill directory or `.github/workflows`, or changes an accepted test,
+puts that change in its own protected slice. Name the individual files. File the slice as its own
+issue and make the feature depend on it. File a CI workflow slice
 without Ready. Every other protected slice carries Ready and runs first. On revision, use the saved candidate,
 findings and settled rulings. Apply the admitted issue and relevant rulings by ID. Treat an
 explicit compatibility, release or interface decision in the admitted issue as settled. Quote
