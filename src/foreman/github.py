@@ -341,6 +341,13 @@ class ReviewReceipt(TypedDict):
     commit_id: str
 
 
+class PullApproval(BaseModel, strict=True):
+    headRefOid: str
+    baseRefOid: str
+    state: Literal["OPEN", "CLOSED", "MERGED"]
+    reviewDecision: Literal["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"] | None
+
+
 class PostedReview(BaseModel, strict=True):
     id: PositiveInt
     state: str
@@ -424,6 +431,7 @@ class Forge(Protocol):
     def review_target(self, repo: str, issue: int, branch: str, sha: str) -> PullRequest: ...
     def post_review(self, repo: str, target: PullRequest, body: str, comments: list[ReviewComment], *, marker: str) -> ReviewReceipt: ...
     def readiness(self, repo: str, issue: int, branch: str, sha: str, *, merged_pr: int | None = None) -> Observation: ...
+    def approved_for_merge(self, repo: str, number: int, head: str, base: str) -> bool: ...
     def reconcile_merge(self, receipt: MergeReceipt) -> MergeReceipt: ...
     def variables(self, repo: str) -> dict[str, str]: ...
     def app_installation(self, repo: str) -> AppInstallation: ...
@@ -1122,6 +1130,18 @@ class LiveForge:
         if any(c.state != "success" for c in effective):
             return observed("pending", "Wait for required checks, then resume.", effective)
         return observed("ready", "Eligible for merge arming.", effective)
+
+    def approved_for_merge(self, repo: str, number: int, head: str, base: str) -> bool:
+        owner, name = repo.split("/", 1)
+        query = """query pullApproval($owner:String!, $name:String!, $number:Int!) {
+          repository(owner:$owner, name:$name) { pullRequest(number:$number) {
+            headRefOid baseRefOid state reviewDecision
+          } }
+        }"""
+        approval = self._graphql(repo, PullApproval, query, {"owner": owner, "name": name, "number": number},
+                                 "repository", "pullRequest")
+        return ((approval.state, approval.headRefOid, approval.baseRefOid) == ("OPEN", head, base)
+                and approval.reviewDecision in (None, "APPROVED"))
 
     def arm_auto_merge(self, repo: str, issue: int, branch: str, sha: str, observation: Observation) -> MergeReceipt:
         try:

@@ -60,7 +60,7 @@ class SampleTest(unittest.TestCase):
         self.containers = HostContainers()
 
     def run_sample(self, command: str, cap: int, claims: dict[str, str] | None = None, findings=(), tests: tuple[str, ...] = ()):
-        (self.root / CONTRACT_PATH).write_bytes(contract_text(mutation=command, sample_cap=cap))
+        (self.root / CONTRACT_PATH).write_bytes(contract_text(mutation=command, sample_cap=cap, wrapped=False))
         git(self.root, "add", "--all")
         git(self.root, "commit", "-qm", "Contract")
         base = git(self.root, "rev-parse", "HEAD")
@@ -109,9 +109,9 @@ class SampleTest(unittest.TestCase):
 class MutationTest(PublicationFixture):
     def setUp(self):
         super().setUp()
-        (self.checkout / "mutate.sh").write_text(MUTATE)
-        (self.checkout / CONTRACT_PATH).write_bytes(contract_text(self.check, mutation="sh mutate.sh"))
-        self.git("add", "--", "mutate.sh", CONTRACT_PATH)
+        (self.checkout / ".foreman/mutate.sh").write_text(MUTATE)
+        (self.checkout / CONTRACT_PATH).write_bytes(contract_text(self.check_source, mutation="sh .foreman/mutate.sh"))
+        self.git("add", "--", ".foreman/mutate.sh", CONTRACT_PATH)
         self.git("commit", "-qm", "Mutation tool")
         self.git("push", "-q", "origin", self.base)
         self.calls: list[tuple[str, ChecksState]] = []

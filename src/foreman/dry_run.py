@@ -14,6 +14,7 @@ from foreman.check_output import CheckEvidence
 from foreman.config import ModelSpec
 from foreman.credentials import Subscription
 from foreman.doctor import EVENTS
+from foreman.skill_rules import git
 from foreman.stage_output import PlanState, DispatchPlan, SpecCheckOutput, StoredSlice, WorkKind
 from foreman.github import (
     BOT_LOGIN, CLOSE_MARKER, AppInstallation, Permission, PullRequest, PublishedPullRequest, Issue, IssueComment, LinkedIssue, IssueBlocker, ReviewComment, ReviewReceipt,
@@ -25,7 +26,7 @@ from foreman.review_context import ReviewContext, SCRIPTED_REVIEW_CONTEXT
 from foreman.review_round import PASS_LABELS
 from foreman.workspace import (
     WorkState, WorktreeState, ReviewDiff, ImplementationCandidate, LiveWorkspace, branch_command, commit_commands, push_command, CheckLog,
-    PathKind, DetachedContainer, RelatedCheckout, ReviewScope, repository_parts,
+    PathKind, DetachedContainer, RelatedCheckout, ReviewScope, WorkspaceError, repository_parts,
 )
 
 if TYPE_CHECKING:
@@ -160,6 +161,7 @@ class DryRun:
     links: dict[int, tuple[int, list[int]]] = field(default_factory=dict[int, tuple[int, list[int]]])
     # A target checkout whose HEAD stands in for the pinned base, so the stages read its tracked skills.
     checkout: Path | None = None
+    scratch: Path | None = None
 
     def prepare_container(self, *, base: str, log: CheckLog | None) -> None:
         pass
@@ -287,6 +289,9 @@ class DryRun:
             head=Ref(sha=sha, ref=branch), base=Ref(sha="<base>", ref=self.default_branch(repo)),
             mergeable=True, merge_commit_sha=None, mergeable_state="clean"), checks=[], outcome="ready", recovery="")
 
+    def approved_for_merge(self, repo: str, number: int, head: str, base: str) -> bool:
+        return True
+
     def arm_auto_merge(self, repo: str, issue: int, branch: str, sha: str, observation: Observation) -> None:
         return None
 
@@ -330,7 +335,20 @@ class DryRun:
         return []
 
     def tracked_file(self, base: str, path: str) -> bytes | None:
-        return LiveWorkspace(self.checkout).tracked_file("HEAD", path) if self.checkout is not None else None
+        return LiveWorkspace(self.checkout).tracked_file("HEAD" if base == self.head else base, path) if self.checkout is not None else None
+
+    def verify_skill_tree(self, base: str, entry: str) -> dict[str, bool]:
+        return LiveWorkspace(self.checkout).verify_skill_tree("HEAD", entry) if self.checkout is not None else {}
+
+    def pin_verify_skill(self, base: str, entry: str) -> Path | None:
+        if self.checkout is not None and self.scratch is not None and self.tracked_path(base, entry) == "file":
+            return LiveWorkspace(self.checkout, scratch=self.scratch).pin_verify_skill("HEAD", entry)
+        return None
+
+    def fetch_commit(self, revision: str) -> None:
+        if self.checkout is None:
+            raise WorkspaceError("A large-plan dry run needs the pinned drawing in its checkout.")
+        git(self.checkout, "rev-parse", "--verify", f"{revision}^{{commit}}")
 
     def contains_commit(self, base: str, commit: str) -> bool:
         return False

@@ -11,13 +11,12 @@ from langgraph.graph.state import CompiledStateGraph
 
 from foreman.check_output import CheckOutput, ReportUnreadable
 from foreman.config import family
-from foreman.contract import CONTRACT_PATH
 from foreman.dispatch import DISPATCH
 from foreman.finding import describe_weight
 from foreman.github import ForgeError, PublishedPullRequest, reread_git
 from foreman.github_http import observe_write
 from foreman.outcomes import Halt, stopped
-from foreman.proof import batch_tests, digest, needs_tests, recorded_batch_tests, rejected, survived, weakened
+from foreman.proof import batch_tests, digest, needs_tests, protected_drift, recorded_batch_tests, rejected, survived, weakened, weakened_paths
 from foreman.redaction import redact
 from foreman.review_round import history
 from foreman.spec_check import SpecHistory
@@ -54,7 +53,6 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             return stopped(Halt.dirty_worktree, "Unowned edits exist before this attempt.")
         title = redact(state["plan"].build_title(target.request))
         slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:60].rstrip("-") or "change"
-        # The run's id is minted at its first worker call and a new run starts without one, so no earlier run used this branch.
         run_id = state["review"].review_run_id
         assert run_id
         branch = work.branch or f"{target.issue or '<issue>'}-{slug}-{run_id[:8]}"
@@ -68,7 +66,6 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         if not work.branch and not work.repair_head and ready.head != target.base_sha:
             return stopped(Halt.git_failed, "The new build branch must start at the pinned base.")
         if checks.base_tests is None:
-            # The check runs once for the candidate at the pinned base, and its report is the base's report (:525).
             output = CheckOutput(run.check_log)
             checked = workspace.check(base=target.base_sha, log=output)
             if result := checked.exit:
@@ -84,8 +81,8 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         # A run keeps the contract it was admitted with, and the check runs at the base head before the merge starts, so
         # either stop leaves nothing half-merged.
         head = workspace.base_head(target.base_branch)
-        if workspace.tracked_file(target.base_sha, CONTRACT_PATH) != workspace.tracked_file(head, CONTRACT_PATH):
-            return stopped(Halt.base_protected_changed, f"The base head {head} changed {CONTRACT_PATH} from the pinned base "
+        if drift := protected_drift(workspace.changed_files(target.base_sha, head), checks, state["plan"]):
+            return stopped(Halt.base_protected_changed, f"The base head {head} changed {', '.join(drift)} from the pinned base "
                            f"{target.base_sha}. Nothing was merged.")
         output = CheckOutput(run.check_log)
         checked = workspace.check(base=target.base_sha, log=output, commit=head)
@@ -125,23 +122,28 @@ def tests(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     output = CheckOutput(run.check_log)
     checked = None
     try:
-        checked = workspace.check(base=state["run"].base_sha, log=output)
-        # The builder's call owns the tests the writer left, which it may not edit.
+        base = work.base_merge.head if work.base_merge else state["run"].base_sha
+        weakness = weakened_paths(workspace, checks, workspace.changed_files(base, workspace.tree(None)))
+        evidence = weakness
+        if not weakness:
+            assert checks.base_tests is not None
+            declarations = batch_tests(receipt["output"]) if state["plan"].batch_issues else None
+            try:
+                checked = workspace.check(base=state["run"].base_sha, log=output)
+                evidence = rejected(checks.base_tests, checked.report(), checks.test_report, declarations)
+            except ReportUnreadable as exc:
+                evidence = str(exc)
         work = work.model_copy(update={"owned": run.dispatch("implement", state, "").fingerprint()})
-        assert checks.base_tests is not None
-        declarations = batch_tests(receipt["output"]) if state["plan"].batch_issues else None
-        evidence = rejected(checks.base_tests, checked.report(), checks.test_report, declarations)
     except ContainerUnavailable as exc:
         return {**update, **stopped(Halt.env_unavailable, str(exc))}
     except WorkspaceError as exc:
         return {**update, **stopped(Halt.git_failed, str(exc))}
-    except ReportUnreadable as exc:
-        evidence = str(exc)
     if not evidence:
-        accepted = checks.model_copy(update={"accepted_digest": digest(workspace.root, checks.acceptance_tests), "failure_output": ""})
+        accepted = checks.model_copy(update={"accepted_digest": digest(workspace.root, checks.acceptance_tests), "verify": "", "failure_output": ""})
         return {**update, "work": work, "checks": accepted}
     ran = f"\n\nCheck {checks.check!r} {ended(checked.exit)} with the tests.\n\n{output.text}" if checked else ""
-    checks = checks.model_copy(update={"verify_failures": checks.verify_failures + 1, "failure_output": evidence + ran})
+    checks = checks.model_copy(update={"verify": "weakened" if weakness else "", "verify_failures": checks.verify_failures + 1,
+                                       "failure_output": evidence + ran})
     if checks.verify_failures >= run.max_rounds:
         detail = f"The acceptance tests were rejected {checks.verify_failures} times. {evidence}"
         return {**update, **stopped(Halt.failed_check_cap, detail), "work": work, "checks": checks}
@@ -191,26 +193,29 @@ def edit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         tree = workspace.tree(None)
         if tree != candidate["tree"]:
             return finish(stopped(Halt.dirty_worktree, "The edits changed after reconciliation. They are preserved."))
-        if checks.verify == "pass" and checks.checked_tree == tree:
+        base = work.base_merge.head if work.base_merge else state["run"].base_sha
+        changed = workspace.changed_files(base, tree)
+        weakness = weakened_paths(workspace, checks, changed, state["plan"])
+        if not weakness and checks.verify == "pass" and checks.checked_tree == tree:
             return finish({})
-        # A check command owns nothing in the checkout, so the attempt keeps the branch and head the check ran on.
-        checked = workspace.inspect()
-        dispatch = run.dispatch("implement", state, "")
-        before = dispatch.fingerprint(checked)
         output = CheckOutput(run.check_log)
-        try:
-            evidence = workspace.check(base=state["run"].base_sha, log=output)
-        except ReportUnreadable as exc:
-            result, exit_code, stable, weakness = None, None, True, str(exc)
-        else:
-            result = evidence.exit
-            exit_code = None if isinstance(result, TimedOut) else result
-            stable = workspace.tree(None) == tree
-            base = work.base_merge.head if work.base_merge else state["run"].base_sha
-            weakness = (weakened(workspace, checks, state["plan"], workspace.changed_files(base, tree), evidence,
-                                 recorded_batch_tests(state, dispatch.journal))
-                        if exit_code == 0 and stable else "")
-        work = work.model_copy(update={"owned": before if stable else dispatch.fingerprint(checked)})
+        result, exit_code, stable = None, None, True
+        if not weakness:
+            # A check command owns nothing in the checkout, so the attempt keeps the branch and head the check ran on.
+            checked = workspace.inspect()
+            dispatch = run.dispatch("implement", state, "")
+            before = dispatch.fingerprint(checked)
+            try:
+                evidence = workspace.check(base=state["run"].base_sha, log=output)
+            except ReportUnreadable as exc:
+                weakness = str(exc)
+            else:
+                result = evidence.exit
+                exit_code = None if isinstance(result, TimedOut) else result
+                stable = workspace.tree(None) == tree
+                if exit_code == 0 and stable:
+                    weakness = weakened(workspace, checks, state["plan"], changed, evidence, recorded_batch_tests(state, dispatch.journal))
+            work = work.model_copy(update={"owned": before if stable else dispatch.fingerprint(checked)})
     except UnrecognizedCheckout as exc:
         return finish(stopped(Halt.dirty_worktree, str(exc)))
     except ImplementationRejected as exc:

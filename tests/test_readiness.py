@@ -63,7 +63,7 @@ class ProductionWorkspace:
     def __init__(self, command="true", not_deployed_exit=3, timeout_seconds=60):
         self.root = Path(__file__).parent
         self.contract = contract_text(production=f"{{command: {json.dumps(command)}, not_deployed_exit: {not_deployed_exit}, "
-                                                 f"timeout_seconds: {timeout_seconds}}}")
+                                                 f"timeout_seconds: {timeout_seconds}}}", wrapped=False)
 
     def tracked_file(self, base, path):
         return self.contract

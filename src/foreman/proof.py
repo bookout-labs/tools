@@ -11,7 +11,7 @@ from typing_extensions import TypedDict
 
 from foreman.check_output import CheckEvidence, CheckOutput, ReportUnreadable, TestCases, TestReport, TestResult, canonical_test_id
 from foreman.container import ContainerUnavailable, TimedOut, ended
-from foreman.contract import WORKFLOWS_PATH, protected
+from foreman.contract import FOREMAN_DIRECTORY, WORKFLOWS_PATH, protected, under_directory
 from foreman.stage_output import AcceptanceTestsOutput, FindingRecord, SliceRecord, names_mutation
 
 if TYPE_CHECKING:
@@ -88,16 +88,33 @@ def digest(root: Path, paths: Sequence[str]) -> str:
     return hashed.hexdigest()
 
 
+def protected_drift(changed: Collection[str], checks: "ChecksState", plan: "PlanState") -> list[str]:
+    item = plan.slice
+    named = set(item["files"]) if item is not None and item["kind"] == "protected" else set[str]()
+    return sorted(path for path in changed if under_directory(path, FOREMAN_DIRECTORY)
+                  or (path in named and (protected(path, checks.verify_skill) or path in checks.acceptance_tests)))
+
+
+def weakened_paths(workspace: "Workspace", checks: "ChecksState", changed: Collection[str], plan: "PlanState | None" = None) -> str:
+    item = plan.slice if plan is not None else None
+    allowed = item["files"] if item is not None and item["kind"] == "protected" else []
+    lines = [f"{path} is a protected file" for path in sorted(changed)
+             if protected(path, checks.verify_skill)
+             and (path not in allowed or under_directory(path, WORKFLOWS_PATH))]
+    if checks.accepted_digest and digest(workspace.root, checks.acceptance_tests) != checks.accepted_digest:
+        lines.append(f"The accepted tests changed: {', '.join(sorted(checks.acceptance_tests))}")
+    return ("The candidate weakens the checks. Restore these before the build can publish:\n"
+            + "\n".join(f"- {line}" for line in lines)) if lines else ""
+
+
 def weakened(workspace: "Workspace", checks: "ChecksState", plan: "PlanState", changed: Collection[str], evidence: CheckEvidence,
              batch_tests: Mapping[str, str] | None = None) -> str:
     """The evidence that the candidate weakened the checks with its exact files, or an empty string (item 10, IM7).
 
-    A test ID in the base's report that the candidate's report omits or newly marks skipped, an edited accepted test and a
-    changed protected file each weaken them. A base test the slice lists as removed or renamed may be missing (F1). A slice
-    of kind protected may change the protected files it names, never a CI workflow. A slice of kind revert that changes only
-    files its merge commit changed may delete the tests that commit added (IM11)."""
+    A test ID the candidate's report omits or newly marks skipped weakens the checks. A base test the slice lists as
+    removed or renamed may be missing (F1). A revert that changes only files its merge commit changed may delete the tests
+    that commit added (IM11)."""
     assert checks.base_tests is not None  # Prepare kept the base's report.
-    root = workspace.root
     try:
         current = evidence.report()
     except ReportUnreadable as exc:
@@ -123,10 +140,6 @@ def weakened(workspace: "Workspace", checks: "ChecksState", plan: "PlanState", c
         lines += _batch_test_failures(declared, current, "passed")
     if lines and outside:
         lines.append(f"The revert changes files merge commit {sha} did not change, so it may not delete tests: {', '.join(outside)}")
-    if checks.accepted_digest and digest(root, checks.acceptance_tests) != checks.accepted_digest:
-        lines.append(f"The accepted tests changed: {', '.join(sorted(checks.acceptance_tests))}")
-    allowed = set(item["files"]) if item is not None and item["kind"] == "protected" else set[str]()
-    lines += [f"{path} is a protected file" for path in sorted(changed) if protected(path, checks.verify_skill) and (path not in allowed or path.startswith(WORKFLOWS_PATH))]
     return ("The candidate weakens the checks. Restore these before the build can publish:\n"
             + "\n".join(f"- {line}" for line in lines)) if lines else ""
 

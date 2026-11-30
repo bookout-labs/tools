@@ -10,11 +10,13 @@ from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
+import shlex
 import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+import yaml
 
 from foreman.adapters import NativeUsage, NativeUsageTokens, Outcome
 from foreman.config import load_config
@@ -69,16 +71,31 @@ CHECK = 'test -f items.txt || test -z "$(git status --porcelain)"'
 
 # The fixture's mutation tool reads the sample and reports no mutation, so every sampled mutation fails a test.
 MUTATION = "cat >/dev/null"
+PROOF_LAUNCHER = ".foreman/run.sh"
+PROOF_SCRIPT = "command=$1\nshift\nexec sh -c \"$command\" foreman \"$@\"\n"
+
+
+def proof_command(command):
+    return f'sh {PROOF_LAUNCHER} {shlex.quote(command)} "$@"'
+
+
+def write_proof_launcher(root):
+    script = Path(root) / PROOF_LAUNCHER
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(PROOF_SCRIPT)
 
 
 def contract_text(check="exit 0", *, setup=(), secrets=(), mutation=MUTATION, sample_cap=20, extra="",
-                  production="{command: 'true', not_deployed_exit: 3, timeout_seconds: 60}"):
+                  production="{command: 'true', not_deployed_exit: 3, timeout_seconds: 60}", wrapped=True):
     """A target repository's contract file naming the check, the verify skill, the container image, its setup commands, the
     secrets the app needs, the production check and the mutation tool."""
+    terms = yaml.safe_load(production)
+    if wrapped:
+        check, mutation, terms["command"] = map(proof_command, (check, mutation, terms["command"]))
     return (f"check: {json.dumps(check)}\nverify_skill: {VERIFY_SKILL_PATH}\ntest_report: {TEST_REPORT}\nimage: {IMAGE}\n"
             f"setup: {json.dumps(list(setup))}\n"
             f"secrets: {json.dumps(list(secrets))}\nstart: {{command: 'true', health: 'true', timeout_seconds: 60}}\n"
-            f"production_check: {production}\n"
+            f"production_check: {json.dumps(terms)}\n"
             f"mutation: {json.dumps({"command": mutation, "sample_cap": sample_cap})}\n{extra}").encode()
 
 
@@ -115,7 +132,7 @@ class PublicationFixture(unittest.TestCase):
         self.slice = EMPTY_SLICE
         # GitHub's view of the run's issue beyond its slice: who filed it, and a body that replaces the slice's.
         self.issue_view: dict[str, object] = {"user": {"login": "octocat"}}
-        self.check = check
+        self.check_source, self.check = check, proof_command(check)
         self.containers = HostContainers()
         root = Path(self.fixture.enter_context(TemporaryDirectory()))
         self.checkout = root / "checkout"
@@ -129,9 +146,10 @@ class PublicationFixture(unittest.TestCase):
         # The base carries the repository's contract file and the verify skill it names.
         (self.checkout / CONTRACT_PATH).parent.mkdir()
         (self.checkout / CONTRACT_PATH).write_bytes(contract_text(check))
+        write_proof_launcher(self.checkout)
         (self.checkout / VERIFY_SKILL_PATH).parent.mkdir(parents=True)
         (self.checkout / VERIFY_SKILL_PATH).write_text("# Verify the change\n")
-        self.git("add", "--", CONTRACT_PATH, VERIFY_SKILL_PATH)
+        self.git("add", "--", CONTRACT_PATH, PROOF_LAUNCHER, VERIFY_SKILL_PATH)
         self.git("commit", "-m", "Base")
         self.git("init", "--bare", str(self.remote))
         self.git("remote", "add", "origin", str(self.remote))
@@ -278,8 +296,10 @@ class PublicationFixture(unittest.TestCase):
     def set_contract(self, check=None, **terms):
         """The base's contract with these terms and the fixture's check, or this one, committed and pushed before the run pins
         the base."""
-        self.check = check or self.check
-        (self.checkout / CONTRACT_PATH).write_bytes(contract_text(self.check, **terms))
+        check = self.check_source if check is None else check
+        self.check_source = check
+        self.check = proof_command(check)
+        (self.checkout / CONTRACT_PATH).write_bytes(contract_text(check, **terms))
         self.git("commit", "-qm", "Contract", "--", CONTRACT_PATH)
         self.git("push", "-q", "origin", self.base)
 

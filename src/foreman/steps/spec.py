@@ -3,8 +3,12 @@
 from collections.abc import Callable
 from typing import TypeVar
 
+import yaml
+from pydantic import TypeAdapter, ValidationError
+
 from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
+from langgraph.types import interrupt
 
 from foreman.config import family
 from foreman.contracts import InvalidOutput
@@ -15,13 +19,13 @@ from foreman.github_http import observe_write
 from foreman.outcomes import Halt, stopped
 from foreman.spec_check import SpecHistory
 from foreman.stage_output import (
-    Assumption, CandidateSlice, HumanAnswer, InvalidSlicePlan, SettledRuling, SpecAuthor, SpecCandidate, StoredSlice, WorkKind, parse_output,
+    Assumption, CandidateSlice, GateReply, HumanAnswer, HumanPrompt, InvalidSlicePlan, SettledRuling, SpecAuthor, SpecCandidate, StoredSlice, WorkKind, parse_output,
     spec_digest,
 )
 from foreman.stages import check_assumptions, check_files, check_proofs, clean_slices, reject_candidate
-from foreman.state import DeliveryState, DeliveryUpdate
-from foreman.steps import StageInput, StageRun, human_stop
-from foreman.workspace import WorkspaceError
+from foreman.state import ChecksState, DeliveryState, DeliveryUpdate
+from foreman.steps import StageInput, StageRun, cancel, human_stop
+from foreman.workspace import LargePlan, WorkspaceError
 
 HALTS = [Halt.invalid_output, Halt.spec_cap, Halt.git_failed, Halt.publication_unreconciled]
 Observed = TypeVar("Observed")
@@ -35,6 +39,14 @@ def draft(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         # A resumed stage keeps the candidate it already drafted.
         return {}
     target = state["run"].target()
+    if selection := LargePlan.from_request(state["run"].request):
+        try:
+            run.workspace.fetch_commit(selection.drawing)
+            selection.read(run.workspace, target["base"])
+        except InvalidOutput as exc:
+            return stopped(Halt.invalid_output, str(exc))
+        except WorkspaceError as exc:
+            return stopped(Halt.git_failed, str(exc))
 
     def bound(current: DeliveryState) -> list[object]:
         plan = current["plan"]
@@ -53,6 +65,7 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return {}
     target = state["run"].target()
     repo, base = target["repo"], target["base"]
+    verify_skill = state.get("checks", ChecksState()).verify_skill
     supplied = plan.slice is not None and not plan.spec_gate
     pending = [plan.slice] if supplied and plan.slice is not None else plan.slices
     # A supplied slice carries its parent plan's assumptions, which are checked as a draft's are.
@@ -62,14 +75,17 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
 
     try:
         items = [parse_output(StoredSlice, item) for item in pending]
+        selection = LargePlan.from_request(state["run"].request)
+        if selection and (len(items) < 2 or any(item.kind != "feature" for item in items)):
+            return stopped(Halt.invalid_output, "A large plan needs at least two feature slices. Complete protected prerequisites before admission.")
         check_proofs(items, plan.work_kind)
         check_assumptions(items, assumptions, state.get("related", []))
         if supplied and plan.issue_kind == "slice":
             # A filed slice's files are checked in the pinned tree, and it keeps its stored record. Admit owns its blockers.
-            check_files(items, run.workspace, base)
+            check_files(items, run.workspace, base, verify_skill)
             slices = pending
         else:
-            slices = clean_slices(items, run.workspace, base)
+            slices = clean_slices(items, run.workspace, base, verify_skill)
     except InvalidSlicePlan as exc:
         return reject_candidate(plan, spec_digest([target, plan.spec, plan.work_kind, pending, plan.assumptions]), str(exc),
                                 run.max_rounds, exc.reason)
@@ -77,16 +93,30 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return stopped(Halt.invalid_output, str(exc))
     except WorkspaceError as exc:
         return stopped(Halt.git_failed, str(exc))
+    if selection:
+        try:
+            index = selection.read(run.workspace, base)
+            indexed = run.workspace.tracked_file(selection.drawing, index["slices"])
+            assert indexed is not None
+            expected = clean_slices(TypeAdapter(list[StoredSlice]).validate_python(yaml.safe_load(indexed)), run.workspace, base, verify_skill)
+        except (InvalidOutput, InvalidSlicePlan, UnicodeError, yaml.YAMLError, ValidationError) as exc:
+            return stopped(Halt.invalid_output, f"Correct the slices in the pinned plan index: {exc}")
+        except WorkspaceError as exc:
+            return stopped(Halt.git_failed, str(exc))
+        if expected != slices:
+            return reject_candidate(plan, spec_digest([target, plan.spec, pending]), "Use the exact slices in the pinned plan index.",
+                                    run.max_rounds)
     stage = "triage" if supplied else "spec"
     model = state.get("models_used", {}).get(stage)
     provenance = pending[0].get("provenance") if supplied else None
     author = SpecAuthor.model_validate(provenance["author"]) if provenance else SpecAuthor(
         stage=stage, model=model or "github", family=family(model) if model else "github")
     kind: WorkKind = plan.work_kind or "feature"
+    spec = plan.spec + (selection.instructions() if selection else "")
     candidate = SpecCandidate(slices=[CandidateSlice.model_validate({
                                   k: v for k, v in item.items() if k not in ("provenance", "assumptions")})
                                       for item in slices],
-                              assumptions=assumptions, spec=plan.spec, work_kind=kind, author=author, target=target)
+                              assumptions=assumptions, spec=spec, work_kind=kind, author=author, target=target)
     if candidate.revision in plan.rejected_revisions:
         return reject_candidate(plan, candidate.revision, "The checker already rejected this scope.", run.max_rounds)
     # One candidate slice is built by this run, whether the issue carried it or spec drafted it. More are filed as children.
@@ -119,6 +149,31 @@ def check(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     assert plan.spec_candidate is not None
     if plan.spec_candidate.get("target") != state["run"].target():
         return {**update, **stopped(Halt.invalid_output, "The checker verdict does not clear the current repository-bound plan.")}
+    if selection := LargePlan.from_request(state["run"].request):
+        candidate = plan.spec_candidate["revision"]
+        base = state["run"].base_sha
+        try:
+            index = selection.read(run.workspace, base)
+            table = run.workspace.tracked_file(selection.drawing, index["keep_or_drop"])
+            assert table is not None
+            dispositions = table.decode()
+        except (InvalidOutput, UnicodeError) as exc:
+            return {**update, **stopped(Halt.invalid_output, str(exc))}
+        except WorkspaceError as exc:
+            return {**update, **stopped(Halt.git_failed, str(exc))}
+        expected = f"approve {selection.drawing} {base} {candidate}"
+        question = f"Approve this drawing and base comparison?\n\n{dispositions}\n\nReply with `{expected}` or `cancel`."
+        review = update.get("review", state["review"])
+        revision = spec_digest(["large plan", review.review_run_id, state["run"].target(), selection.index, expected])
+        reply: GateReply = interrupt(HumanPrompt(stage="spec_check", question=question, revision=revision,
+                                                 attempts=update.get("attempts", []),
+                                                 models_used=update.get("models_used", {})).model_dump())
+        while reply["answer"] not in (expected, "cancel"):
+            reply = interrupt(HumanPrompt(stage="spec_check", question=question, revision=revision).model_dump())
+        if reply["answer"] == "cancel":
+            return {**update, **cancel(state, run)}
+        approved = HumanAnswer(stage="spec_check", question=question, answer=expected, revision=revision, candidate=candidate)
+        plan = plan.model_copy(update={"human_qa": [*plan.human_qa, approved]})
     if plan.slice is not None and (rulings := SpecHistory.model_validate(plan.spec_history).rulings_for(*plan.slices)):
         review = state["review"].model_copy(update={"settled_rulings": [ruling.record() for ruling in rulings]})
         update["review"] = review
@@ -137,7 +192,8 @@ def file_children(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     history = SpecHistory.model_validate(plan.spec_history)
     answers = [SettledRuling(id=f"{'spec-draft' if qa['stage'] == 'spec' else 'triage'}:{index}",
                              text=f"{qa['question']}\nAnswer: {qa['answer']}")
-               for index, qa in enumerate(plan.human_qa, 1) if qa["stage"] in ("triage", "spec")]
+               for index, qa in enumerate(plan.human_qa, 1) if qa["stage"] in ("triage", "spec")
+               or (qa["stage"] == "spec_check" and qa.get("candidate") == revision and qa["answer"].startswith("approve "))]
     numbers: dict[str, int] = {}
     released: list[int] = []
 
