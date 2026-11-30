@@ -5,11 +5,12 @@ import http.client
 import os
 from pathlib import Path
 import subprocess
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryFile
 from threading import Event, Thread
 
 from pydantic import BaseModel
 
+from foreman.process_group import owned_group
 from foreman.studio import TOOLS
 from foreman.studio.journal import Envelope
 
@@ -18,7 +19,7 @@ ACTIVE_PORT = 8788
 CANDIDATE_PORT = 8789
 START_TIMEOUT = 180
 GIT_TIMEOUT = 120
-SMOKE_TIMEOUT = 1800
+SMOKE_TIMEOUT = 3900  # The two-target deadline is 3605 seconds before launcher overhead.
 
 
 class Health(BaseModel):
@@ -145,11 +146,13 @@ class Host:
         subprocess.run(["git", "worktree", "add", "--detach", str(checkout), sha], cwd=self.source,
                        timeout=GIT_TIMEOUT, check=True)
         try:
-            result = subprocess.run(
-                ["uv", "run", "--locked", "foreman", "smoke"], cwd=checkout, stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=SMOKE_TIMEOUT, check=False,
-                env={**os.environ, "FOREMAN_STUDIO_RELEASE_SMOKE": "1"},
-            )
-            return result.returncode, result.stdout
+            with TemporaryFile(mode="w+t", dir=self.root) as output:
+                with owned_group(
+                    ["uv", "run", "--locked", "foreman", "smoke"], cwd=checkout, stdin=subprocess.DEVNULL,
+                    stdout=output, stderr=subprocess.STDOUT, env={**os.environ, "FOREMAN_STUDIO_RELEASE_SMOKE": "1"},
+                ) as process:
+                    code = process.wait(timeout=SMOKE_TIMEOUT)
+                output.seek(0)
+                return code, output.read()
         finally:
             subprocess.run(["git", "worktree", "remove", str(checkout)], cwd=self.source, timeout=GIT_TIMEOUT, check=True)

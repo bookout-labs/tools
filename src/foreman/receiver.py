@@ -182,7 +182,9 @@ def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: 
             startable = saved is not None and subprocess.run(
                 [*cli, "--help"], stdout=subprocess.DEVNULL, timeout=FORWARD_TIMEOUT, check=False,
             ).returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            if managed and isinstance(exc, subprocess.TimeoutExpired):
+                raise
             startable = False
         if not startable:
             notice = f"Foreman could not continue {repo}#{issue} on its saving release."
@@ -213,6 +215,8 @@ def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: 
                     return
                 answers = release_answers(accepted.stdout)
             except (OSError, subprocess.TimeoutExpired, AcceptError) as exc:
+                if managed and isinstance(exc, subprocess.TimeoutExpired):
+                    raise
                 print(f"accept {repo}#{issue}: {exc}", flush=True)
                 return
 

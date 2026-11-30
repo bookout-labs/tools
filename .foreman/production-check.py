@@ -16,9 +16,13 @@ def main(commit: str) -> int:
 
     url = f"https://api.github.com/repos/bookout-labs/tools/compare/{commit}...main"
     headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
-    token = (os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
     if token:
-        headers["Authorization"] = f"Bearer {token}"
+        if not (token.isascii() and token.isprintable()):
+            print("Invalid GitHub token in the environment", file=sys.stderr)
+            return 3
+        if token := token.strip():
+            headers["Authorization"] = f"Bearer {token}"
     for attempt in range(3):
         try:
             with urlopen(Request(url, headers=headers), timeout=15) as response:

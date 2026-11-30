@@ -33,7 +33,6 @@ class Journal:
         self.path = path
         with self.connect() as db:
             db.execute("PRAGMA journal_mode = WAL")
-            db.execute("PRAGMA synchronous = NORMAL")
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS inbox (
                     arrival INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, event TEXT NOT NULL,
@@ -46,6 +45,7 @@ class Journal:
     def connect(self) -> Generator[sqlite3.Connection, None, None]:
         with closing(sqlite3.connect(self.path, timeout=30.0)) as db, db:
             db.execute("PRAGMA busy_timeout = 30000")
+            db.execute("PRAGMA synchronous = NORMAL")
             yield db
 
     @staticmethod
