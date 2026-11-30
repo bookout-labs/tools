@@ -32,6 +32,9 @@ def observe(fixture, saved):
     prompt = HumanPrompt(stage="implement", revision=saved["revision"], question=saved["cursors"]["alpha"]["question"])
     prompts = [prompt] if prompt.question else []
     if step == INTAKE:
+        saved["effects"].pop("wake", None)
+        saved["causes"].pop("wake", None)
+
         class Runs:
             def open(self, repo, issue):
                 return OpenRun(saved["login"], None, tuple(prompts))
@@ -39,22 +42,28 @@ def observe(fixture, saved):
         body = json.dumps(event["payload"]).encode()
         secret = b"local replay fixture"
         signature = "sha256=" + hmac.new(secret, body, "sha256").hexdigest()
-        wakes = receive(event["name"], signature, body, secret, Runs(), lambda _: None)
-        result = answered(wakes)
         inputs = {"open_revisions": [item.revision for item in prompts], "event": event}
-        fields, effects = {}, {"wake": [list(wake) for wake in wakes]}
-        successor = WAVE if wakes else None
+        fields, effects, successor = {}, {}, None
+        try:
+            wakes = receive(event["name"], signature, body, secret, Runs(), lambda _: None)
+            effects = {"wake": [list(wake) for wake in wakes]}
+            result, successor = answered(wakes), WAVE if wakes else None
+        except Exception as exc:
+            result = f"raised {type(exc).__name__}"
     else:
         inputs = {"wake": saved["effects"]["wake"], "comment": event["payload"]["comment"]["body"]}
         state = {"lane_build": LaneBuild.model_validate({"cursors": saved["cursors"]}),
                  "plan": PlanState(human_qa=saved["human_qa"])}
-        replies = latest_replies(prompts, [inputs["comment"]])
-        update = save_replies(state, [LaneQuestion("alpha", 8, prompt, None)], replies)
-        fields = {
-            "human_qa": update["plan"].model_dump(mode="json")["human_qa"],
-            "cursors": {key: {"question": cursor.question} for key, cursor in update["lane_build"].cursors.items()},
-        } if update else {}
-        result, effects, successor = ("lanes_advanced" if update else "waiting"), {}, None
+        fields, effects, successor = {}, {}, None
+        try:
+            replies = latest_replies(prompts, [inputs["comment"]])
+            update = save_replies(state, [LaneQuestion("alpha", 8, prompt, None)], replies)
+            if update:
+                fields = {"human_qa": update["plan"].model_dump(mode="json")["human_qa"],
+                          "cursors": {key: {"question": cursor.question} for key, cursor in update["lane_build"].cursors.items()}}
+            result = "lanes_advanced" if update else "waiting"
+        except Exception as exc:
+            result = f"raised {type(exc).__name__}"
     stage, name = step.split(".")
     row = [stage, name, index if step == INTAKE else saved["waves"] + 1]
     causes = {key: saved["causes"][key] for key in inputs if key in saved["causes"]}

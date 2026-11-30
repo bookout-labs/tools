@@ -231,11 +231,12 @@ def answered(answers):
         self.assertEqual(git("rev-parse", "HEAD"), mutated)
         self.assertEqual(git("for-each-ref", "--format=%(objectname)"), mutated)
 
-        code.write_text(original + "\ndef receive(*args):\n    return []\n")
+        code.write_text(original + "\ndef receive(*args):\n    raise ValueError('Candidate could not handle the event')\n")
         git("add", ".")
         git("-c", "user.name=T", "-c", "user.email=t@example.test", "commit", "-qm", "Drop wake")
         missing = git("rev-parse", "HEAD")
         report = rig.replay("tools#7", missing, spec_digest("matched"), trace, "diagnostic").report
+        self.assertEqual(report.observations[0].result, "raised ValueError")
         self.assertEqual(report.unexercised, [("implement", "lane_wave", 1)])
         self.assertIsNone(report.stand_ins[0].applied.next_step)
         self.assertEqual(report.observations[-1].row, ("intake", "issue_comment", 2))
