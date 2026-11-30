@@ -14,6 +14,7 @@ from foreman.config import Config, ModelSpec, order_for, contributors_for, famil
 from foreman.skill_rules import SkillMethod, SkillRule
 from foreman.outcomes import Halt, stopped
 from foreman.synthetic_trace import TraceCheck, TraceDraft
+from foreman.verify_evidence import bind_replay_dispositions, saved_replay
 from foreman.spec_check import SpecHistory, accept as accept_checked
 from foreman.slices import active, only
 from foreman.stage_output import (
@@ -319,6 +320,9 @@ def accept_review(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
     past = history({"rounds": review_state.review_findings, "settled": review_state.settled_rulings})
     head, base = target["headRefOid"], target["baseRefOid"]
     review_pass = past.next_pass(head, base)
+    if "lane_build" in state:
+        assert context.workspace is not None
+        output = bind_replay_dispositions(output, review_pass, saved_replay(state, context.workspace, head).report)
     accepted, replaces = accept(past, output, head, base)
     provenance: ReviewSelection | None = None
     if isinstance(model, ModelSpec) and config is not None:

@@ -965,6 +965,7 @@ class IntegrationTest(TestCase):
         attempts = {}
         trace_calls = []
         replay_heads, review_packets = [], []
+        disposition_seed = None
         first_replay = True
         first_post = True
         interrupted = self.items[2].title
@@ -1046,6 +1047,7 @@ class IntegrationTest(TestCase):
         by_title = {item.title: item for item in self.items}
 
         def dispatch(stage, model, state, prompt):
+            nonlocal disposition_seed
             if stage in {"trace_write", "trace_check"}:
                 trace_calls.append(stage)
                 self.assertNotIn("resume", state["dispatch_plan"])
@@ -1074,11 +1076,17 @@ class IntegrationTest(TestCase):
                 review_packets.append(packet)
                 if packet["replay"]["report"]["identity"]["mode"] == "diagnostic" and result.output["findings"]:
                     original, = result.output["findings"]
-                    second = {**original, "id": "second-row", "summary": "The second wave returned the wrong result."}
+                    disposition_seed = original
+                    first = {**original, "id": "replay-1:code-defect"}
+                    second = {**original, "id": "replay-2:code-defect", "summary": "The second wave returned the wrong result."}
                     note = {**original, "id": "rig-note", "summary": "The rig returned an advisory note.",
                             "weight": {"path": "Replay records a fixture note.", "likelihood": "some runs", "cost": "misleading text"},
                             "demonstration": None}
-                    result = replace(result, output={**result.output, "findings": [original, second, note]})
+                    result = replace(result, output={**result.output, "findings": [first, second, note]})
+                elif packet["mismatches"] and "Answer pass (a) only." in prompt:
+                    notes = [{**disposition_seed, "id": f"{key}:rig-error", "summary": "The rig stopped before completing.",
+                              "demonstration": None} for key in packet["mismatches"]]
+                    result = replace(result, output={**result.output, "findings": notes})
             return result
 
         def lane_handler(workspace):
@@ -1197,6 +1205,10 @@ class IntegrationTest(TestCase):
         self.assertEqual(len(evidence), 2)
         self.assertIn("unverified: Large-plan synthetic trace", evidence[0])
         self.assertIn("Sealed replay report", evidence[0])
+        self.assertIn(first_packet["replay"]["digest"], evidence[0])
+        posted_review = str(forge.reviews[0])
+        self.assertIn("Replay disposition replay-1, code defect. implement.lane_wave.1", posted_review)
+        self.assertIn("Replay disposition replay-2, code defect. implement.lane_wave.2", posted_review)
         self.assertNotIn("Fabricated worker audit", "".join(evidence))
         if fail_fixed:
             self.assertEqual(gate["halt"], Halt.merge_not_armed, gate)
@@ -1247,7 +1259,8 @@ class IntegrationTest(TestCase):
         self.assertEqual(len(charges), len(children) + 1)
         lane_models = {row["model"] for row in charges if row["outcome"] == "ran"}
         first_review = gate["review"].review_findings[0]
-        self.assertEqual({item["id"] for item in first_review["findings"]}, {"check", "second-row", "rig-note"})
+        self.assertEqual({item["id"] for item in first_review["findings"]},
+                         {"replay-1:code-defect", "replay-2:code-defect", "rig-note"})
         self.assertEqual(set(first_review["provenance"]["a"]["contributors"]), lane_models)
         self.assertEqual(len({row["attempt_id"] for row in charges}), len(charges))
         for number in children.values():

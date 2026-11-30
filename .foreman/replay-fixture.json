@@ -13,7 +13,7 @@
         "issue": {"number": 7},
         "comment": {
           "user": {"login": "fixture-owner"},
-          "body": "foreman answer aaaaaaaa-aaaaaaaa-aaaaaaaa-aaaaaaaa-aaaaaaaa-aaaaaaaa-aaaaaaaa-aaaaaaaa\nKeep the approved behavior."
+          "body": "foreman answer e4d698f4-01b5bea3-9eb58643-caf96ba4-2564f853-61a9a95f-f1b4865a-8400e391\nKeep the approved behavior."
         }
       }
     },
@@ -25,7 +25,7 @@
         "issue": {"number": 7},
         "comment": {
           "user": {"login": "fixture-owner"},
-          "body": "foreman answer aaaaaaaa-aaaaaaaa-aaaaaaaa-aaaaaaaa-aaaaaaaa-aaaaaaaa-aaaaaaaa-aaaaaaaa\nDuplicate ruling."
+          "body": "foreman answer e4d698f4-01b5bea3-9eb58643-caf96ba4-2564f853-61a9a95f-f1b4865a-8400e391\nDuplicate ruling."
         }
       }
     }

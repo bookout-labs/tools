@@ -16,12 +16,72 @@ INTAKE = "intake.issue_comment"
 WAVE = "implement.lane_wave"
 
 
+def wave(fixture, saved, prompt, comment):
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.types import Command
+
+    from foreman.github import IssueComment
+    from foreman.stage_output import PlanState, ReviewState
+    from foreman.state import ChecksState, LaneBuild, RunState, StartSettings, WorkState, checkpoint_serializer
+    from foreman.steps import StageRun, StepResume, implement
+
+    delivery = saved["delivery"]
+    repo, issue = fixture["issue"].split("#")
+    target = RunState(repo=repo, issue=int(issue), base_sha=delivery["base"],
+                      request=f"Replay drawing reply\n\nlarge plan {delivery['drawing']} index.json")
+    plan = PlanState.model_validate(delivery["plan"]).model_copy(update={"human_qa": saved["human_qa"]})
+    step = "implement.lane_wave"
+    steps = (step,)
+    state = {
+        "run": target, "plan": plan, "checks": ChecksState(), "work": WorkState(branch="replay"),
+        "review": ReviewState(review_run_id=delivery["admission"]), "attempts": delivery["attempts"],
+        "steps": list(steps), "lane_build": LaneBuild.model_validate({"cursors": saved["cursors"]}),
+    }
+
+    class Pins:
+        files = {"index.json": json.dumps(delivery["index"]).encode(), "proof.json": b"{}"}
+
+        def tracked_file(self, revision, path):
+            return self.files.get(path) if revision == delivery["drawing"] else None
+
+        def filesystem_path_key(self):
+            return lambda path: path
+
+        def tracked_entries(self, revision):
+            return {}
+
+    class Comments:
+        def issue_comment_records(self, repository, number):
+            return [IssueComment(body=comment, user={"login": saved["login"]})]
+
+    def worker(*args):
+        raise AssertionError("The pinned reply checkpoint has no scheduled worker calls.")
+
+    start = StartSettings(human_login=saved["login"], max_tokens=1, max_budget_usd="1")
+    run = StageRun(Pins(), Comments(), None, 3, worker, worker, start=start,
+                   resumed_step=StepResume(step, steps, len(delivery["attempts"]), {}), for_lane=lambda *_: run)
+    stage = implement.compile_stage(run)
+    graph = stage.builder.compile(checkpointer=InMemorySaver(serde=checkpoint_serializer()), interrupt_after=["lane_wave"])
+    config = {"configurable": {"thread_id": fixture["issue"]}}
+    graph.invoke(state, config)
+    snapshot = graph.get_state(config)
+    if snapshot.interrupts:
+        paused, = snapshot.interrupts
+        graph.invoke(Command(resume={"interrupt": paused.id, "revision": prompt.revision,
+                                     "answer": prompt.answer_in(comment)}), config)
+        snapshot = graph.get_state(config)
+    values = snapshot.values
+    fields = {"human_qa": values["plan"].model_dump(mode="json")["human_qa"],
+              "cursors": {key: {"question": cursor.question} for key, cursor in values["lane_build"].cursors.items()}}
+    successor = f"implement.{snapshot.next[0]}" if snapshot.next else None
+    result = str(values.get("halt") or values.get("stop") or ("lanes_advanced" if successor == "implement.prepare" else "waiting"))
+    return result, fields, successor
+
+
 def observe(fixture, saved):
     from foreman.accept import OpenRun
-    from foreman.lane_questions import LaneQuestion, latest_replies, save_replies
     from foreman.receiver import answered, receive
-    from foreman.stage_output import HumanPrompt, PlanState
-    from foreman.state import LaneBuild
+    from foreman.stage_output import HumanPrompt
 
     index, step = saved["event"], saved["next"]
     if step is None:
@@ -52,16 +112,9 @@ def observe(fixture, saved):
             result = f"raised {type(exc).__name__}"
     else:
         inputs = {"wake": saved["effects"]["wake"], "comment": event["payload"]["comment"]["body"]}
-        state = {"lane_build": LaneBuild.model_validate({"cursors": saved["cursors"]}),
-                 "plan": PlanState(human_qa=saved["human_qa"])}
         fields, effects, successor = {}, {}, None
         try:
-            replies = latest_replies(prompts, [inputs["comment"]])
-            update = save_replies(state, [LaneQuestion("alpha", 8, prompt, None)], replies)
-            if update:
-                fields = {"human_qa": update["plan"].model_dump(mode="json")["human_qa"],
-                          "cursors": {key: {"question": cursor.question} for key, cursor in update["lane_build"].cursors.items()}}
-            result = "lanes_advanced" if update else "waiting"
+            result, fields, successor = wave(fixture, saved, prompt, inputs["comment"])
         except Exception as exc:
             result = f"raised {type(exc).__name__}"
     stage, name = step.split(".")
@@ -71,7 +124,7 @@ def observe(fixture, saved):
     saved["effects"].update(effects)
     saved["causes"] = {key: source for key, source in saved["causes"].items() if key not in effects and
                        not ("cursors" in fields and key == "open_revisions")}
-    saved.update(event=index, next=successor, result=result, waves=saved["waves"] + (step == WAVE), last=row)
+    saved.update(event=index, next=successor if step == INTAKE else None, result=result, waves=saved["waves"] + (step == WAVE), last=row)
     return dict(row=row, inputs=inputs, result=result, saved_fields=fields, effects=effects, next_step=successor, causes=causes)
 
 
@@ -96,7 +149,7 @@ def main():
             fields, effects = BOUNDARIES[boundary]
             outcome = item["outcome"]
             assert fields >= outcome["saved_fields"].keys() and effects >= outcome["effects"].keys()
-            assert item["next_step"] in ((None, WAVE) if boundary == INTAKE else (None,))
+            assert item["next_step"] in ((None, WAVE) if boundary == INTAKE else (None, "implement.prepare"))
         return
     if operation == "replace":
         assert request["row"] == saved["last"]
@@ -111,9 +164,9 @@ def main():
             saved["causes"]["open_revisions"] = request["row"]
         successor = request["next_step"]
         if successor != WAVE or saved["effects"].get("wake"):
-            saved["next"] = successor
+            saved["next"] = successor if step == INTAKE else None
         saved["result"] = outcome["result"]
-        reply = {"next_step": saved["next"], "residual_effects": {
+        reply = {"next_step": saved["next"] if step == INTAKE else successor, "residual_effects": {
             key: saved["effects"][key] for key in effects - outcome["effects"].keys() if key in saved["effects"]}}
     else:
         sys.path.insert(0, str(root / "candidate/src"))

@@ -28,8 +28,7 @@ import yaml
 from foreman.check_output import CheckEvidence, CheckOutput, check_reports
 from foreman.container import (CheckLog as CheckLog, ContainerHost, ContainerSpec, ContainerUnavailable as ContainerUnavailable,
                                DockerHost, Mount, SETUP_SECONDS, SetupFailed as SetupFailed, TimedOut as TimedOut, ended as ended)
-from foreman._raw import is_dict
-from foreman.contract import CONTRACT_PATH, Contract, parse_contract, under_directory, verify_directory
+from foreman.contract import CONTRACT_PATH, Contract, parse_contract, verify_directory
 from foreman.contracts import InvalidOutput
 from foreman.credentials import CredentialFailure, COMMAND_TIMEOUT, credentials, failure, git_auth, validate_remote
 from foreman.lanes import LaneAssignment
@@ -311,19 +310,6 @@ class LargePlan:
                 raise InvalidOutput(f"Correct {key} in {self.index}: {path} must be a tracked file at {self.drawing}.")
             files[path] = content
         return index, files
-
-    def check_replay_entry(self, workspace: "Workspace", base: str, fixture: str, skill: str) -> None:
-        data = workspace.tracked_file(self.drawing, fixture)
-        assert data is not None
-        try:
-            document: object = json.loads(data)
-        except (UnicodeError, ValueError) as exc:
-            raise InvalidOutput(f"Correct the pinned replay fixture {fixture}: {exc}") from exc
-        entry = document.get("replay") if is_dict(document) else None
-        directory = verify_directory(skill)
-        if (not isinstance(entry, str) or not directory or not under_directory(entry, directory)
-                or workspace.tracked_path(base, entry) != "file"):
-            raise InvalidOutput(f"Name a tracked replay entry in the pinned verify skill directory in {fixture}.")
 
     def trace_inputs(self, workspace: "Workspace", base: str) -> dict[str, list[str]]:
         index, files = self._read(workspace, base)

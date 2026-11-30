@@ -2488,9 +2488,26 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         workspace.base_files["plan.yaml"] = json.dumps({"base": base, **paths, **(index_fields or {})}).encode()
         workspace.base_files[paths["slices"]] = json.dumps(slices).encode()
         replay = str(Path(VERIFY_SKILL_PATH).with_name("replay.py"))
-        workspace.base_files[paths["fixture"]] = json.dumps({"replay": replay}).encode()
+        workspace.base_files[paths["fixture"]] = json.dumps({
+            "replay": replay, "issue": "a/b#8", "image": "scripted-replay", "timeout_seconds": 60,
+            "events": [{"label": "Ready"}], "observations": ["implement.lane_wave"],
+        }).encode()
         workspace.base_files[replay] = b"# Pinned replay entry.\n"
         return workspace, {"spec": "Plan", "spec_gate": "ready", "slices": slices}
+
+    def test_incomplete_replay_fixture_stops_spec_before_approval_or_filing(self):
+        workspace, draft = self.large_plan(index_fields={
+            "lanes": [{"id": "build", "slices": [BUILDER["title"]]}, {"id": "finish", "slices": [CONSUMER["title"]]}],
+            "integration": {"projection_check": "repository_check"},
+        })
+        fixture = json.loads(workspace.base_files["fixture.md"])
+        del fixture["timeout_seconds"]
+        workspace.base_files["fixture.md"] = json.dumps(fixture).encode()
+        result = self.walk([draft], workspace=workspace)
+        self.assertEqual(result.get("halt"), "invalid_output", result.get("halt_detail"))
+        self.assertIn("timeout_seconds", result["halt_detail"])
+        self.assertEqual(self.github.created, [])
+        self.assertFalse(any(row["stage"] in {"trace_write", "implement"} for row in result["attempts"]))
 
     def test_large_plan_lane_validation_before_approval_or_filing(self):
         first = {**BUILDER, "files": ["one.py"]}

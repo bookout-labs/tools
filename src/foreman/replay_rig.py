@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from foreman.container import ContainerUnavailable, Mount, mount_argument
 from foreman.contract import RelativePath, under_directory, verify_directory
+from foreman.contracts import InvalidOutput, Text
 from foreman.stage_output import spec_digest
 from foreman.synthetic_replay import (
     Exchange, ExpectedTrace, Mode, Operation, Replacement, ReplayIdentity, ReplayModel, SealedReplay, Values,
@@ -25,16 +26,35 @@ from foreman.workspace import Workspace, WorkspaceError, commit_sha
 
 
 class Fixture(ReplayModel):
-    issue: str
+    issue: Text
     replay: RelativePath
-    image: str
+    image: Text
     timeout_seconds: Annotated[int, Field(gt=0, le=1800)]
-    events: list[Values]
-    observations: list[str]
+    events: list[Values] = Field(min_length=1)
+    observations: list[Text] = Field(min_length=1)
 
 
 class Requirements(ReplayModel):
     replacements: list[Replacement]
+
+
+def read_replay_pins(workspace: Workspace, base: str, drawing: str, skill: str, fixture_path: str,
+                     starting_state_path: str) -> tuple[Fixture, bytes, bytes, bytes]:
+    fixture = workspace.tracked_file(drawing, fixture_path)
+    state = workspace.tracked_file(drawing, starting_state_path)
+    if fixture is None or state is None:
+        raise InvalidOutput("Replay fixture and starting state must be tracked at the approved drawing.")
+    try:
+        config = Fixture.model_validate_json(fixture)
+    except ValidationError as exc:
+        raise InvalidOutput(f"Correct the pinned replay fixture {fixture_path}: {exc}") from exc
+    directory = verify_directory(skill)
+    if not directory or not under_directory(config.replay, directory):
+        raise InvalidOutput(f"Name a replay entry inside the pinned verify skill directory in {fixture_path}.")
+    adapter = workspace.tracked_file(base, config.replay)
+    if adapter is None:
+        raise InvalidOutput(f"Replay entry {config.replay} must be a tracked regular file at the admitted base.")
+    return config, fixture, state, adapter
 
 
 def _run(args: list[str], *, timeout: float, data: bytes | None = None) -> bytes:
@@ -57,20 +77,10 @@ class ReplayRig:
 
     def _inputs(self) -> tuple[Fixture, bytes, bytes, bytes]:
         try:
-            fixture = self.workspace.tracked_file(self.drawing, self.fixture_path)
-            state = self.workspace.tracked_file(self.drawing, self.starting_state_path)
-            if fixture is None or state is None:
-                raise ContainerUnavailable("Replay fixture and starting state must be tracked at the approved drawing.")
-            config = Fixture.model_validate_json(fixture)
-            directory = verify_directory(self.verify_skill)
-            if not directory or not under_directory(config.replay, directory):
-                raise ContainerUnavailable("Replay entry point must be inside the pinned verify skill directory.")
-            adapter = self.workspace.tracked_file(self.base, config.replay)
-            if adapter is None:
-                raise ContainerUnavailable("Replay entry point must be tracked at the admitted base.")
-        except (WorkspaceError, ValidationError) as exc:
-            raise ContainerUnavailable(f"Replay pins are unavailable ({exc.__class__.__name__}).") from None
-        return config, fixture, state, adapter
+            return read_replay_pins(self.workspace, self.base, self.drawing, self.verify_skill, self.fixture_path,
+                                    self.starting_state_path)
+        except (WorkspaceError, InvalidOutput) as exc:
+            raise ContainerUnavailable(str(exc)) from exc
 
     @contextmanager
     def _open(self, inputs: tuple[Fixture, bytes, bytes, bytes], head: str | None) -> Generator[Exchange]:

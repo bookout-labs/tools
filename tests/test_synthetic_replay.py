@@ -195,7 +195,7 @@ class ReplayTests(TestCase):
                 stand_in=Outcome(result="wake bookout-labs/tools#7", saved_fields={}, effects={})),
             Row("lane_wave", inputs={"comment": events[0]["payload"]["comment"]["body"], "wake": wakes},
                 result="lanes_advanced", saved_fields={"human_qa": [ruling], "cursors": {
-                    "alpha": {"question": ""}, "beta": {"question": ""}}}),
+                    "alpha": {"question": ""}, "beta": {"question": ""}}}, next_step="implement.prepare"),
             Row("issue_comment", occurrence=2, stage="intake", inputs={"event": events[1], "open_revisions": []},
                 result="ignored", effects={"wake": []}),
         ], final_result="ignored")
@@ -240,3 +240,15 @@ def answered(answers):
         self.assertEqual(report.unexercised, [("implement", "lane_wave", 1)])
         self.assertIsNone(report.stand_ins[0].applied.next_step)
         self.assertEqual(report.observations[-1].row, ("intake", "issue_comment", 2))
+
+        code.write_text(original)
+        wave = rig.workspace.root / "src/foreman/steps/implement.py"
+        with wave.open("a") as candidate:
+            candidate.write("\n\ndef lane_wave(state, run):\n    return {}\n")
+        git("add", ".")
+        git("-c", "user.name=T", "-c", "user.email=t@example.test", "commit", "-qm", "Drop compiled wave update")
+        broken_wave = git("rev-parse", "HEAD")
+        report = rig.replay("tools#7", broken_wave, spec_digest("matched"), trace, "unaided").report
+        self.assertFalse(report.passed)
+        self.assertEqual(report.failures[0].row, ("implement", "lane_wave", 1))
+        self.assertIn("saved_fields.human_qa", report.failures[0].differences)
