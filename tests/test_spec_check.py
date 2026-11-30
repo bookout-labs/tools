@@ -11,7 +11,7 @@ from foreman.spec_check import AcceptedSpecCheck, SpecHistory, SpecRound, accept
 from foreman.stage_output import PlanState, SpecAuthor, SpecCandidate, SpecCheckOutput, load_stored_slice, parse_output
 from foreman.delivery import run_delivery, stage_text
 from foreman.adapters import Outcome
-from foreman.dry_run import DRY_CONTRACT, DryRun, ScriptHandler, SCRIPTED_SESSION_ID, SCRIPTED_TOTALS, SCRIPTED_USAGE
+from foreman.dry_run import DRY_CONTRACT, DryRun, ScriptHandler, SCRIPTED_SESSION_ID, SCRIPTED_TOTALS, SCRIPTED_USAGE, scripted_weights
 from foreman.skill_rules import git
 from foreman.stage_output import InvalidSlicePlan, Slice
 from foreman.stages import STAGES, clean_slices
@@ -19,7 +19,7 @@ from foreman.state import RunState, StartSettings
 from foreman.steps import StageRun, spec
 from foreman.workspace import LiveWorkspace, RelatedCheckout
 from skill_fixture import skill_fixture
-from test_spec_candidate import SLICE, WORKER_SLICE
+from test_spec_candidate import DECISION, PREREQUISITE_QUESTION, SLICE, WORKER_SLICE, prerequisite_run
 
 
 FINDING = dict(weight={"path": "The draft omits the required ID rule.", "likelihood": "some runs", "cost": "wrong merge"}, id="f1", kind="contract", slice="Save", section="slice", summary="Keep IDs unique.", ruling_id=None, cites="Save with a unique ID.")
@@ -311,13 +311,117 @@ class SpecCheckTests(unittest.TestCase):
         self.assertIn(question, result["halt_detail"])
         self.assertNotIn("implement.prepare", result["steps"])
 
-    def test_historical_week_proof_uses_the_pinned_skill_and_repository_check(self):
+    def test_draft_gate_answer_reaches_the_checker_after_a_proof_finding(self):
+        hosted = "Observe the save in hosted staging."
+        narrowed = "Use only the local intake test to observe the save."
+        script = ScriptHandler(triage="plan")
+        checked = []
+
+        def handler(node, model, state, instruction):
+            plan = state["plan"]
+            if node == "spec":
+                if narrowed not in state.get("human_answers", []):
+                    return Outcome("ran", {"spec": "Pending staging decision", "spec_gate": "needs_human", "slices": None,
+                                          "questions": [{"question": PREREQUISITE_QUESTION, "checked_paths": [DECISION],
+                                                         "why_code_unanswered": "The pinned decision leaves rollout pending."}],
+                                          "assumptions": []}, usage=SCRIPTED_USAGE)
+                proof = narrowed if plan.spec_failures else hosted
+                script.slices = [{**WORKER_SLICE, "criteria": [{"text": proof, "proof": {"kind": "test"}}]}]
+            if node == "spec_check" and not scripted_weights(instruction):
+                checked.append(plan.spec_candidate["revision"])
+                if narrowed not in state["human_answers"]:
+                    return Outcome("ran", {"findings": [], "human_question": PREREQUISITE_QUESTION}, usage=SCRIPTED_USAGE)
+                answer, = plan.human_qa
+                self.assertIn(PREREQUISITE_QUESTION, answer["question"])
+                self.assertEqual((answer["answer"], answer["candidate"]), (narrowed, checked[0]))
+                if plan.spec_candidate["slices"][0]["criteria"][0]["text"] == hosted:
+                    finding = {**FINDING, "kind": "proof-obligation", "summary": "The candidate still requires staging.",
+                               "weight": {**FINDING["weight"], "path": "The planned proof still needs the staging binding."},
+                               "cites": {"repository": "example/engine", "path": DECISION}}
+                    return Outcome("ran", {"findings": [finding], "human_question": None}, usage=SCRIPTED_USAGE,
+                                   session_id=SCRIPTED_SESSION_ID, totals=SCRIPTED_TOTALS)
+            return script(node, model, state, instruction)
+
+        with skill_fixture() as (config, scratch), patch("foreman.runner.load_config", return_value=config):
+            forge, run = prerequisite_run(scratch, handler, setup=["test -f ready"])
+            paused = run()
+            self.assertEqual(paused["stop"], "needs_human")
+            self.assertEqual(paused["steps"][-1], "spec.draft")
+            self.assertEqual(checked, [])
+
+            forge.answer(paused["halt_detail"], narrowed)
+            resumed = run(wake=True)
+            self.assertEqual(resumed["stop"], "env_unavailable")
+            rejected, cleared = SpecHistory.model_validate(resumed["plan"].spec_history).rounds
+            self.assertEqual(checked, [rejected.candidate["revision"], cleared.candidate["revision"]])
+            self.assertEqual(rejected.findings[0].kind, "proof-obligation")
+            self.assertEqual(cleared.candidate["slices"][0]["criteria"][0]["text"], narrowed)
+            self.assertTrue(SpecHistory.cleared(resumed["plan"]))
+
+    def test_SC10_a_checker_pauses_before_weighing_and_a_narrowing_answer_becomes_a_ruling(self):
+        hosted = "Observe the save in hosted staging."
+        narrowed = "Use only the local intake test to observe the save."
+        finding = {**FINDING, "kind": "proof-obligation", "summary": "The candidate still calls for hosted staging.",
+                   "weight": {**FINDING["weight"], "path": "The planned drive reaches staging without its required binding."},
+                   "cites": {"repository": "example/engine", "path": DECISION}}
+        script = ScriptHandler()
+        calls = []
+
+        def handler(node, model, state, instruction):
+            if scripted_weights(instruction):
+                calls.append("weigh")
+                return script(node, model, state, instruction)
+            calls.append(node)
+            plan = state["plan"]
+            if node == "spec":
+                proof = narrowed if plan.spec_failures else hosted
+                script.slices = [{**WORKER_SLICE, "criteria": [{"text": proof, "proof": {"kind": "test"}}]}]
+            if node == "spec_check":
+                self.assertIn("with empty `findings`", instruction)
+                history = SpecHistory.model_validate(plan.spec_history)
+                if not history.settled:
+                    return Outcome("ran", {"findings": [], "human_question": PREREQUISITE_QUESTION}, usage=SCRIPTED_USAGE)
+                ruling, = history.settled
+                self.assertEqual(ruling.id, "spec:1")
+                self.assertEqual(ruling.text, f"{PREREQUISITE_QUESTION}\nAnswer: {narrowed}")
+                if plan.spec_candidate["slices"][0]["criteria"][0]["text"] == hosted:
+                    return Outcome("ran", {"findings": [finding], "human_question": None}, usage=SCRIPTED_USAGE,
+                                   session_id=SCRIPTED_SESSION_ID, totals=SCRIPTED_TOTALS)
+            return script(node, model, state, instruction)
+
+        with skill_fixture() as (config, scratch), patch("foreman.runner.load_config", return_value=config):
+            forge, run = prerequisite_run(scratch, handler, setup=["test -f ready"])
+            paused = run()
+            self.assertEqual((paused["stop"], calls), ("needs_human", ["triage", "spec", "spec_check"]))
+            self.assertIn(PREREQUISITE_QUESTION, forge.status["Example/Engine", 8])
+            self.assertEqual(paused["plan"].spec_failures, 0)
+            self.assertEqual(SpecHistory.model_validate(paused["plan"].spec_history).rounds, [])
+            self.assertEqual((forge.created, forge.opened, forge.branches), ([], {}, {}))
+
+            forge.answer(paused["halt_detail"], narrowed)
+            resumed = run(wake=True)
+            self.assertEqual(resumed["stop"], "env_unavailable")
+            expected_calls = ["triage", "spec", "spec_check", "spec_check", "weigh", "spec", "spec_check"]
+            self.assertEqual(calls, expected_calls)
+            history = SpecHistory.model_validate(resumed["plan"].spec_history)
+            rejected, cleared = history.rounds
+            self.assertEqual(rejected.candidate, paused["plan"].spec_candidate)
+            self.assertEqual(rejected.findings[0].cites, finding["cites"])
+            self.assertEqual(resumed["plan"].rejected_revisions, [rejected.candidate["revision"]])
+            self.assertEqual(cleared.findings, [])
+            self.assertEqual(cleared.candidate["slices"][0]["criteria"][0]["text"], narrowed)
+            writes = list(forge.status_writes)
+            forge.answer(paused["halt_detail"], narrowed)
+            duplicate = run(wake=True)
+            self.assertEqual(duplicate["plan"].spec_history, resumed["plan"].spec_history)
+            self.assertEqual((calls, forge.status_writes), (expected_calls, writes))
+            self.assertEqual((forge.created, forge.opened, forge.branches), ([], {}, {}))
+
+    def test_SC11_an_available_or_equivalent_proof_uses_the_existing_check_path(self):
         skill_path = "verification/guide.md"
         observation = ("The existing database check requests a historical week and asserts a tally of one with "
                        "a single eligible row between the UTC and Central cutoffs.")
-        request = "Use the Central cutoff for historical weeks. The browser fixture is unavailable."
         item = {**WORKER_SLICE, "criteria": [{"text": observation, "proof": {"kind": "test"}}]}
-        script = ScriptHandler(triage="plan", slices=[item])
         with TemporaryDirectory() as directory, skill_fixture() as (config, scratch):
             root = Path(directory)
             pinned_tree(root)
@@ -341,12 +445,23 @@ class SpecCheckTests(unittest.TestCase):
                     self.assertEqual(criterion, item["criteria"][0])
                 return script(node, model, state, instruction)
 
-            with patch("foreman.delivery.DryRun", side_effect=lambda **kwargs: DryRun(root=root, head=base, **kwargs)):
-                result = run_delivery(handler, repo="org/repo", request=request, contract=contract,
-                                      config=config, scratch=scratch, checkout=root)
-        self.assertTrue(SpecHistory.cleared(result["plan"]))
-        self.assertFalse(result["plan"].human_qa)
-        self.assertIn("implement.tests", result["steps"])
+            environments = ("Use the running PostgreSQL test service.",
+                            "The browser fixture is unavailable. The pinned database test calls the same endpoint.")
+            for index, environment in enumerate(environments):
+                with self.subTest(environment=environment):
+                    script = ScriptHandler(triage="plan", slices=[item])
+                    request = f"Use the Central cutoff for historical weeks. {environment}"
+                    run_scratch = scratch / str(index)
+                    run_scratch.mkdir()
+                    with patch("foreman.delivery.DryRun", side_effect=lambda **kwargs: DryRun(root=root, head=base, **kwargs)):
+                        result = run_delivery(handler, repo="org/repo", request=request, contract=contract,
+                                              config=config, scratch=run_scratch, checkout=root)
+                    self.assertTrue(SpecHistory.cleared(result["plan"]))
+                    self.assertFalse(result["plan"].human_qa)
+                    self.assertIn("implement.tests", result["steps"])
+                    self.assertEqual([call["node"] for call in script.calls if call["node"] in ("spec", "spec_check")],
+                                     ["spec", "spec_check"])
+                    self.assertEqual(result["plan"].spec_failures, 0)
 
     def test_a_cleared_plan_proceeds_without_the_human_and_a_stop_ends_the_run_first(self):
         """SC5: the model's clearance alone moves a validated plan on. The human's stop, read at the spec entry, ends the run

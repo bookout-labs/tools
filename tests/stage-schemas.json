@@ -694,7 +694,7 @@
             "type": "null"
           }
         ],
-        "description": "Ask only about unresolved intent or a concrete proof choice outside the equivalent-proof policy. Cite the issue. Return the question on its own.",
+        "description": "Ask about unresolved intent, an unmet environment prerequisite that needs a human decision, or a concrete proof choice outside the equivalent-proof policy. Cite the issue or the pinned source for the prerequisite. Return the question on its own.",
         "title": "Human Question"
       },
       "findings": {

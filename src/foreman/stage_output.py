@@ -1058,8 +1058,9 @@ class VerifyOutput(StageOutput):
 
 class SpecCheckOutput(HumanQuestionOutput):
     human_question: TrimmedText | None = Field(description=(
-        "Ask only about unresolved intent or a concrete proof choice outside the equivalent-proof policy. Cite the issue. "
-        "Return the question on its own."))
+        "Ask about unresolved intent, an unmet environment prerequisite that needs a human decision, or a concrete proof choice "
+        "outside the equivalent-proof policy. Cite the issue or the pinned source for the prerequisite. Return the question "
+        "on its own."))
     findings: list[SpecFinding] = Field(description="Candidate defects and observations, with a citation where available.")
 
     @model_validator(mode="after")

@@ -38,3 +38,12 @@ intent is genuinely unresolved, a question. For proof policy, ask through the ex
 gate only about a concrete choice outside the equivalent-proof rule. State the blocked proof,
 what the proposed method would establish and what would remain unproved. Cite the issue and
 return a question on its own.
+
+If an unmet environment prerequisite leaves a choice that the issue, settled rulings and
+equivalent-proof rule cannot resolve, return `human_question` with empty `findings` on the first
+check that identifies it. Name what is missing, the environment and blocked work or proof, and
+cite the issue or the pinned file and section. Offer to wait, link a prerequisite issue, or narrow
+the work or proof. Tell the human to leave the question open while waiting and to reply with
+the decision or availability evidence when ready. After a narrowing answer, check the exact
+candidate against that ruling. If the candidate still requires the blocked work or proof,
+report that candidate defect as a cited finding.
