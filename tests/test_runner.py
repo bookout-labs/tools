@@ -1989,6 +1989,12 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         state = json.loads(self.prompts[-5].split("Delivery state:\n")[1])
         self.assertEqual(ReviewState.model_validate(state["review"]).findings, [{**FINDING, "review_pass": "a", "demonstration_exit": 1}])
 
+    def test_implement_prompt_keeps_comment_review_in_the_builder_call(self):
+        self.walk([{"triage": "plan"}, {"implementation": "Built."}, APPROVE])
+        prompt, = [prompt for prompt in self.prompts if prompt.startswith("# Implement the slice\n")]
+        self.assertIn("When applying `no-comments`, review the comments in your diff within this call.\n"
+                      "Skip the `comment-sicko` subagent.", prompt)
+
     def test_review_posts_only_changed_lines_inline(self):
         findings = [
             FINDING,
