@@ -139,7 +139,10 @@ class ReviewRoundsTest(unittest.TestCase):
         forge = Mock()
         forge.review_target.return_value = pull
         forge.parent_issue.return_value = None
+        claimed = {"line": "items.txt:1", "id": "mut-1", "result": "survived"}
+        unrelated = {"line": "items.txt:2", "id": "mut-2", "result": "killed"}
         check = ChecksState(check="make check", verified_head=HEAD, equivalent_mutations={"mut-1": "Identical at the boundary."},
+                            mutations=[unrelated, claimed],
                             base_tests={"unrelated-baseline-id": {"passed": 1, "failed": 0, "skipped": 0}})
         for completed, current in (([], "a"), (["a"], "b"), (["a", "b"], "c")):
             with self.subTest(review_pass=current):
@@ -176,6 +179,7 @@ class ReviewRoundsTest(unittest.TestCase):
                     continue
                 self.assertEqual(delivered["plan"], {"slice": state["plan"].slice, "assumptions": [assumption], "batch_issues": []})
                 self.assertEqual(delivered["checks"]["equivalent_mutations"], check.equivalent_mutations)
+                self.assertEqual(delivered["checks"]["mutations"], [claimed])
                 self.assertEqual(delivered["review"], {"review_findings": [{key: value for key, value in rounds[0].items() if key != "passes"}]})
                 self.assertEqual(prompt.count(ruling["text"]), 1)
                 for old in ("Read all four required sections", "Body evidence.", "Obsolete draft rationale.",

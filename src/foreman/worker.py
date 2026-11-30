@@ -130,7 +130,7 @@ def verify_attempts(scratch: Path, repo: str, issue: int | None) -> Path:
     return scratch / "foreman-verify" / re.sub(r"[^A-Za-z0-9_.-]", "-", f"{repo}-{issue}")
 
 
-PromptFields: TypeAlias = Mapping[str, "PromptFields | set[str] | bool"]
+PromptFields: TypeAlias = Mapping[str, "PromptFields | set[str] | set[int] | bool"]
 
 
 def prompt_inputs(node: str, state: Mapping[str, object]) -> object:
@@ -151,7 +151,7 @@ def prompt_inputs(node: str, state: Mapping[str, object]) -> object:
         exclude["plan"] = {slice_field: {"__all__": slice_excludes} if plan.slice is None else slice_excludes}
         # The check has already compared the entire inventory. Keep base cases for the explicitly changed tests.
         base_cases = {canonical_test_id(entry["test"]) for item in plan.build_slices for entry in item["removed_tests"]}
-        checks: dict[str, bool | set[str]] = {field: True for field in (
+        checks: dict[str, bool | set[str] | set[int]] = {field: True for field in (
             "check", "test_report", "acceptance_tests", "check_exit_code", "verify", "verified_head")}
         checks["base_tests"] = base_cases
         include = {
@@ -164,6 +164,11 @@ def prompt_inputs(node: str, state: Mapping[str, object]) -> object:
             checks["verify_skill"] = True
         else:
             checks["equivalent_mutations"] = True
+            saved_checks = ChecksState.model_validate(inputs.get("checks", {}))
+            claimed_records = {index for index, record in enumerate(saved_checks.mutations)
+                               if record["id"] in saved_checks.equivalent_mutations}
+            if claimed_records:
+                checks["mutations"] = claimed_records
             include["verify"] = {"tested_head", "criteria", "evidence_url", "stale"}
             include["review"] = {"review_findings": {"__all__": {"reviewed_head", "base", "findings"}}}
     return to_jsonable_python(inputs, include=include, exclude=exclude)
