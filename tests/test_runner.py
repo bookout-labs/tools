@@ -68,7 +68,7 @@ from foreman.state import ReviewState, PlanState, ChecksState, RunState, StartSe
 from foreman.skill_rules import SkillMissing, export_skills, git
 from foreman.stage_output import GateReply, HumanPrompt, ImplementOutput, ReviewOutput, Slice, SpecOutput, StoredSlice, parse_output, load_stored_slice as _load_slice
 from foreman.worker import AttemptJournal, CliWorker, run_worker_command
-from foreman.workspace import WorkState, LiveWorkspace, DetachedContainer, RelatedCheckout, ReviewDiff, Workspace, WorkspaceError, WorktreeInspectionFailed, WorktreeState
+from foreman.workspace import ContainerUnavailable, WorkState, LiveWorkspace, DetachedContainer, RelatedCheckout, ReviewDiff, Workspace, WorkspaceError, WorktreeInspectionFailed, WorktreeState
 from skill_fixture import FixtureSkills, fixture_pin, fixture_skills, skill_fixture, checker_reply as spec_check_reply
 from test_adapters import codex_events, fixture_process, worker_process
 from test_spec_candidate import CandidateTests
@@ -2546,6 +2546,30 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.assertEqual(duplicate["start"].budget_attempt_offset, boundary)
         self.assertEqual(duplicate["attempts"], reviewed["attempts"])
 
+    def test_large_plan_builds_and_merges_35_slices_under_budget(self):
+        from foreman.stage_output import LARGE_PLAN_TRACE
+
+        children = range(101, 136)
+        workspace, draft = self.large_plan(slices=[{**EMPTY_SLICE, "title": f"Build slice {child}"} for child in children])
+        self.github.settings["FOREMAN_MAX_TOKENS"] = "100"
+        gate = self.walk([draft], workspace=workspace, usage=ONE_TOKEN)
+        self.assertEqual(gate["stop"], "needs_human", gate.get("halt_detail"))
+        self.github.answer(self.question, re.search(r"approve [0-9a-f ]{146}", self.question)[0])
+
+        evidence = {"tested_head": HEAD, "criteria": [
+            {"criterion": label, "observation": "Fixture completed unaided.", "result": "passed", "evidence": "capture"}
+            for label in [*(f"#{child} criterion 1" for child in children), LARGE_PLAN_TRACE]
+        ]}
+        merge_gate = self.walk([*({"implementation": f"Built slice {child}."} for child in children), evidence, APPROVE],
+                               workspace=workspace, wake=True, usage=ONE_TOKEN)
+        self.assertEqual(merge_gate["stop"], "needs_human", merge_gate.get("halt_detail"))
+        self.assertIn(f"merge {HEAD}", self.question)
+        self.assertEqual([row[2] for row in workspace.lane_commits], [f"#{child}" for child in children])
+        self.assertEqual(workspace.pushes, [row[0] for row in workspace.lane_commits])
+        self.github.answer(self.question, f"merge {HEAD}")
+        result = self.walk([], workspace=workspace, wake=True, usage=ONE_TOKEN)
+        self.assertEqual(result["stop"], "merged", result.get("halt_detail"))
+
     def test_large_plan_sent_call_without_result_does_not_renew_on_ready(self):
         workspace, draft = self.large_plan()
         self.github.settings["FOREMAN_MAX_TOKENS"] = "6"
@@ -2642,6 +2666,71 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
             result = self.walk([{"implementation": "Restore earlier proof."}, reviewed, APPROVE], workspace=workspace, usage=ONE_TOKEN)
             self.assertEqual(result["stop"], "needs_human", result.get("halt_detail"))
             self.assertEqual(result["checks"].verify_failures, 1)
+            self.assertEqual(workspace.pushes, [first, HEAD])
+
+    def test_large_plan_ready_retries_later_test_check_and_preserves_earlier_proof(self):
+        from foreman.stage_output import LARGE_PLAN_TRACE
+
+        slices = [{**item, "criteria": [{**item["criteria"][0], "proof": {"kind": "test"}}]} for item in (CONSUMER, BUILDER)]
+        workspace, draft = self.large_plan(slices=slices)
+        earlier, later = (self.cwd / f"slice-{child}.t" for child in (101, 102))
+        test_ids = [json.dumps(["", ["slice"], "accept", str(child)]) for child in (101, 102)]
+        first_write, second_write = (
+            {"tests": [{"path": path.name, "criterion": f"#{child} criterion 1", "test_id": test_id}]}
+            for child, path, test_id in zip((101, 102), (earlier, later), test_ids, strict=True)
+        )
+        built = set()
+        transient = True
+        reply = workspace.reply
+
+        def answer(args, output):
+            for test in output.get("tests", []):
+                (self.cwd / test["path"]).write_text("accepted proof")
+                workspace.current = WorktreeState(workspace.current.head, False, workspace.current.branch)
+            match output.get("implementation"):
+                case "Build first slice.":
+                    built.add(earlier)
+                case "Weaken earlier proof.":
+                    earlier.write_text("weakened proof")
+                case "Restore earlier proof.":
+                    earlier.write_text("accepted proof")
+                    built.add(later)
+            return reply(args, output)
+
+        def check(*, base, log, commit=None):
+            nonlocal transient
+            if later.is_file() and commit is None and transient:
+                transient = False
+                raise ContainerUnavailable("The slice test container stopped.")
+            cases = {test_id: {"passed": int(path in built), "failed": int(path not in built), "skipped": 0}
+                     for path, test_id in zip((earlier, later), test_ids, strict=True)
+                     if path.is_file() and (commit is None or path == earlier)}
+            return CheckEvidence(int(any(case["failed"] for case in cases.values())), cases, [])
+
+        evidence = {"tested_head": HEAD, "criteria": [
+            {"criterion": label, "observation": "Fixture completed unaided.", "result": "passed", "evidence": "capture"}
+            for label in ("#101 criterion 1", "#102 criterion 1", LARGE_PLAN_TRACE)
+        ]}
+        with patch.object(workspace, "reply", side_effect=answer), patch.object(workspace, "check", side_effect=check):
+            gate = self.walk([draft], workspace=workspace, usage=ONE_TOKEN)
+            self.assertEqual(gate["stop"], "needs_human", gate.get("halt_detail"))
+            self.github.answer(self.question, re.search(r"approve [0-9a-f ]{146}", self.question)[0])
+            halted = self.walk([first_write, {"implementation": "Build first slice."}, second_write], workspace=workspace,
+                               wake=True, usage=ONE_TOKEN)
+            self.assertEqual(halted["stop"], "env_unavailable", halted.get("halt_detail"))
+            first, = workspace.pushes
+
+            self.github.ready_again(8)
+            result = self.walk([second_write, {"implementation": "Weaken earlier proof."},
+                                {"implementation": "Restore earlier proof."}, evidence, APPROVE], workspace=workspace, usage=ONE_TOKEN)
+            self.assertEqual(result["stop"], "needs_human", result.get("halt_detail"))
+            self.assertIn(f"merge {HEAD}", self.question)
+            self.assertEqual(halted["checks"].acceptance_tests, [earlier.name])
+            self.assertTrue(halted["checks"].accepted_digest)
+            self.assertEqual(halted["checks"].verify_failures, 0)
+            self.assertCountEqual(result["checks"].acceptance_tests, [earlier.name, later.name])
+            self.assertEqual(result["checks"].verify_failures, 1)
+            self.assertTrue(any("The accepted tests changed" in prompt for prompt in self.prompts))
             self.assertEqual(workspace.pushes, [first, HEAD])
 
     def test_large_plan_adopts_commit_and_push_and_rewrites_all_lane_heads(self):
