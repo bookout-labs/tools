@@ -484,6 +484,50 @@ class VerifyTest(unittest.TestCase):
                 delivered = json.loads(prompt.partition("\n\nDelivery state:\n")[2].partition("\n")[0])
                 self.assertEqual(delivered["plan"]["slice"]["criteria"], criteria)
 
+    def test_verify_prompt_keeps_the_current_batch_proof_and_drops_planning_history(self):
+        removed = '["tests/test_items.py", [], "test_items", "test_old_case"]'
+        unrelated = '["tests/test_elsewhere.py", [], "test_elsewhere", "test_unrelated"]'
+        result = {"passed": 1, "failed": 0, "skipped": 0}
+        planned = [{**DRIVEN, "kind": "feature", "files": ["items.py"],
+                    "removed_tests": [{"test": removed, "reason": "Replaced."}]},
+                   {**DRIVEN, "kind": "feature", "title": "Keep the item", "files": ["store.py"]}]
+        assumption = {"fact": "The related service stores items.", "citation": {"repository": "a/engine", "path": "items.py"}}
+        related = RelatedCheckout(repository="a/engine", commit="d" * 40, checkout="/pinned/engine")
+        target = state(
+            run=RunState(repo="a/items", issue=8, base_sha="a" * 40, request="Show and store items.", workspace="/checkout"),
+            plan=PlanState(spec="Prior draft rationale.", assumptions=[assumption], batch_issues=[21, 22], slices=planned,
+                           rejected_revisions=["Old rejected revision"]),
+            checks=ChecksState(check="make check", verified_head=HEAD, verify_skill=SKILL, verify="pass", check_exit_code=0,
+                               acceptance_tests=["tests/test_items.py"], test_report=["junit.xml"],
+                               base_tests={removed: result, unrelated: result}),
+            work=WorkState(branch="8-items", published_head=HEAD, attempt_head=MOVED),
+            related=[related],
+        )
+        workspace = MagicMock()
+        workspace.changed_files.return_value = {"items.py"}
+        workspace.tracked_path.side_effect = ["absent", "file"]
+        workspace.tracked_file.return_value = None
+        keep = Path("/attempt")
+        instruction = stage_text("verify") + STAGES["verify"].prepare(target, workspace, Forge()).instruction
+        prompt = assignment("verify", target, instruction, keep)
+        delivered = json.loads(prompt.split("Delivery state:\n")[1])
+        self.assertEqual(delivered["run"], {"repo": "a/items", "issue": 8, "base_sha": "a" * 40,
+                                            "request": "Show and store items.", "workspace": "/checkout"})
+        self.assertEqual(delivered["plan"], {"slices": planned, "assumptions": [assumption], "batch_issues": [21, 22]})
+        self.assertEqual(delivered["work"], {"branch": "8-items", "published_head": HEAD})
+        self.assertEqual(delivered["checks"], {
+            "check": "make check", "verified_head": HEAD, "verify_skill": SKILL, "verify": "pass", "check_exit_code": 0,
+            "acceptance_tests": ["tests/test_items.py"], "test_report": ["junit.xml"], "base_tests": {removed: result},
+        })
+        for fact in (f"Published head verified by Foreman: {HEAD}", f"candidate base {'a' * 40}",
+                     '"items.py": {"base": "absent", "head": "file"}',
+                     f"{related.repository} at {related.commit}: {related.checkout}", "Attempt scratch: /attempt/scratch"):
+            self.assertIn(fact, prompt)
+        for old in ("Prior draft rationale.", "Old rejected revision", "test_unrelated", MOVED,
+                    "replay the pinned synthetic fixture"):
+            self.assertNotIn(old, prompt)
+        self.assertIn(unrelated, target["checks"].base_tests)
+
     def test_vf6_a_contract_criterion_is_driven_against_the_related_service_and_its_capture_is_posted(self):
         """VF6: the verifier gets the assumptions, the contract criterion and each related service started from its pinned
         checkout. A wrong plan's contract criterion fails in the drive, and the posted evidence names the capture of the call."""

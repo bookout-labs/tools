@@ -5,11 +5,12 @@ import http.client
 import os
 from pathlib import Path
 import subprocess
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryFile
 from threading import Event, Thread
 
 from pydantic import BaseModel
 
+from foreman.process_group import owned_group
 from foreman.studio import TOOLS
 from foreman.studio.journal import Envelope
 
@@ -17,6 +18,8 @@ LOCAL = "127.0.0.1"
 ACTIVE_PORT = 8788
 CANDIDATE_PORT = 8789
 START_TIMEOUT = 180
+GIT_TIMEOUT = 120
+SMOKE_TIMEOUT = 3900  # The two-target deadline is 3605 seconds before launcher overhead.
 
 
 class Health(BaseModel):
@@ -118,14 +121,16 @@ class Host:
 
     def fetch(self, sha: str) -> None:
         subprocess.run(["git", "fetch", "--no-tags", f"https://github.com/{TOOLS}.git",
-                        "refs/heads/main:refs/remotes/studio/main"], cwd=self.source, stdin=subprocess.DEVNULL, check=True)
+                        "refs/heads/main:refs/remotes/studio/main"], cwd=self.source, stdin=subprocess.DEVNULL,
+                       timeout=GIT_TIMEOUT, check=True)
         if not self.ancestor(sha, "refs/remotes/studio/main"):
             raise OSError(f"Tools main no longer contains {sha}.")
 
     def verify_initial(self, tag: str, sha: str) -> None:
         ref = f"refs/tags/{tag}"
-        kind = subprocess.check_output(["git", "cat-file", "-t", ref], cwd=self.source, text=True).strip()
-        target = subprocess.check_output(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"], cwd=self.source, text=True).strip()
+        kind = subprocess.check_output(["git", "cat-file", "-t", ref], cwd=self.source, text=True, timeout=GIT_TIMEOUT).strip()
+        target = subprocess.check_output(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"], cwd=self.source, text=True,
+                                         timeout=GIT_TIMEOUT).strip()
         if kind != "tag" or target != sha:
             raise ValueError(f"The annotated initial tag {tag} does not point to {sha}.")
 
@@ -133,18 +138,21 @@ class Host:
         if ancestor == sha:
             return True
         answer = subprocess.run(["git", "merge-base", "--is-ancestor", ancestor, sha], cwd=self.source,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=GIT_TIMEOUT, check=False)
         return answer.returncode == 0
 
     def smoke(self, sha: str) -> tuple[int, str]:
         checkout = self.root / f"smoke-{sha}"
-        subprocess.run(["git", "worktree", "add", "--detach", str(checkout), sha], cwd=self.source, check=True)
+        subprocess.run(["git", "worktree", "add", "--detach", str(checkout), sha], cwd=self.source,
+                       timeout=GIT_TIMEOUT, check=True)
         try:
-            result = subprocess.run(
-                ["uv", "run", "--locked", "foreman", "smoke"], cwd=checkout, stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False,
-                env={**os.environ, "FOREMAN_STUDIO_RELEASE_SMOKE": "1"},
-            )
-            return result.returncode, result.stdout
+            with TemporaryFile(mode="w+t", dir=self.root) as output:
+                with owned_group(
+                    ["uv", "run", "--locked", "foreman", "smoke"], cwd=checkout, stdin=subprocess.DEVNULL,
+                    stdout=output, stderr=subprocess.STDOUT, env={**os.environ, "FOREMAN_STUDIO_RELEASE_SMOKE": "1"},
+                ) as process:
+                    code = process.wait(timeout=SMOKE_TIMEOUT)
+                output.seek(0)
+                return code, output.read()
         finally:
-            subprocess.run(["git", "worktree", "remove", str(checkout)], cwd=self.source, check=True)
+            subprocess.run(["git", "worktree", "remove", str(checkout)], cwd=self.source, timeout=GIT_TIMEOUT, check=True)

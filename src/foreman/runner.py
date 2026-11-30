@@ -31,6 +31,7 @@ from foreman.lane_wave import resume_lane_build
 from foreman.lane_workspace import LaneWorkspace, confirmed_heads
 from foreman.lanes import LanePlan, pinned_lanes
 from foreman.readiness import Escape, MergeState, MergeWait
+from foreman.redaction import register_public_shas
 from foreman.release import release
 from foreman.state import (ReviewState, PlanState, ChecksState, CutOffCall, RunState, StartSettings, SCHEMA_VERSION,
                            DeliveryGraphState, DeliveryGraphUpdate, DeliveryResult, DeliveryState, DeliveryUpdate, LaneBuild, checkpoint_serializer, pull_request_number,
@@ -605,8 +606,21 @@ def _run_report(workspace: Workspace, state: DeliveryState | DeliveryResult, sta
                       lane_calls=[saved.running for saved in _wave_calls(current, plan)], lane_by_child=by_child)
 
 
+def _register_run_shas(state: DeliveryState | DeliveryResult) -> None:
+    work = state.get("work", WorkState())
+    register_public_shas((
+        state["run"].base_sha,
+        *(related.commit for related in state.get("related", [])),
+        work.head_sha or "",
+        work.base_merge.head if work.base_merge else "",
+        state["checks"].verified_head,
+        state.get("merge", MergeState()).merge_commit_sha,
+    ))
+
+
 def _shown(result: DeliveryResult, saved: StateSnapshot, workspace: Workspace) -> Status | None:
     """The status the issue shows for the run's result, with the question it is paused on and, once admitted, its report."""
+    _register_run_shas(result)
     pending = saved.interrupts[0].value if saved.interrupts else None
     prompt = parse_output(HumanPrompt, pending) if result["stop"] == "needs_human" and pending is not None else None
     last = next(iter(result.get("steps", [])[-1:]), "").partition(".")[0] or None
@@ -712,7 +726,7 @@ def run_live_delivery(
     workspace = str(run.workspace.root.resolve())
     client = run.forge
     with (issue_lock(thread), SqliteSaver.from_conn_string(str(checkpoint)) as saver,
-          TemporaryDirectory(prefix="foreman-skills-") as scratch,
+          TemporaryDirectory(prefix="foreman-skills-", dir=checkpoint.parent) as scratch,
           closing(sqlite3.connect(checkpoint, check_same_thread=False)) as connection):
         saver.serde = checkpoint_serializer()
         latest = saver.get_tuple(config)
@@ -744,6 +758,7 @@ def run_live_delivery(
         def rewrite(state: DeliveryState, call: Running | None) -> None:
             """Rewrite the admitted run's report at a moment inside the run, from the state its checkpoint holds then."""
             if state["run"].base_sha:
+                _register_run_shas(state)
                 try:
                     report_text = _run_report(run.workspace, state, start, call)
                 except (WorkspaceError, InvalidOutput) as exc:
@@ -941,6 +956,9 @@ def run_live_delivery(
             invoke(None, restart=(saved.config, {"plan": plan, "merge": saved_values.get("merge", MergeState()),
                                                 "steps": saved_values.get("steps", []), "halt": None, "halt_detail": "",
                                                 "stop": "none"}, "review"))
+        elif finished and saved_values.get("stop") != channels.get("stop"):
+            # The score update routes from the committed checkpoint, so finish this superstep first.
+            graph.invoke(None, config, context=run, durability="sync")
         elif wake and _saved_wave(saved) is not None:
             invoke(None)
         elif starting and (ready or saved.next or saved_values.get("halt") != Halt.budget_exceeded or not batch(saved_values)):

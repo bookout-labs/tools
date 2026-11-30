@@ -8,6 +8,7 @@ from pathlib import Path
 from queue import Queue
 import unittest
 import re
+import shlex
 import sys
 from threading import Event
 import tomllib
@@ -22,7 +23,8 @@ from foreman.adapters.codex import CodexAdapter
 from foreman.adapters.grok import GrokAdapter
 from foreman.config import ModelSpec, NodeConfig, load_config
 from foreman.container import ContainerSpec, Mount, create_arguments
-from foreman.delivery import run_delivery
+from foreman.contract import CONTRACT_PATH
+from foreman.delivery import LiveRun, compile_delivery, run_delivery
 from foreman.dry_run import ScriptHandler, SCRIPTED_USAGE
 from foreman import exec_tool
 from foreman.skill_rules import PACKAGE_SKILLS, export_skills, git, stage_methods
@@ -33,7 +35,7 @@ from container_double import HostContainers
 from skill_fixture import skill_fixture, verify_checkout
 from test_adapters import codex_events, codex_process, fixture_process
 from publication_fixture import contract_text
-from test_runner import EMPTY_SLICE
+from test_runner import EMPTY_SLICE, FakeGitHub
 
 
 DIFF = "git --no-replace-objects diff --no-color a...b --"
@@ -90,6 +92,71 @@ class PermissionsTest(unittest.TestCase):
                         self.assertTrue(any(Path(path).is_relative_to(Path(r)) for r in (*roots, checkout)))
                     for skill, owner in (("verify-board", "verify"), ("formal-recovery", "implement")):
                         self.assertEqual(f".claude/skills/{skill}/SKILL.md" in methods, stage == owner)
+
+    def test_codex_reads_implement_and_review_skills_through_the_attempt_container(self):
+        with skill_fixture() as (config, export_dir), TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            checkout, scratch = root / "checkout", root / "scratch"
+            (checkout / CONTRACT_PATH).parent.mkdir(parents=True)
+            (checkout / CONTRACT_PATH).write_bytes(contract_text("true"))
+            git(checkout, "init", "--quiet")
+            git(checkout, "add", "--all")
+            git(checkout, "-c", "user.name=T", "-c", "user.email=t@example.test", "-c", "commit.gpgSign=false",
+                "commit", "-qm", "Base")
+            base = git(checkout, "rev-parse", "HEAD")
+            host = HostContainers()
+            workspace = LiveWorkspace(checkout, scratch=scratch, containers=host)
+            compile_delivery(ScriptHandler(), config, run=LiveRun(FakeGitHub(), workspace), scratch=export_dir)
+            workspace.prepare_container(base=base, log=None)
+
+            model = ModelSpec.parse("gpt-6.1-sol-high")
+            checks = ChecksState(check="true")
+            state = {"run": RunState(workspace=str(checkout), base_sha=base), "plan": PlanState(work_kind="bug_fix"),
+                     "checks": checks}
+            for stage, expected in (
+                ("implement", {"tdd/SKILL.md", "no-comments/SKILL.md", "unslop/SKILL.md", "technical-writing/SKILL.md"}),
+                ("review", {"blast-radius/SKILL.md", "src/foreman/skills/review-quality.md"}),
+            ):
+                with self.subTest(stage=stage):
+                    instruction, methods, roots = stage_methods(stage, state, export_dir.resolve() / "skills", workspace)
+                    self.assertEqual(set(methods), expected)
+                    plan = {"models": [model.name], "instruction": instruction, "methods": methods, "read_roots": roots,
+                            "target": None, "scope": {"command": DIFF, "inline": []} if stage == "review" else None}
+
+                    def run(args, cwd, env):
+                        entry = next(arg for arg in args if arg.startswith("mcp_servers.foreman.args="))
+                        module, tool, container, workdir, seconds, *only = json.loads(entry.split("=", 1)[1])
+                        self.assertEqual((module, tool, Path(workdir)), ("-m", "foreman.exec_tool", checkout))
+                        paths = re.findall(r"^Read (.+) in full and follow it\.$", args[-1], re.MULTILINE)
+                        self.assertEqual(len(paths), len(expected))
+                        for path in map(Path, paths):
+                            with self.subTest(path=path):
+                                mounts = host.specs[container].mounts
+                                self.assertTrue(any(mount.read_only and path.is_relative_to(mount.path) for mount in mounts),
+                                                f"No read-only container mount covers {path}")
+                                command = shlex.join(("cat", str(path)))
+                                self.assertEqual(exec_tool.run(host, container, Path(workdir), float(seconds), only, command),
+                                                 (f"{path.read_text()}\nThe command exited with 0.", False))
+                        if stage == "review":
+                            self.assertTrue(exec_tool.run(host, container, Path(workdir), float(seconds), only,
+                                                          "echo ungranted")[1])
+                        return fixture_process(args, "success", 0)
+
+                    CliWorker(checkout, run, scratch_root=scratch, containers=workspace.container_route)(
+                        stage, model, {**state, "dispatch_plan": plan}, instruction)
+
+                    if stage != "review":
+                        continue
+                    claude = ModelSpec.parse("claude-opus-5-5-high")
+
+                    def run_claude(args, cwd, env):
+                        self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--add-dir"][:-1], roots)
+                        self.assertEqual(exec_server(args)[3:], [DIFF, "true"])
+                        self.assertNotIn("Granted skill read commands", args[-1])
+                        return fixture_process(args, "success", 0)
+
+                    CliWorker(checkout, run_claude, scratch_root=scratch, containers=workspace.container_route)(
+                        "review", claude, {**state, "dispatch_plan": plan}, instruction)
 
     def test_every_worker_reads_the_related_checkouts_and_none_writes_them(self):
         """Each related checkout the contract names is a read root of all seven stages, which the adapters grant read-only."""

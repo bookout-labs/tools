@@ -1,6 +1,7 @@
 """The section Foreman owns in a pull request body."""
 
 from collections.abc import Iterable
+from functools import partial
 from html import escape
 import json
 import re
@@ -46,9 +47,9 @@ def replace_section(body: str, section: str) -> str:
     return f"{body.rstrip()}\n\n{section}"
 
 
-def prose(text: str) -> str:
+def prose(text: str, *, allow_shas: Iterable[str] = ()) -> str:
     # Closing references and the managed markers belong to Foreman.
-    return escape(redact(text.strip()), quote=False).replace("#", "&#35;")
+    return escape(redact(text.strip(), allow_shas=allow_shas), quote=False).replace("#", "&#35;")
 
 
 def _implementation_sections(text: str) -> dict[str, str]:
@@ -72,6 +73,7 @@ def combine_implementations(texts: Iterable[str]) -> str:
 def drawings(workspace: Workspace, repo: str, base: str, head: str, *, setup_base: str) -> str:
     if repo.casefold() != "bookout-labs/tools":
         return "This pull request changes no Foreman stage."
+    allow_shas = (setup_base, base, head)
     try:
         paths = sorted(workspace.changed_files(base, head))
         output: list[str] = []
@@ -92,13 +94,14 @@ def drawings(workspace: Workspace, repo: str, base: str, head: str, *, setup_bas
                 ("Approved drawing", base, approved.decode() if approved is not None else ""),
                 ("Drawing from checked code", head, native),
             ):
-                source = redact(drawing).replace("`", "#96;").rstrip()
+                source = redact(drawing, allow_shas=allow_shas).replace("`", "#96;").rstrip()
                 block = f"```mermaid\n{source}\n```" if source else "Drawing unavailable."
-                rendered.append(f"**{stage.title()} · {label} · `{revision}`**\n\n{block}")
+                rendered.append(f"**{stage.title()} · {label} · `{redact(revision, allow_shas=allow_shas)}`**\n\n{block}")
     except (WorkspaceError, ValidationError, UnicodeError):
         return UNAVAILABLE
     if result["unknown"]:
-        rendered.append("Foreman could not determine which stages own " + ", ".join(prose(path) for path in result["unknown"]) + ".")
+        paths = ", ".join(prose(path, allow_shas=allow_shas) for path in result["unknown"])
+        rendered.append(f"Foreman could not determine which stages own {paths}.")
     return "\n\n".join(rendered) or "This pull request changes no Foreman stage."
 
 
@@ -108,17 +111,19 @@ def explanation(state: "DeliveryState", workspace: Workspace) -> str:
     head = work.head_sha
     assert head
     base = (work.base_merge.head if work.base_merge else None) or target.base_sha
+    allow_shas = (target.base_sha, base, head)
+    render_prose = partial(prose, allow_shas=allow_shas)
     sections = _implementation_sections(state.get("implementation", ""))
-    why, where, proof, reverse = (prose(sections.get(name, "")) for name in HEADINGS)
+    why, where, proof, reverse = (render_prose(sections.get(name, "")) for name in HEADINGS)
     issue = f"[the cleared issue](https://github.com/{target.repo}/issues/{target.issue})" if target.issue else "the cleared issue"
-    reason = prose(state["plan"].build_title(target.request))
+    reason = render_prose(state["plan"].build_title(target.request))
     why = "\n\n".join(filter(None, (why, f"This work addresses {issue}. {reason}".rstrip())))
     where = "\n\n".join(filter(None, (where, drawings(workspace, target.repo, base, head, setup_base=target.base_sha))))
     proof = proof or "Foreman verified the repository checks at this revision. The builder supplied no success or failure example."
     reverse = reverse or ("Before merge, post a comment on the issue with `foreman stop` on its first line. "
                           "After merge, request a revert of this pull request.")
     return "\n\n".join((
-        START, f"Foreman checked revision `{head}` against base `{base}`.",
+        START, redact(f"Foreman checked revision `{head}` against base `{base}`.", allow_shas=allow_shas),
         *(f"### {heading}\n\n{paragraph}" for heading, paragraph in zip(HEADINGS, (why, where, proof, reverse), strict=True)),
         END,
     ))

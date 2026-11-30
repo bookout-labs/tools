@@ -1,7 +1,7 @@
 """Test review rounds."""
 import tests
 from publication_fixture import BRANCH
-from foreman.state import ReviewState, PlanState, ChecksState, RunState, StartSettings, checkpoint_serializer, SCHEMA_VERSION
+from foreman.state import ReviewState, PlanState, ChecksState, RunState, StartSettings, VerifyState, checkpoint_serializer, SCHEMA_VERSION
 import json
 import os
 import shlex
@@ -16,15 +16,17 @@ from tempfile import TemporaryDirectory
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
-from foreman.worker import CliWorker, run_worker_command
-from unittest.mock import patch
-from foreman.workspace import LiveWorkspace
-from foreman.delivery import LiveRun, compile_delivery, read_delivery_state
+from foreman.worker import CliWorker, assignment, run_worker_command
+from unittest.mock import Mock, patch
+from foreman.workspace import LiveWorkspace, RelatedCheckout, ReviewScope, WorkState, WorktreeState
+from foreman.delivery import LiveRun, compile_delivery, read_delivery_state, stage_text
 from foreman.runner import snapshot_result
-from foreman.stage_output import GateReply
+from foreman.stage_output import DispatchPlan, Finding, GateReply
+from foreman.stages import STAGES
 from foreman.review_round import PASS_LABELS, history
 from foreman.smoke import smoke_verdict
-from foreman.github import LiveForge, ReviewMoved
+from foreman.github import LiveForge, PublishedPullRequest, ReviewMoved
+from foreman.pr_explanation import START, END
 from foreman.config import ModelSpec
 from foreman.adapters import Outcome
 from foreman.adapters.claude import EXEC_TOOL
@@ -116,6 +118,77 @@ SEARCH = "git --no-replace-objects grep -n FOREMAN_REMOVED_PATH {head} -- items.
 
 
 class ReviewRoundsTest(unittest.TestCase):
+    def test_each_review_prompt_keeps_its_drawn_evidence(self):
+        ruling = {"id": "spec:1", "text": "Keep the old client compatible."}
+        assumption = {"fact": "The engine sorts the rows.", "citation": {"repository": "a/engine", "path": "rows.py"}}
+        related = RelatedCheckout(repository="a/engine", commit="d" * 40, checkout="/pinned/engine")
+        changed = {**EMPTY_SLICE, "files": ["items.txt"]}
+        prior = Finding.model_validate({**FINDING, "review_pass": "a"}).model_dump(mode="json")
+        proof = {"criterion": "The old client still works.", "result": "passed",
+                 "observation": "The old client listed two items.", "evidence": "/captures/items.json"}
+        report = VerifyState(tested_head=HEAD, criteria=[proof], outcome="posted",
+                             evidence_url="https://github.com/a/items/pull/12#issuecomment-100")
+        branch = "8-items"
+        request = "Keep the item order."
+        pull = PublishedPullRequest(number=12, state="OPEN", headRefOid=HEAD, baseRefOid=BASE, headRefName=branch,
+                                    baseRefName="main", autoMergeRequest=None, body=f"{START}\nBody evidence.\n{END}")
+        workspace = Mock(demonstrations=Path("/scratch/demonstrations"))
+        workspace.inspect.return_value = WorktreeState(HEAD, True, branch)
+        workspace.review_scope.return_value = ReviewScope("cat /scratch/review.patch", None)
+        workspace.review_context.return_value.base.changed = {"items.txt"}
+        forge = Mock()
+        forge.review_target.return_value = pull
+        forge.parent_issue.return_value = None
+        claimed = {"line": "items.txt:1", "id": "mut-1", "result": "survived"}
+        unrelated = {"line": "items.txt:2", "id": "mut-2", "result": "killed"}
+        check = ChecksState(check="make check", verified_head=HEAD, equivalent_mutations={"mut-1": "Identical at the boundary."},
+                            mutations=[unrelated, claimed],
+                            base_tests={"unrelated-baseline-id": {"passed": 1, "failed": 0, "skipped": 0}})
+        for completed, current in (([], "a"), (["a"], "b"), (["a", "b"], "c")):
+            with self.subTest(review_pass=current):
+                rounds = [{"reviewed_head": HEAD, "base": BASE, "passes": completed, "findings": [prior]}] if completed else []
+                state = {
+                    "run": RunState(repo="a/items", issue=8, request=request, base_sha=BASE), "related": [related],
+                    "work": WorkState(branch=branch, published_head=HEAD), "checks": check, "verify": report,
+                    "plan": PlanState(slice=changed, assumptions=[assumption], spec="Obsolete draft rationale.",
+                                      rejected_revisions=["old candidate digest"]),
+                    "review": ReviewState(review_findings=rounds, findings=[prior], settled_rulings=[ruling]),
+                }
+                stage = STAGES["review"]
+                prepared = stage.prepare(state, workspace, forge)
+                state["dispatch_plan"] = DispatchPlan(models=[], methods=[], instruction="", scope=prepared.scope.record(),
+                                                     target=prepared.target).record()
+                projected, _ = stage.project(state, workspace)
+                prompt = assignment("review", projected, stage_text("review") + prepared.instruction, None)
+                delivered = json.loads(prompt.split("Delivery state:\n")[1])
+                for fact in (request, PASS_LABELS[current], "Pull request: a/items#12", f"Diff base: {BASE}", f"Head: {HEAD}",
+                             "Granted diff command:\ncat /scratch/review.patch",
+                             f"{related.repository} at {related.commit}: {related.checkout}", "Demonstration directory:",
+                             ruling["id"], ruling["text"]):
+                    self.assertIn(fact, prompt)
+                self.assertEqual(delivered["checks"]["check"], "make check")
+                self.assertEqual(delivered["checks"]["verified_head"], HEAD)
+                self.assertEqual(delivered["verify"]["tested_head"], HEAD)
+                self.assertEqual(delivered["verify"]["criteria"], [proof])
+                self.assertEqual(delivered["verify"]["evidence_url"], report.evidence_url)
+                self.assertNotIn("Use the approved drawing and checked trace", prompt)
+                if current == "a":
+                    self.assertNotIn("plan", delivered)
+                    self.assertIn("Read all four required sections", prompt)
+                    self.assertIn("The check section must give both a visible success example and a visible failure "
+                                  "example, each with evidence.", " ".join(prompt.split()))
+                    self.assertIn("Body evidence.", prompt)
+                    continue
+                self.assertEqual(delivered["plan"], {"slice": state["plan"].slice, "assumptions": [assumption], "batch_issues": []})
+                self.assertEqual(delivered["checks"]["equivalent_mutations"], check.equivalent_mutations)
+                self.assertEqual(delivered["checks"]["mutations"], [claimed])
+                self.assertEqual(delivered["review"], {"review_findings": [{key: value for key, value in rounds[0].items() if key != "passes"}]})
+                self.assertEqual(prompt.count(ruling["text"]), 1)
+                for old in ("Read all four required sections", "Body evidence.", "Obsolete draft rationale.",
+                            "old candidate digest", "unrelated-baseline-id"):
+                    self.assertNotIn(old, prompt)
+                self.assertEqual(state["review"].findings, [prior])
+
     def run_rounds(self, reviews, *, initial=None, crash=False, post_crash=False, review_crash=False, review_quota=False,
                    rerun=False, answer=None, trees=None, repo="Example/Repo", mutate=None, later=None, weigh=scripted_weights,
                    reviewed=None):

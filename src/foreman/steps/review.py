@@ -13,6 +13,7 @@ from foreman.github import CommandTimedOut, ForgeError, PullRequest, ReviewComme
 from foreman.outcomes import Halt, stopped
 from foreman.lanes import pinned_lanes
 from foreman.proof import is_test_file
+from foreman.redaction import register_public_shas
 from foreman.review_round import history
 from foreman.stage_output import Finding, names_mutation
 from foreman.stages import HEAD_MOVED, review_head_moved
@@ -151,6 +152,7 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     report, target, repo = rounds[-1], PullRequest.model_validate(plan["target"]), state["run"].repo
     if report.reviewed_head != state["checks"].verified_head or (report.reviewed_head, report.base) != (target.headRefOid, target.baseRefOid):
         return review_head_moved(state)
+    register_public_shas((target.headRefOid, target.baseRefOid))
     scope = TypeAdapter(ReviewScope).validate_python(plan["scope"])
     route = "blocking" if report.blockers else "none"
     body = [f"Review route: {route}. Head: {report.reviewed_head}. Base ref: {report.base}."]

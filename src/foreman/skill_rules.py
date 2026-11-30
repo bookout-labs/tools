@@ -1,6 +1,6 @@
 """Worker methods selected by delivery state."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 SkillSource = Callable[[SkillPin, SkillPin, Path], Path]
 
-Condition = WorkKind | Literal["stateful", "parent"]
+Condition = WorkKind | Literal["parent"]
 Repository = Literal["pstack", "matt_skills"]
 SkillFailureReason = Literal["pin_unavailable", "method_missing"]
 PACKAGE_SKILLS = Path(__file__).resolve().with_name("skills")
@@ -50,8 +50,6 @@ class SkillRule(BaseModel):
         match self.when:
             case None:
                 return True
-            case "stateful":
-                return plan.issue_kind == "slice" and plan.slice is not None and plan.slice["stateful"] is True
             case "parent":
                 return plan.issue_kind == "parent"
             case work_kind:
@@ -177,3 +175,12 @@ def stage_methods(stage: str, state: "DeliveryState", root: Path, workspace: Wor
         methods.append(method.path)
         instructions.append(f"Read {path} in full and follow it.")
     return "\n\n".join(instructions), methods, roots
+
+
+def review_skill_files(methods: Sequence[str], read_roots: Sequence[Path]) -> tuple[Path, ...]:
+    from foreman.stages import STAGES
+
+    # Review's method roots precede its drawing and related checkout roots.
+    export = next((root for root in read_roots if root != PACKAGE_SKILLS), None)
+    return tuple(method.source(export or PACKAGE_SKILLS) for rule in STAGES["review"].skills
+                 if (method := rule.skill).path in methods and (method.kind == "repository_skill" or export is not None))

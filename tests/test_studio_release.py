@@ -1,13 +1,18 @@
 """Offline release traces with local HTTP listeners, scratch state, and a GitHub double."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stderr, suppress
 import http.client
+from io import StringIO
 import json
 import os
 from pathlib import Path
+import runpy
+import signal
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -15,11 +20,12 @@ import httpx
 
 from foreman.receiver import listener as receiver, signature_for
 from foreman.smoke import RELEASE_PROOF, SMOKE_TARGETS, release_smoke_passed, t1_unavailable
+from foreman.state import CheckpointVersionError
 from foreman.studio import TOOLS
 from foreman.studio.controller import Controller
 from foreman.studio.host import ACTIVE_PORT, CANDIDATE_PORT, Health, Host
 from foreman.studio.intake import Intake
-from foreman.studio.journal import Deployment, Journal
+from foreman.studio.journal import Deployment, Envelope, Journal
 from foreman.studio.publish import Batch, Publisher, TagConflict
 from foreman.studio.server import listener, wakes_release
 
@@ -28,6 +34,46 @@ OLD, NEW = "a" * 40, "b" * 40
 
 
 class IntakeTest(unittest.TestCase):
+    def test_managed_forward_timeout_keeps_the_delivery_for_replay(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        repo, issue = "example/production", 1
+        body = json.dumps({"repository": {"full_name": repo}, "action": "labeled", "label": {"name": "Ready"},
+                           "issue": {"number": issue}, "sender": {"login": "operator"}}).encode()
+        runs = Mock()
+        runs.open.side_effect = CheckpointVersionError(48, f"{repo}#{issue}")
+        runs.saving_commit.return_value = OLD
+        self.enterContext(patch("foreman.receiver.release", return_value=NEW))
+        forge = Mock()
+        server = self.enterContext(receiver(("127.0.0.1", 0), SECRET, runs, Mock(), Mock(), forge, managed=True))
+        Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        journal = Journal(root / "inbox.sqlite")
+        intake = Intake(journal)
+        Thread(target=intake.dispatch, daemon=True).start()
+        port = server.server_address[1]
+
+        for command in ("--help", "accept"):
+            with self.subTest(command=command):
+                envelope = Envelope(command, "issues", signature_for(body, SECRET), body, repo)
+
+                def saving_release(argv, **kwargs):
+                    if argv[4] == command:
+                        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+                    return subprocess.CompletedProcess(argv, 0, stdout="ignored\n")
+
+                with patch("foreman.receiver.subprocess.run", side_effect=saving_release), intake.changed:
+                    self.assertTrue(intake.accept(envelope))
+                    intake.replay(port)
+                    self.assertTrue(intake.changed.wait_for(
+                        lambda: envelope.id in intake.interrupted or envelope not in journal.waiting(), timeout=5))
+                self.assertEqual(journal.waiting(), [envelope])
+                forge.upsert_comment.assert_not_called()
+
+                with (patch("foreman.receiver.subprocess.run",
+                            return_value=subprocess.CompletedProcess([], 0, stdout="ignored\n")), intake.changed):
+                    intake.replay(port)
+                    self.assertTrue(intake.changed.wait_for(lambda: not journal.waiting(), timeout=5))
+
     def test_signed_inbox_keeps_arrival_order_and_waits_for_dependents_at_switch(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         journal = Journal(root / "inbox.sqlite")
@@ -328,3 +374,91 @@ class VerdictTest(unittest.TestCase):
         for attempts in ([codex_verify], [attempt("claude-4", "review", "quota")],
                          [attempt("gpt-6", "review", "cli_missing"), codex_ran]):
             self.assertFalse(t1_unavailable({"attempts": attempts}))
+
+    def test_studio_journal_uses_wal_normal_synchronous_and_busy_timeout(self):
+        with TemporaryDirectory() as directory:
+            journal = Journal(Path(directory) / "studio.sqlite3")
+            with journal.connect() as db:
+                mode = db.execute("PRAGMA journal_mode").fetchone()[0]
+                synchronous = db.execute("PRAGMA synchronous").fetchone()[0]
+                timeout = db.execute("PRAGMA busy_timeout").fetchone()[0]
+            self.assertEqual(mode.lower(), "wal")
+            self.assertEqual(synchronous, 1)
+            self.assertGreaterEqual(timeout, 30000)
+
+    def test_smoke_timeout_stops_the_smoke_runner(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        source = root / "source"
+        subprocess.run(["git", "init", "-q", str(source)], check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "Smoke candidate"],
+                       check=True, cwd=source)
+        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
+        pidfile = root / "smoke.pid"
+        launcher = root / "uv"
+        launcher.write_text(f"""#!{sys.executable}
+import os
+from pathlib import Path
+import sys
+import time
+
+if sys.argv[1] == "-m":
+    pidfile = Path({str(pidfile)!r})
+    pending = pidfile.with_suffix(".pending")
+    pending.write_text(str(os.getpid()))
+    pending.replace(pidfile)
+    time.sleep(60)
+else:
+    from foreman.smoke_command import smoke_command
+    sys.executable = __file__
+    sys.exit(smoke_command())
+""")
+        launcher.chmod(0o700)
+        path = f"{root}{os.pathsep}{os.environ['PATH']}"
+        smoke_timeout = 0
+        wait = subprocess.Popen.wait
+
+        def wait_after_child_starts(process, timeout=None):
+            if timeout == smoke_timeout:
+                deadline = time.monotonic() + 30
+                while not pidfile.is_file():
+                    self.assertIsNone(process.poll(), "smoke launcher exited before its child was ready")
+                    if time.monotonic() >= deadline:
+                        self.fail("smoke child did not report its PID")
+                    time.sleep(0.01)
+            return wait(process, timeout=timeout)
+
+        try:
+            with (patch.dict(os.environ, {"PATH": path}), patch("foreman.studio.host.SMOKE_TIMEOUT", smoke_timeout),
+                  patch.object(subprocess.Popen, "wait", wait_after_child_starts),
+                  self.assertRaises(subprocess.TimeoutExpired)):
+                Host(root, source).smoke(sha)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(pidfile.read_text()), 0)
+        finally:
+            if pidfile.is_file():
+                with suppress(ProcessLookupError):
+                    os.kill(int(pidfile.read_text()), signal.SIGKILL)
+
+    def test_production_check_keeps_malformed_tokens_out_of_diagnostics(self):
+        script = Path(__file__).resolve().parents[1] / ".foreman/production-check.py"
+        first, second = "synthetic-part-one", "synthetic-part-two"
+        for variable in ("GH_TOKEN", "GITHUB_TOKEN"):
+            with self.subTest(variable=variable):
+                tokens = dict.fromkeys(("GH_TOKEN", "GITHUB_TOKEN"), "")
+                tokens[variable] = f"{first}\n{second}"
+                stderr = StringIO()
+                with patch.dict(os.environ, tokens), patch("time.sleep"), redirect_stderr(stderr):
+                    main = runpy.run_path(str(script))["main"]
+                    self.assertEqual(main(NEW), 3)
+                self.assertTrue(stderr.getvalue())
+                self.assertNotIn(first, stderr.getvalue())
+                self.assertNotIn(second, stderr.getvalue())
+
+    def test_studio_production_check_rejects_missing_or_invalid_sha(self):
+        script = Path(__file__).resolve().parents[1] / ".foreman/studio-production-check.py"
+        for argv in ([], ["../etc/passwd"], ["not-a-sha"]):
+            with self.subTest(argv=argv):
+                result = subprocess.run([sys.executable, str(script), *argv], capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode, 3)
+                self.assertIn("Expected a full commit SHA", result.stderr)

@@ -16,6 +16,10 @@ Include the literal, fixture values and boundaries that distinguish the required
 wrong result. Prove a criterion the base already meets, as in a refactor or a perf change, by
 drive. Mark a drive criterion that cannot be driven, with the reason.
 
+Every slice acceptance criterion must be provable before merge at the candidate revision.
+Keep the post-merge `production_check` out of slice acceptance criteria. Foreman runs the
+contract's `production_check` itself after merge.
+
 When a proof depends on the verify skill, read it at the pinned contract path. Plan to use
 the named proof when it can run. If it is blocked, record the blocker and propose an alternative
 whose observations at the same candidate revision would cover the same criterion, relevant
@@ -47,7 +51,7 @@ and cite the issue or pinned file and section. Offer to wait, link a prerequisit
 the work or proof. Tell the human to leave the question open while waiting and to reply with the
 decision or availability evidence when ready. For other proof-policy questions, ask only about a
 concrete choice outside the equivalent-proof rule. State the blocked proof, what the proposed
-method would establish and what would remain unproved. Return one typed draft or grounded
-questions for the coordinator or personal agent to relay.
+method would establish and what would remain unproved. Return one typed draft or
+grounded questions for the coordinator or personal agent to relay.
 
 For a large plan, use the pinned index. Cite the drawing’s step IDs in each slice’s acceptance text and preserve the approved coverage, files, dependencies and non-goals.
