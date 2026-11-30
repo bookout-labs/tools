@@ -832,6 +832,7 @@ stages:
         becomes an Implement question. A partial check grants no authority to
         replay. Save the accepted receipt and trace digest before integration.
         Integration requires all confirmed lane tips and the checked trace.
+        The pinned rig exposes preflight for this checked trace.
       - >-
         One trace call may run in addition to the configured build-lane cap.
         It uses the same parent allowance, Dispatch reservations and
@@ -1027,9 +1028,47 @@ stages:
       - >-
         For a large plan, the coordinator has a fresh agent derive the expected trace from the pinned drawing and synthetic issue, final result first and then backward. A second fresh agent checks each row against the same drawing. The coordinator resolves disagreements and preflights the isolated rig, fixture, commands, permissions, budget and time limits. The index pins the trace, fixture and starting state.
       - >-
-        At the first verified combined head, the target’s existing verify skill runs the synthetic issue once in the isolated rig and includes the log in the existing head-bound Verify evidence. Compare the typed inputs, result, saved state, effects and next step row by row. Record each failure and distinguish `first` from `after a stand-in`. Apply a checked stand-in only in the isolated rig, recording replaced and residual effects. With no valid stand-in, record the steps left unexercised. A diagnostic stand-in never proves a drivable acceptance criterion. Existing criterion verdicts still decide the route out of Verify.
+        The rig runs through the pinned target verify skill's replay entry point. At
+        preflight, confirm fixture and starting-state identities, observation
+        and replacement support, test permissions, resource limits and
+        timeout. Before each replay, use a fresh disposable rig with its own
+        state and effect targets. Mount the candidate and approved inputs
+        read-only. Use local test adapters and fixture credentials. Deny
+        production endpoints and access to the delivery checkout, checkpoint,
+        App credentials, live refs and parent issue writer. A rig that cannot
+        establish these boundaries uses `env_unavailable` before running.
       - >-
-        At the fixed head, rerun the repository checks and projection, and run the same fixture from the same starting state. Report any remaining failure, stand-in or unexercised path. The merge handoff requires evidence that the final run completed unaided.
+        Run the real candidate steps through the fixture's observation
+        boundaries. Compare the actual route, result, saved fields, observable
+        effects and next step with the checked rows. Compare field presence,
+        type and value or drawn predicate, distinguishing absent, null and
+        empty. Compare variable model output by structure and outcome. Require
+        exact text only where the drawing requires it. Log missing and
+        unexpected rows and compare the terminal result as well.
+      - >-
+        On the first combined head, record the mismatch and its evidence
+        before applying any stand-in. Compare the next row's actual inputs
+        with the expected ones, including consumed effects. Mark a failure
+        `after a stand-in` when a stand-in or its residual effects explain a
+        difference in inputs, and name that difference. Mark a failure
+        `first` when that dependency is absent, even if an earlier row used
+        a stand-in. Within the rig, replace only the failed row's drawn
+        result, saved fields and effects. Record the replacements and any
+        effects left behind. Continue through every reachable row. If a
+        checked replacement cannot establish the expected successor, record
+        the blocked rows as unexercised and continue any independently
+        reachable rows. A stand-in has no effect on the delivery graph or
+        acceptance evidence.
+      - >-
+        Each mode starts from the same pinned state. In unaided mode continue
+        only where actual execution can proceed and report mismatches and
+        unexercised rows.
+      - >-
+        Foreman atomically seals the typed report by admission, candidate head,
+        checked trace, fixture, starting state and mode. Adopt an intact report
+        for the exact replay identity on re-entry. Restart an interrupted replay
+        from the pin in a fresh rig. A report proves unaided completion when
+        every required row and the terminal result match with zero stand-ins.
       - >-
         Verify drives the combined PR head with all filed child criteria and the pinned synthetic trace. A slice check does not supply a combined Verify verdict. The existing failed-criterion route still applies before the head reaches Review.
       - The verifier never edits, commits, pushes, approves or merges. It writes captures and scratch files to its attempt scratch. Foreman checks after the drive that the tracked and untracked non-ignored files are unchanged at the published head.

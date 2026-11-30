@@ -20,3 +20,18 @@ description: Verify a bookout-labs/tools change at its published head using offl
    Run the contract's check for the full suite and JUnit evidence. Pyright passes with zero errors. For each criterion, cite the test assertion or offline observation that proves it. Mark skipped tests and missing evidence explicitly.
 3. Use the suite's local fixtures for GitHub, workers, containers, and saved runs. Never run `foreman start`, `foreman wake`, `foreman receive`, or `foreman smoke` against a real repository.
 4. Record the head, each command and exit code, and the relevant output. Confirm the checkout's diff still matches the head under verification.
+
+## Synthetic replay
+
+For the pinned drawing-reply scenario, use `.foreman/replay-fixture.json` and
+`.foreman/replay-starting-state.json`. Provision the local replay image from the
+admitted base before preflight:
+
+```sh
+docker build -t foreman-tools-replay:1 -f .claude/skills/verify-foreman-tools/replay.Dockerfile .
+```
+
+The replay driver supplies the pinned input files and candidate as read-only
+exports. The adapter keeps state and effect targets in the rig's tmpfs.
+Trace keys are exact JSON values by default. Use `{"$type":"string"}` for
+variable text and omit keys that must be absent.

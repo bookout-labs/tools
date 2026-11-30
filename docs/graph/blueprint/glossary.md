@@ -29,7 +29,10 @@
 | Build lane | An ordered set of filed slices with exclusive write ownership of its declared files. In a multi-lane plan it has an owned branch, worktree and attempt container. It starts from the admitted base or its confirmed prerequisite commits. |
 | Expected trace | The terminal result and ordered observations for one pinned synthetic issue, derived from the approved drawing. Each row names its inputs, result, saved fields, effects, successor and proposed stand-in or gap. |
 | Checked trace | The full expected trace accepted after a fresh checker examines every row and resolves drawing-backed corrections. Foreman binds the checked artifact by digest. |
-| Stand-in | A checked replacement for a failed row's result, state delta and effects inside the disposable rig. |
+| Stand-in | A checked replacement for a failed row's result, saved fields and effects inside the disposable rig. A stand-in supplies diagnostic continuity. |
+| First failure | A row failure whose input differences are independent of any earlier stand-in. Several rows in one replay can be first failures. |
+| Failure after a stand-in | A row failure with an input difference attributable to a stand-in or a residual effect it left. The replay report names the affected input. |
+| Unaided replay | A replay from the pinned starting state that matches every required row and the terminal result with zero stand-ins. |
 | Running drawing questions | The parent issue's list of open and answered drawing questions. A bound reply applies to one saved continuation. Independent eligible lanes keep building. |
 | Integration merge | The parent branch’s checked merge commit with the admitted base first and the confirmed lane tips as additional parents. Its tree contains the lane-owned contents and the approved generated outputs. It is the first head of the single parent PR. |
 | Proof | How a criterion is proven: test, drive or contract. A test or contract proof names behavior the base lacks, so its acceptance test fails at the base. A criterion the base already meets is proven by drive. A drive criterion that cannot be driven is marked not drivable with a reason. A proof states what the named check must observe and gives any literal or fixture value needed to tell the required behavior from a wrong result. |

@@ -1,0 +1,11 @@
+{
+  "login": "fixture-owner",
+  "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "cursors": {"alpha": {"question": "Does the approved behavior still apply?"}, "beta": {"question": ""}},
+  "human_qa": [],
+  "event": 0,
+  "waves": 0,
+  "next": null,
+  "effects": {},
+  "causes": {}
+}

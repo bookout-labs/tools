@@ -192,6 +192,10 @@ approved drawing and re-asks when a ruling requires a drawing change.
 A different drawing requires approval at its new commit.
 [Warp Blueprint gates](https://docs.warp.dev/factories/blueprints/gates/) · [Issue #547](https://github.com/bookout-labs/tools/issues/547)
 
+#547 runs the pinned scenario in fresh disposable test state. Checked stand-ins
+keep reachable diagnostic rows running. Foreman seals the report for its exact
+replay inputs, including the head and mode.
+
 ## D20. When should Spec ask about an unmet environment prerequisite?
 
 #529. Use the existing Spec gates for an unmet environment prerequisite. Triage checks linked blockers and the repository contract. Spec checks the environment required by the requested work against the issue, decisions and tracked configuration. Record slice-specific prerequisites in the issue or the target's tracked decisions, with the environment and the dependency or evidence that makes the work eligible. Keep shared test setup and test secret names in `.foreman/contract.yaml` using its existing fields.
