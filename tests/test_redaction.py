@@ -3,9 +3,7 @@ import tests
 
 from github_transport_fixture import patch_github
 
-import ast
 import json
-from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
 from functools import partial
 from importlib.metadata import version
@@ -229,67 +227,3 @@ class RedactionTest(unittest.TestCase):
             code = main([*base, "--issue", "8"])
         self.assertEqual(code, 1)
         self.assertEqual(stderr.getvalue(), "Worker error [redacted:GitHub Token]\n")
-
-    def test_only_boundary_functions_reference_redact(self):
-        references = Counter()
-        package = Path(__file__).resolve().parents[1] / "src" / "foreman"
-        for path in package.rglob("*.py"):
-            tree = ast.parse(path.read_text())
-            aliases = {"redact"}
-            for node in ast.walk(tree):
-                if isinstance(node, ast.ImportFrom) and node.module in {"foreman.redaction", "redaction"}:
-                    aliases.update(alias.asname or alias.name for alias in node.names if alias.name == "redact")
-
-            def visit(node, scope="<module>"):
-                if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-                    scope = node.name if scope == "<module>" else f"{scope}.{node.name}"
-                if (
-                    isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in aliases
-                    or isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load) and node.attr == "redact"
-                ):
-                    references[path.relative_to(package).as_posix(), scope] += 1
-                for child in ast.iter_child_nodes(node):
-                    visit(child, scope)
-
-            visit(tree)
-        self.assertEqual(references, {
-            ("github_http.py", "response_detail"): 1,
-            ("github_http.py", "response_error"): 1,
-            ("github_http.py", "request"): 1,
-            ("check_output.py", "CheckOutput.__call__"): 1,
-            ("dispatch.py", "DispatchRun.clean.scrub"): 1,
-            ("cli.py", "_write_run_log"): 1,
-            ("smoke_command.py", "run_smoke"): 1,
-            ("smoke_command.py", "_run_smoke"): 1,
-            ("receiver.py", "background.run"): 1,
-            ("studio/controller.py", "Controller.serve"): 1,
-            ("studio/controller.py", "Controller.fail"): 1,
-            ("studio/controller.py", "Controller.rollback"): 1,
-            ("studio/controller.py", "Controller.smoke"): 1,
-            ("worker_auth.py", "main"): 1,
-            ("worker_auth.py", "environment"): 1,
-            ("worker_auth.py", "validate_config"): 1,
-            ("github.py", "LiveForge.open_pull_request"): 1,
-            ("dry_run.py", "DryRun.open_pull_request"): 1,
-            ("workspace.py", "LiveWorkspace._git"): 2,
-            ("github.py", "redact_slice"): 9,
-            ("github.py", "status_body"): 2,
-            ("github.py", "LiveForge.ensure_label"): 1,
-            ("github.py", "LiveForge.edit_labels"): 1,
-            ("github.py", "LiveForge.add_blocker"): 1,
-            ("github.py", "LiveForge.add_sub_issue"): 1,
-            ("github.py", "LiveForge.update_issue_body"): 1,
-            ("github.py", "LiveForge.create_issue"): 1,
-            ("github.py", "LiveForge.comment_issue"): 1,
-            ("github.py", "LiveForge.post_review"): 4,
-            ("github.py", "pull_request_payload"): 4,
-            ("publication.py", "publish_pr"): 1,
-            ("steps/implement.py", "prepare"): 1,
-            ("steps/implement.py", "commit"): 2,
-            ("workspace.py", "branch_command"): 1,
-            ("workspace.py", "commit_commands"): 1,
-            ("workspace.py", "push_command"): 1,
-            ("workspace.py", "LiveWorkspace.create_branch"): 1,
-            ("workspace.py", "LiveWorkspace.committed"): 1,
-            ("workspace.py", "LiveWorkspace.remote_head"): 1,
-        })

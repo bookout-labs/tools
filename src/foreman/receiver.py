@@ -27,6 +27,7 @@ from foreman.studio import PORT as PORT
 SECRET_PATH = "~/.config/bookout-foreman/webhook-secret"
 # GitHub waits 10 seconds for a reply and caps a delivery's payload at 25 MB.
 TIMEOUT = 10
+FORWARD_TIMEOUT = 60
 MAX_BODY = 25 * 1024 * 1024
 
 Command = Callable[[list[str]], int]
@@ -178,8 +179,10 @@ def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: 
         saved = runs.saving_commit(repo, issue)
         cli = ["uvx", "--from", f"git+https://github.com/bookout-labs/tools@{saved}", "foreman"]
         try:
-            startable = saved is not None and subprocess.run([*cli, "--help"], stdout=subprocess.DEVNULL, check=False).returncode == 0
-        except OSError:
+            startable = saved is not None and subprocess.run(
+                [*cli, "--help"], stdout=subprocess.DEVNULL, timeout=FORWARD_TIMEOUT, check=False,
+            ).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
             startable = False
         if not startable:
             notice = f"Foreman could not continue {repo}#{issue} on its saving release."
@@ -204,12 +207,12 @@ def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: 
                     payload.write(body)
                     payload.flush()
                     accepted = subprocess.run([*cli, "accept", "--event", event, payload.name],
-                                              stdout=subprocess.PIPE, text=True, check=False)
+                                              stdout=subprocess.PIPE, text=True, timeout=FORWARD_TIMEOUT, check=False)
                 if accepted.returncode:
                     print(f"accept {repo}#{issue} exited {accepted.returncode}", flush=True)
                     return
                 answers = release_answers(accepted.stdout)
-            except (OSError, AcceptError) as exc:
+            except (OSError, subprocess.TimeoutExpired, AcceptError) as exc:
                 print(f"accept {repo}#{issue}: {exc}", flush=True)
                 return
 

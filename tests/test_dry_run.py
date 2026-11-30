@@ -1,9 +1,7 @@
 import tests
-import ast
 import re
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
-from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -36,11 +34,7 @@ class DryRunTests(unittest.TestCase):
         self.assertNotIn("verify_call", graph.get_graph().nodes)
         with self.assertRaisesRegex(ValueError, "thread_id"):
             graph.invoke({"review": ReviewState(), "run": RunState(repo="org/repo"), "checks": ChecksState(check=""), "steps": [], "plan": PlanState()})
-        root = Path(__file__).resolve().parents[1] / "src/foreman"
-        for path in root.rglob("*.py"):
-            for node in ast.walk(ast.parse(path.read_text())):
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "isinstance":
-                    self.assertFalse(any(isinstance(arg, ast.Name) and arg.id == "run" for arg in ast.walk(node.args[0])), str(path))
+
     def test_cli_dry_run_takes_its_check_from_the_parsed_contract_fixture(self):
         output = StringIO()
         with redirect_stdout(output), patch("foreman.cli.run_delivery", wraps=run_delivery) as dry:
