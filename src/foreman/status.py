@@ -7,6 +7,8 @@ Foreman has no dashboard, so the issue holds the run's state. The checkpoint dec
 from dataclasses import dataclass, field
 from typing import Literal
 
+from foreman.budget import reservation_with_known_charges
+from foreman.slices import batch
 from foreman.github import DOING_LABEL, DONE_LABEL, NEEDS_ANSWER_LABEL, READY_LABEL, RUN_LABELS, STOPPED_LABEL, Forge, owned_comments, run_label
 from foreman.outcomes import HALTS, PAUSES, Halt
 from foreman.stage_output import HumanPrompt
@@ -62,6 +64,12 @@ def status_of(result: DeliveryResult, stage: str | None, prompt: HumanPrompt | N
         return None  # An unfinished invocation keeps the stage's Doing, and an unadmitted issue keeps Ready.
     if (code := result.get("halt")) is not None:
         policy = HALTS[Halt(code)]
+        start = result.get("start")
+        if code == Halt.budget_exceeded and start and batch(result) and reservation_with_known_charges(
+                start.max_tokens, start.max_budget_usd, result.get("attempts", [])[start.budget_attempt_offset:], detail):
+            step = next(iter(result.get("steps", [])[-1:]), "the current step")
+            return Status(STOPPED_LABEL, f"Foreman halted with {code} before the next paid call at {step}. "
+                          f"Add Ready to the parent issue to start the next budget run.\n\n{detail}")
         retry = " Remove and add Ready to resume at the halted step." if policy.recovery == "retry" else ""
         # Before admission Foreman owns no label, so Ready stays for the next start that admits the issue.
         label = STOPPED_LABEL if result["run"].base_sha else None

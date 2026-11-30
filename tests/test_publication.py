@@ -37,6 +37,34 @@ BUILDER_SESSION = "00000000-0000-4000-8000-00000000b11d"
 
 
 class PublicationTest(PublicationFixture):
+    def test_slice_heads_remain_pinnable_after_empty_slice_and_combined_repair(self):
+        from foreman.slices import prefix
+        from foreman.state import PlanState, ReviewState, RunState
+
+        base = self.git("rev-parse", "HEAD")
+        workspace = LiveWorkspace(self.checkout)
+        workspace.create_branch(self.branch, "main", pinned=base)
+        (self.checkout / "items.txt").write_text("First checked slice\n")
+        workspace.commit("First slice\n\nForeman-Slice: #101")
+        first = self.git("rev-parse", "HEAD")
+        self.git("push", "origin", self.branch)
+        workspace.commit("Already holds\n\nForeman-Slice: #102", allow_empty=True)
+        second = self.git("rev-parse", "HEAD")
+        self.assertEqual(workspace.tree(second), workspace.tree(first))
+        (self.checkout / "items.txt").write_text("Combined review fix\n")
+        workspace.commit("Review fix")
+        fixed = self.git("rev-parse", "HEAD")
+        self.git("push", "origin", self.branch)
+        state = {"run": RunState(base_sha=base, request=f"Issue\n\nlarge plan {base} plan.yaml"),
+                 "plan": PlanState(batch_issues=[101, 102], slices=[EMPTY_SLICE, EMPTY_SLICE]),
+                 "checks": ChecksState(), "review": ReviewState()}
+        self.assertEqual(prefix(workspace, state, fixed), [(101, first), (102, second)])
+        consumer = self.checkout.parent / "consumer"
+        self.git("init", str(consumer))
+        self.git("-C", str(consumer), "fetch", str(self.remote), first)
+        self.assertEqual(self.git("-C", str(consumer), "rev-parse", "FETCH_HEAD"), first)
+        self.assertEqual(self.git("-C", str(consumer), "show", "FETCH_HEAD:items.txt"), "First checked slice")
+
     def test_new_branch_uses_origin_with_stale_missing_or_detached_local_base(self):
         for kind in ("stale", "missing", "newer", "divergent"):
             with self.subTest(kind=kind):

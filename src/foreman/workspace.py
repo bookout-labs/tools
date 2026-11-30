@@ -114,7 +114,7 @@ class WorkState(BaseModel, frozen=True, extra="forbid"):
 
     def moved_to(self, head: str | None, *, conflict: bool = False) -> "WorkState":
         """The handoff to Implement for a repair: it fetches a moved PR head and rebuilds on it, or merges the base on a conflict."""
-        return WorkState(branch=self.branch, base=self.base, repair_head=head, base_merge=BaseMerge() if conflict else self.base_merge)
+        return WorkState(branch=self.branch, base=self.base, published_head=self.published_head, repair_head=head, base_merge=BaseMerge() if conflict else self.base_merge)
 
     def misplaced(self, root: Path, worktree: "WorktreeState") -> str | None:
         """The dirty_worktree report of a checkout that is not on the owned branch at the attempt's parent, or None when it is."""
@@ -352,8 +352,9 @@ class Workspace(Protocol):
     def base_head(self, base: str) -> str: ...
     def merge(self, head: str) -> list[str]: ...
     def abandon_merge(self, branch: str, parent: str, base_branch: str) -> None: ...
-    def commit(self, message: str) -> None: ...
+    def commit(self, message: str, *, allow_empty: bool = False) -> None: ...
     def committed(self, parents: Sequence[str], message: str) -> bool: ...
+    def slice_history(self, base: str, head: str) -> list[tuple[str, str, str]]: ...
     def reconcile(self, parent: str, branch: str, base_branch: str, *, base: str | None = None) -> ImplementationCandidate | None: ...
     def tree(self, head: str | None) -> str: ...
     def changed_files(self, base: str, tree: str) -> frozenset[str]: ...
@@ -377,8 +378,9 @@ def branch_command(branch: str, base: str) -> list[str]:
     return ["git", "switch", "-c", redact(branch), base]
 
 
-def commit_commands(message: str) -> list[list[str]]:
-    return [["git", "add", "--all"], ["git", "commit", "-m", redact(message)]]
+def commit_commands(message: str, *, allow_empty: bool = False) -> list[list[str]]:
+    options = ["--allow-empty"] if allow_empty else []
+    return [["git", "add", "--all"], ["git", "commit", *options, "-m", redact(message)]]
 
 
 def push_command(remote: str, branch: str) -> list[str]:
@@ -899,8 +901,8 @@ class LiveWorkspace:
                 digest.update(os.fsencode(os.readlink(path)) if path.is_symlink() else path.read_bytes())
         return digest.hexdigest()
 
-    def commit(self, message: str) -> None:
-        for command in commit_commands(message):
+    def commit(self, message: str, *, allow_empty: bool = False) -> None:
+        for command in commit_commands(message, allow_empty=allow_empty):
             self._git(*command[1:])
 
     def _bot_identity(self) -> dict[str, str]:
@@ -921,6 +923,15 @@ class LiveWorkspace:
                 return False
         return (os.fsdecode(self._git("show", "-s", "--format=%P%n%B", "HEAD")).strip()
                 == f"{' '.join(parents)}\n{redact(message)}".strip())
+
+    def slice_history(self, base: str, head: str) -> list[tuple[str, str, str]]:
+        log = self._git("log", "--no-show-signature", "--reverse", "--first-parent", "--format=%H%x00%P%x00%(trailers:key=Foreman-Slice,valueonly,separator=%x1f)",
+                        f"{base}..{head}", "--")
+        rows: list[tuple[str, str, str]] = []
+        for line in os.fsdecode(log).splitlines():
+            sha, parents, trailer = line.split("\0", 2)
+            rows.append((sha, parents, trailer))
+        return rows
 
     def tree(self, head: str | None) -> str:
         """Resolve a revision, or snapshot the next commit tree through a private index."""

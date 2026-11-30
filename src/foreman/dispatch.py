@@ -159,7 +159,8 @@ class DispatchRun:
 def reserve(state: DispatchState, runtime: Runtime[DispatchRun]) -> dict[str, object]:
     run, caller, stage = runtime.context, state["caller"], state["stage"]
     attempts, limits, caps = caller.get("attempts", []) + state.get("attempts", []), caller["run"], run.start
-    if detail := budget_stop(caps.max_tokens, caps.max_budget_usd, attempts):
+    charged = attempts[caps.budget_attempt_offset:]
+    if detail := budget_stop(caps.max_tokens, caps.max_budget_usd, charged):
         return {"halt": Halt.budget_exceeded, "detail": detail}
     index = state.get("index", 0)
     try:
@@ -183,8 +184,8 @@ def reserve(state: DispatchState, runtime: Runtime[DispatchRun]) -> dict[str, ob
         raise
     except (ForgeError, WorkspaceError) as exc:
         return {"halt": Halt.git_failed, "detail": str(exc)}
-    assert (work := work_tokens(attempts)) is not None
-    dollars = dollar_admission(BudgetUsd(Decimal(caps.max_budget_usd)), attempts)
+    assert (work := work_tokens(charged)) is not None
+    dollars = dollar_admission(BudgetUsd(Decimal(caps.max_budget_usd)), charged)
     assert isinstance(dollars, Remaining)  # budget_stop stopped every other admission.
     budget = usd_text(BudgetUsd(dollars.usd))
     model = plan["models"][index]
@@ -221,7 +222,7 @@ def reconcile(state: DispatchState, runtime: Runtime[DispatchRun]) -> dict[str, 
     update: dict[str, object] = {"attempts": [record], "reservation": None, **returned, **ended, **({"sessions": held} if moved else {})}
     if outcome and outcome.kind == "failed":  # Invalid output stays stopped, charged like any attempt.
         return {**update, "halt": Halt.invalid_output, "detail": f"{stage} output from {model.name}: {outcome.detail}"}
-    attempts = state["caller"].get("attempts", []) + state.get("attempts", []) + [record]
+    attempts = (state["caller"].get("attempts", []) + state.get("attempts", []) + [record])[caps.budget_attempt_offset:]
     if outcome and outcome.kind == "budget_exhausted":
         parts = (f"{stage} {model.name} exhausted its dollar budget.", dollar_detail(caps.max_budget_usd, attempts),
                  record.get("detail"), outcome.detail)
@@ -276,6 +277,6 @@ def compile_dispatch() -> CompiledStateGraph[DispatchState, DispatchRun, Dispatc
 
 DECLARATIONS = {"halts": [Halt.budget_exceeded, Halt.worker_unavailable, Halt.invalid_output, Halt.git_failed, Halt.model_dependency_missing, Halt.dirty_worktree],
                 "retries": {"provider_fallback": "eligible configured model order and remaining allowance", "quota_resume": "Ready added again once a qualified model is available, and remaining allowance",
-                            "invalid_answer": "one repair turn in the same session with the exact validation error", "budget_resume": "Ready added again after the operator raises the budget cap"}}
+                            "invalid_answer": "one repair turn in the same session with the exact validation error", "budget_resume": "Ready after a qualifying large-plan reservation halt, or after the operator raises the blocking caps"}}
 # Calling steps hold this one compiled graph, so introspection finds it nested under each caller.
 DISPATCH = compile_dispatch()

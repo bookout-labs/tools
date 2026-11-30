@@ -48,6 +48,7 @@ class StartSettings(BaseModel, frozen=True, extra="forbid"):
     human_login: str
     max_tokens: int
     max_budget_usd: str
+    budget_attempt_offset: int = 0
 
 
 # A failed check, weakened checks and a surviving mutation each return to the builder with their evidence.
@@ -88,7 +89,7 @@ class ChecksState(BaseModel, frozen=True, extra="forbid"):
                            failure_output=self.failure_output if self.verify in FAILED else "")
 
 
-SCHEMA_VERSION = 48
+SCHEMA_VERSION = 49
 
 
 def checkpoint_serializer() -> JsonPlusSerializer:
