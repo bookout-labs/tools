@@ -46,6 +46,7 @@ from foreman.worker import AttemptJournal, worker_lock
 _CHECKPOINT_STATE = TypeAdapter(DeliveryGraphState)
 _DELIVERY_UPDATE = TypeAdapter(DeliveryGraphUpdate)
 Graph = CompiledStateGraph[DeliveryState, LiveRun, DeliveryGraphState, DeliveryResult]
+_MERGE_FINALIZATION_PENDING = "merge_finalization_pending"
 
 
 @dataclass
@@ -272,7 +273,10 @@ def _asked(graph: Graph, saver: SqliteSaver, config: RunnableConfig) -> StateSna
 def resumes_on_ready(saved: CheckpointTuple) -> bool:
     """Whether Ready added again resumes the saved run: one on a resumable halt, or an interrupted one (intake.policy). Read
     under the run's lock, a run that has not ended, is not halted and is neither paused at a gate nor waiting in merge has a
-    step under way that no process runs, as after a host crash or a killed process."""
+    step under way that no process runs, as after a host crash or a killed process. Ready also finishes an interrupted
+    recovery of a terminal merge result."""
+    if saved.metadata.get(_MERGE_FINALIZATION_PENDING) is True:
+        return True
     values = saved.checkpoint["channel_values"]
     if _pauses(saved):
         return False
@@ -476,7 +480,10 @@ def record_escapes(checkpoint: Path, repo: str, issue: int, forge: Forge, score:
     with issue_lock(thread, wait=True), SqliteSaver.from_conn_string(str(checkpoint)) as saver:
         saver.serde = checkpoint_serializer()
         graph = shape(saver)
-        values = graph.get_state(config).values
+        saved = graph.get_state(config)
+        if saved.metadata and saved.metadata.get(_MERGE_FINALIZATION_PENDING) is True:
+            config["metadata"] = {_MERGE_FINALIZATION_PENDING: True}
+        values = saved.values
         merge = values.get("merge", MergeState())
         if merge.status != "merged":
             return []
@@ -648,9 +655,11 @@ def run_live_delivery(
         channels = prior.checkpoint["channel_values"] if prior else {}
         if prior is not None:
             require_schema_version(channels, thread)
-        # A start is a new run or the resume of a resumable halt or an interrupted run. It reads the repository's settings once,
-        # before the graph. A wake is never a start.
-        starting = not wake and (prior is None or resumes_on_ready(prior))
+        finalizing_merge = not wake and prior is not None and prior.metadata.get(_MERGE_FINALIZATION_PENDING) is True
+        if finalizing_merge:
+            config["metadata"] = {_MERGE_FINALIZATION_PENDING: True}
+        # A start reads the repository settings before running the graph. Finalization uses the saved result and settings.
+        starting = not wake and not finalizing_merge and (prior is None or resumes_on_ready(prior))
         if starting and prior is None and latest is not None:
             # A thread holds one run, so a new run inherits nothing of a start that saved only its input.
             saver.delete_thread(thread)
@@ -662,12 +671,14 @@ def run_live_delivery(
                 start = repository(client, repo)
             except (NotReady, ReadFailed) as exc:
                 refusal = exc
-        def mirror(status: Status) -> None:
-            """The issue shows the checkpoint's state. A GitHub failure here never changes the run."""
+        def mirror(status: Status) -> bool:
+            """The issue shows the checkpoint's state. A GitHub failure here never changes the run result."""
             try:
                 write_status(client, repo, issue, status)
             except ForgeError as exc:
                 log(f"status not written: {exc}")
+                return False
+            return True
 
         def rewrite(state: DeliveryState, call: Running | None) -> None:
             """Rewrite the admitted run's report at a moment inside the run, from the state its checkpoint holds then."""
@@ -796,9 +807,12 @@ def run_live_delivery(
                 if answer != answers[-1]:
                     raise AnswerError("This question was already answered differently. Resume with the recorded answer.")
         if (resumes and starting and saved_values is not None
-                and (saved_values.get("stop") == "merged" or saved_values.get("halt") in RESUMABLE_HALTS)
+                and (finished or saved_values.get("halt") in RESUMABLE_HALTS)
                 and any(task.name == "merge" and task.result is not None for task in saved.tasks)):
-            # Commit the finished merge task's pending writes before scoring or routing from its halt.
+            # Save the result and its need for finalization together, so another Ready can finish after a crash.
+            if finished:
+                finalizing_merge = True
+                config["metadata"] = {_MERGE_FINALIZATION_PENDING: True}
             graph.update_state(config, saved_values, as_node="merge")
             saved = _asked(graph, saver, config)
         # A merge gate's answer is saved before the stage reads GitHub again, so it never depends on a replay.
@@ -908,8 +922,9 @@ def run_live_delivery(
                 log(f"status not written: GitHub {exc.answer}.\n{early_status.text}")
         elif early_result is None:
             # An early result was never saved, so the issue keeps the status its checkpoint last showed.
-            if (status := _shown(result, saved)) is not None:
-                mirror(status)
+            if (status := _shown(result, saved)) is not None and mirror(status) and finalizing_merge:
+                completed: RunnableConfig = {**config, "metadata": {_MERGE_FINALIZATION_PENDING: False}}
+                graph.update_state(completed, {"stop": result["stop"]}, as_node="merge")
         if early_result is None and result.get("stop") in ("blocked", Halt.not_ready):
             # Open prerequisites or a missing requirement leave the issue unadmitted, so a later Ready starts it fresh.
             # The status comment already names a missing requirement and its fix.
