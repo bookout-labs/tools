@@ -2084,6 +2084,10 @@ Include the literal, fixture values and boundaries that distinguish the required
 wrong result. Prove a criterion the base already meets, as in a refactor or a perf change, by
 drive. Mark a drive criterion that cannot be driven, with the reason.
 
+Every slice acceptance criterion must be provable before merge at the candidate revision.
+Keep the post-merge `production_check` out of slice acceptance criteria. Foreman runs the
+contract&#x27;s `production_check` itself after merge.
+
 When a proof depends on the verify skill, read it at the pinned contract path. Plan to use
 the named proof when it can run. If it is blocked, record the blocker and propose an alternative
 whose observations at the same candidate revision would cover the same criterion, relevant
@@ -2148,6 +2152,9 @@ repository checkouts. Keep repository and GitHub state read-only.
 2. Does any slice dictate code in place of behavior? Flag a prescribed edit, expression or function to write.
 3. Can each criterion be proven the way the plan says? Check the proof against the pinned files and
    any assumptions it relies on, including the reason given for a criterion marked not drivable.
+   Verify runs before merge. Flag any drivable criterion that requires the pull request to already
+   be merged, such as running the contract&#x27;s post-merge `production_check`. Foreman runs that check
+   itself after merge.
    For test or contract proof, read the pinned assertion, fixture and repository check entry
    point. For a new test, compare its proposed assertion and distinguishing inputs with the issue,
    the pinned test setup and the base&#x27;s behavior. Check the exact literals and boundaries.

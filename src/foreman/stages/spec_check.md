@@ -9,6 +9,9 @@ repository checkouts. Keep repository and GitHub state read-only.
 2. Does any slice dictate code in place of behavior? Flag a prescribed edit, expression or function to write.
 3. Can each criterion be proven the way the plan says? Check the proof against the pinned files and
    any assumptions it relies on, including the reason given for a criterion marked not drivable.
+   Verify runs before merge. Flag any drivable criterion that requires the pull request to already
+   be merged, such as running the contract's post-merge `production_check`. Foreman runs that check
+   itself after merge.
    For test or contract proof, read the pinned assertion, fixture and repository check entry
    point. For a new test, compare its proposed assertion and distinguishing inputs with the issue,
    the pinned test setup and the base's behavior. Check the exact literals and boundaries.

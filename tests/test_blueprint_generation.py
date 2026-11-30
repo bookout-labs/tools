@@ -25,6 +25,27 @@ class BlueprintGenerationTest(unittest.TestCase):
             " ".join(builder.split()),
         )
 
+    def test_spec_requires_pre_merge_proof_at_the_candidate_revision(self):
+        spec = (BLUEPRINT / "prompts" / "spec.md").read_text(encoding="utf-8")
+        self.assertEqual(spec, (ROOT / "src/foreman/stages/spec.md").read_text(encoding="utf-8"))
+        self.assertIn(
+            "Every slice acceptance criterion must be provable before merge at the candidate revision. "
+            "Keep the post-merge `production_check` out of slice acceptance criteria. "
+            "Foreman runs the contract's `production_check` itself after merge.",
+            " ".join(spec.split()),
+        )
+
+    def test_spec_check_flags_drive_criteria_that_require_merge(self):
+        spec_check = (BLUEPRINT / "prompts" / "spec_check.md").read_text(encoding="utf-8")
+        self.assertEqual(spec_check, (ROOT / "src/foreman/stages/spec_check.md").read_text(encoding="utf-8"))
+        question_three = spec_check.partition("\n3. ")[2].partition("\n\n")[0]
+        self.assertIn(
+            "Verify runs before merge. Flag any drivable criterion that requires the pull request "
+            "to already be merged, such as running the contract's post-merge `production_check`. "
+            "Foreman runs that check itself after merge.",
+            " ".join(question_three.split()),
+        )
+
     def test_spec_draft_statechart_is_always_in_the_drawing_runtime_and_review_index(self):
         target = projection.load_target()["stages"]["spec"]
         runtime = projection.project()["procedures"]["spec"]
