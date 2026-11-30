@@ -89,12 +89,12 @@ class PublicationTest(PublicationFixture):
         self.assertEqual(result["stop"], "publication_unreconciled")
 
     def test_pu4_stage_ownership_uses_both_renamed_paths_and_reports_unknown(self):
-        from docs.graph.blueprint import project_actual as projector
+        from docs.graph.blueprint import pr_drawings as projector
 
         target = projector.load_target()
         graph = projector.project
         with patch.object(projector, "project", side_effect=AssertionError("No stage needs projection")) as compile_graph:
-            empty = projector.pr_drawings(target, target, ["docs/graph/blueprint/glossary.md"], compile_graph)
+            empty = projector.render_affected(target, target, ["docs/graph/blueprint/glossary.md"], compile_graph)
         self.assertEqual(empty, {"stages": {}, "unknown": []})
         for path in ("src/foreman/stages/implement.md", "src/foreman/workspace.py"):
             file = self.checkout / path
@@ -110,7 +110,7 @@ class PublicationTest(PublicationFixture):
         head = self.git("rev-parse", "HEAD")
         workspace = LiveWorkspace(self.checkout)
         paths = sorted(workspace.changed_files(base, head))
-        result = projector.pr_drawings(target, target, paths, graph)
+        result = projector.render_affected(target, target, paths, graph)
         self.assertEqual(set(result["stages"]), {"implement", "spec", "verify"})
         self.assertEqual(result["unknown"], ["src/foreman/stages/unknown.md"])
         approved = "flowchart TD\n    a[Approved step]"

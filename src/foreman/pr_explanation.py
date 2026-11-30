@@ -56,7 +56,7 @@ def drawings(workspace: Workspace, repo: str, base: str, head: str, *, setup_bas
     try:
         paths = sorted(workspace.changed_files(base, head))
         output: list[str] = []
-        invoke = shlex.join((f"{BLUEPRINT}/project_actual.py", "--pr-drawings", base, json.dumps(paths)))
+        invoke = shlex.join((f"{BLUEPRINT}/pr_drawings.py", base, json.dumps(paths)))
         command = ('python=python3; if [ -x .venv/bin/python ]; then python=.venv/bin/python; fi; '
                    f'PYTHONPATH=src "$python" {invoke}')
         exit_code = workspace.run(command, base=setup_base, log=output.append)

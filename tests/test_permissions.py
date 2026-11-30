@@ -262,7 +262,7 @@ class PermissionsTest(unittest.TestCase):
             return script(node, model, state, instruction)
         with skill_fixture() as (config, scratch):
             run_delivery(handler, repo="org/repo", request="Change", config=config, scratch=scratch)
-        for rule in ("Read the target checkout at the named base", "pinned base:", "grounded questions", "target_repository: org/repo"):
+        for rule in ("Read the target checkout at the named base", "pinned base:", "ask a grounded question instead", "target_repository: org/repo"):
             self.assertIn(rule, instructions[0])
 
     def test_the_reviewer_runs_only_its_diff_command_and_the_contract_s_check_in_the_container(self):
