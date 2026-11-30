@@ -405,6 +405,7 @@ class RepositoryPermission(BaseModel, strict=True):
 class Forge(Protocol):
     def default_branch(self, repo: str) -> str: ...
     def open_pull_request(self, repo: str, head: str, base: str, title: str, body: str) -> None: ...
+    def update_pull_request_body(self, repo: str, pull: PublishedPullRequest, body: str) -> None: ...
     def pull_request_for(self, repo: str, branch: str) -> PublishedPullRequest | None: ...
     def close_pull_request(self, repo: str, number: int, comment: str) -> None: ...
     def load_issue(self, repo: str, number: int) -> Issue: ...
@@ -473,7 +474,8 @@ def merge_queue_policy(rules: Rules) -> QueuePolicy | None:
 
 
 def pull_request_payload(head: str, base: str, title: str, body: str) -> dict[str, str]:
-    return {"head": redact(head), "base": redact(base), "title": redact(" ".join(title.split())), "body": redact(body)}
+    return {"head": redact(head), "base": redact(base), "title": redact(" ".join(title.split())),
+            "body": redact(body, credentials_only=True)}
 
 
 ARM_QUERY = """mutation enablePullRequestAutoMerge($id:ID!, $head:GitObjectID!) {
@@ -660,6 +662,20 @@ class LiveForge:
         repo = redact(repo)
         payload = pull_request_payload(head, base, title, body)
         self._write(repo, "POST", f"repos/{repo}/pulls", payload, lambda: self.pull_request_for(repo, head) is not None)
+
+    def update_pull_request_body(self, repo: str, pull: PublishedPullRequest, body: str) -> None:
+        def landed() -> bool:
+            current = self.pull_request_for(repo, pull.headRefName)
+            if (current is None or current.number != pull.number or current.headRefOid != pull.headRefOid
+                    or current.baseRefName != pull.baseRefName or current.state != "OPEN" or current.isCrossRepository):
+                raise ForgeError("The pull request moved while its explanation was being updated.")
+            if current.body == body:
+                return True
+            if current.body != pull.body:
+                raise ForgeError("The pull request body changed while its explanation was being updated.")
+            return False
+
+        self._write(repo, "PATCH", f"repos/{repo}/pulls/{pull.number}", {"body": body}, landed)
 
     def pull_request_for(self, repo: str, branch: str) -> PublishedPullRequest | None:
         owner, name = repo.split("/", 1)

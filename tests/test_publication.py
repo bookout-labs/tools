@@ -22,6 +22,8 @@ from foreman.contract import CONTRACT_PATH
 from foreman.dry_run import ScriptHandler, SCRIPTED_USAGE
 from foreman.redaction import redact
 from foreman.github import BOT_LOGIN, CLOSE_MARKER, ForgeError, LiveForge
+from foreman.pr_explanation import HEADINGS, drawings, managed_section
+from foreman.publication import publish_pr
 from foreman.delivery import LiveRun
 from foreman.stage_output import Slice, merge_marker
 from foreman.state import ChecksState
@@ -37,6 +39,91 @@ BUILDER_SESSION = "00000000-0000-4000-8000-00000000b11d"
 
 
 class PublicationTest(PublicationFixture):
+    def test_pu3_explanation_repair_reads_back_and_preserves_other_body_text(self):
+        self.queue_merges = False
+        state = self.walk()
+        first = managed_section(self.pr_body)
+        for heading in HEADINGS:
+            self.assertIn(f"### {heading}", first)
+        self.assertIn("changes no Foreman stage", first)
+        self.assertIn(state["work"].head_sha, first)
+        calls = [call for call in self.calls if call["node"] in {"implement", "review"}]
+        self.assertEqual([call["node"] for call in calls], ["implement", "review", "review", "review"])
+        self.assertIn(first, calls[1]["instruction"])
+
+        references = ["Closes #8", "Closes #101", "Closes #102"]
+        notes = "### Plan check notes\n\n- Keep the existing names."
+        preserved = "\n".join(references) + f"\n\n{notes}"
+        self.pr_body = f"{preserved}\n\n{first}"
+        workspace, forge = LiveWorkspace(self.checkout), LiveForge()
+        run = SimpleNamespace(workspace=workspace, forge=forge)
+        read = lambda: forge.pull_request_for(REPO, self.branch)
+        repaired = {**state, "implementation": "### What changed and why\n\nShow each item only once."}
+        original = self.subprocess
+        writes = []
+
+        def connection_drops(command, **kwargs):
+            response = original(command, **kwargs)
+            if command[:3] == ["gh", "api", "repos/Example/Engine/pulls/12"] and "PATCH" in command:
+                writes.append(command)
+                return subprocess.CompletedProcess(command, 1, "", "HTTP 504 Temporary failure")
+            return response
+
+        with patch_github.transport(connection_drops):
+            self.assertEqual(publish_pr(repaired, run, references, bool, read), {})
+            self.assertEqual(publish_pr(repaired, run, references, bool, read), {})
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(len(self.created), 1)
+        self.assertEqual(self.remote_head(), state["work"].head_sha)
+        self.assertTrue(self.pr_body.startswith(preserved + "\n\n"))
+        self.assertIn("Show each item only once.", managed_section(self.pr_body))
+        self.assertNotIn(first, self.pr_body)
+
+    def test_pu3_unobserved_body_write_does_not_publish(self):
+        self.queue_merges = False
+        state = self.walk()
+        run = SimpleNamespace(workspace=LiveWorkspace(self.checkout), forge=LiveForge())
+        read = lambda: run.forge.pull_request_for(REPO, self.branch)
+        with patch.object(run.forge, "update_pull_request_body"):
+            result = publish_pr({**state, "implementation": "Revised prose"}, run, ["Closes #8"], bool, read)
+        self.assertEqual(result["stop"], "publication_unreconciled")
+
+    def test_pu4_stage_ownership_uses_both_renamed_paths_and_reports_unknown(self):
+        from docs.graph.blueprint import project_actual as projector
+
+        target = projector.load_target()
+        graph = projector.project
+        with patch.object(projector, "project", side_effect=AssertionError("No stage needs projection")) as compile_graph:
+            empty = projector.pr_drawings(target, target, ["docs/graph/blueprint/glossary.md"], compile_graph)
+        self.assertEqual(empty, {"stages": {}, "unknown": []})
+        for path in ("src/foreman/stages/implement.md", "src/foreman/workspace.py"):
+            file = self.checkout / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(path)
+        self.git("add", "src")
+        self.git("commit", "-m", "Paths to change")
+        base = self.git("rev-parse", "HEAD")
+        self.git("mv", "src/foreman/stages/implement.md", "src/foreman/stages/unknown.md")
+        (self.checkout / "src/foreman/workspace.py").write_text("updated")
+        self.git("add", "src")
+        self.git("commit", "-m", "Change shared source and rename prompt")
+        head = self.git("rev-parse", "HEAD")
+        workspace = LiveWorkspace(self.checkout)
+        paths = sorted(workspace.changed_files(base, head))
+        result = projector.pr_drawings(target, target, paths, graph)
+        self.assertEqual(set(result["stages"]), {"implement", "spec", "verify"})
+        self.assertEqual(result["unknown"], ["src/foreman/stages/unknown.md"])
+        approved = "flowchart TD\n    a[Approved step]"
+        with patch.object(workspace, "run", side_effect=lambda command, *, base, log: log(json.dumps(result)) or 0), \
+                patch.object(workspace, "tracked_file", return_value=approved.encode()) as read:
+            body = drawings(workspace, "bookout-labs/tools", base, head, setup_base=base)
+        self.assertIn(f"Implement · Approved drawing · `{base}`", body)
+        self.assertIn(f"Implement · Drawing from checked code · `{head}`", body)
+        self.assertIn("Approved step", body)
+        self.assertIn("Mutations caught", body)
+        self.assertIn("could not determine which stages own src/foreman/stages/unknown.md", body)
+        read.assert_any_call(base, "docs/graph/blueprint/views/stages/implement.mmd")
+
     def test_slice_heads_remain_pinnable_after_empty_slice_and_combined_repair(self):
         from foreman.slices import prefix
         from foreman.state import PlanState, ReviewState, RunState

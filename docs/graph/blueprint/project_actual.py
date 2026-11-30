@@ -21,9 +21,9 @@ from foreman.outcomes import HALTS, Halt
 from foreman.stages import STAGES
 
 if __package__:
-    from .gen import BLUEPRINT, ROOT, UniqueLoader, load_target
+    from .gen import BLUEPRINT, ROOT, UniqueLoader, baseline_file, label, load_target, mermaid, stage_sources
 else:
-    from gen import BLUEPRINT, ROOT, UniqueLoader, load_target
+    from gen import BLUEPRINT, ROOT, UniqueLoader, baseline_file, label, load_target, mermaid, stage_sources
 
 
 SENTINELS = {"__start__": {"kind": "node"}, "__end__": {"kind": "node"}}
@@ -383,11 +383,66 @@ def load_waivers():
     return yaml.load((BLUEPRINT / "waivers.yaml").read_text(), Loader=UniqueLoader)["waivers"]
 
 
+def pr_drawings(approved, checked, paths, project_graph):
+    owners = defaultdict(set)
+    contracts = {}
+    for target in (approved, checked):
+        stages = {**target["stages"], "dispatch": target["dispatch"]}
+        contracts.update(stages)
+        inventory, _, _, _, _ = stage_sources(target)
+        for stage in stages:
+            for path in inventory[stage]:
+                owners[path].add(stage)
+        for caller in target["dispatch"]["callers"]:
+            for path in inventory["dispatch"]:
+                owners[path].add(caller.split(".")[0])
+    blueprint = BLUEPRINT.relative_to(ROOT).as_posix()
+    for stage in contracts:
+        drawing = "dispatch" if stage == "dispatch" else f"stages/{stage}"
+        for extension in ("mmd", "svg"):
+            owners[f"{blueprint}/views/{drawing}.{extension}"].add(stage)
+    for path in ("target.yaml", "gen.py", "project_actual.py"):
+        owners[f"{blueprint}/{path}"].update(contracts)
+    affected = set().union(*(owners.get(path, ()) for path in paths))
+    unknown = [path for path in paths if path.startswith(("src/foreman/", f"{blueprint}/prompts/")) and path not in owners]
+    drawings = {}
+    if affected:
+        snapshots = project_graph()["graph"]["subgraphs"]
+        dispatch = next((child for snapshot in snapshots.values() for child in snapshot["subgraphs"].values()
+                         if child["contract_id"] == "dispatch"), None)
+        for stage in sorted(affected):
+            snapshot = dispatch if stage == "dispatch" else snapshots.get(stage)
+            if snapshot is None:
+                drawings[stage] = ""
+                continue
+            steps = contracts[stage]["steps"]
+            nodes = {
+                name: ({"__start__": "Enter stage", "__end__": "Leave stage"}.get(name)
+                       or steps.get(name, {}).get("action", label(name)),
+                       "terminal" if name in SENTINELS else "step")
+                for name in snapshot["nodes"]
+            }
+            edges = [(source, destination, label(route or ""))
+                     for origin, destination, route, _ in snapshot["edges"] + snapshot["inferred_edges"]
+                     for source in (origin if isinstance(origin, list) else [origin])]
+            drawings[stage] = mermaid(nodes, edges)
+    return {"stages": drawings, "unknown": unknown}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, help="Write the actual projection to this YAML file")
     parser.add_argument("--check", action="store_true", help="Fail on unwaived differences or stale waivers")
+    parser.add_argument("--pr-drawings", nargs=2, metavar=("BASE", "PATHS"), help="Render affected stage views for publication")
     args = parser.parse_args()
+    if args.pr_drawings:
+        base, paths = args.pr_drawings
+        source = baseline_file(ROOT, base, (BLUEPRINT / "target.yaml").relative_to(ROOT).as_posix())
+        if source is None:
+            return 1
+        approved = yaml.load(source, Loader=UniqueLoader)
+        print(json.dumps(pr_drawings(approved, load_target(), json.loads(paths), project)))
+        return 0
     actual = project()
     if args.output:
         args.output.write_text(yaml.safe_dump(json.loads(json.dumps(actual)), sort_keys=True))

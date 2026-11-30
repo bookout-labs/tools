@@ -12,7 +12,13 @@ checks you ran and what they showed. With any edit, a repair or a human_question
 null. A clean tree without that evidence is an invalid answer. On a repair, address the evidenced
 findings, failed checks, failed criteria or surviving mutations on the existing PR. For a surviving
 mutation, add a test that notices it, or name it as equivalent with the reason no test can notice
-it. Summarize the actual edits and checks. Foreman verifies the final tree, commits and publishes.
+it. In `implementation`, explain the full proposed change in words Joe can read. Use the headings
+`### What changed and why`, `### Where it changes the drawing`, `### How you can check it`,
+and `### How to stop or reverse it`. Take the reason from the cleared issue or plan, name the
+affected boxes in words, and give one visible success and one visible failure with evidence for
+each. Say when an outcome is expected. Give a specific way to stop or reverse the change.
+Rewrite the explanation for the whole PR after a repair, and describe the combined change in
+the final answer for a parent batch or large plan. Foreman verifies the final tree, commits and publishes. Foreman adds the drawings.
 
 For a parent batch, build every slice in the plan in dependency order on the same branch. Run the check on the combined change.
 

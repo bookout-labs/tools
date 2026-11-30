@@ -236,13 +236,15 @@ class PublicationFixture(unittest.TestCase):
                 response = {"number": 8, "repository_url": f"https://api.github.com/repos/{REPO}", "title": self.slice["title"], "body": slice_body(self.slice),
                             "labels": [{"name": label} for label in self.labels], **self.issue_view}
             case ["pr", "create"]:
-                self.assertEqual(command[3:], [
+                self.assertEqual(command[3:-1], [
                     "--repo", REPO, "--base", self.base, "--head", self.branch,
-                    "--title", " ".join(redact(self.slice["title"]).split()), "--body", "Closes #8",
+                    "--title", " ".join(redact(self.slice["title"]).split()), "--body",
                 ])
+                self.assertEqual(command[-1].splitlines()[0], "Closes #8")
                 if self.create_error:
                     return subprocess.CompletedProcess(command, 1, "", "HTTP 504 Temporary failure")
                 self.created.append(self.remote_head())
+                self.pr_body = command[-1]
                 return subprocess.CompletedProcess(command, 0, f"https://github.com/{REPO}/pull/12\n", "")
             case ["variable", "list"]:
                 response = [{"name": name, "value": value} for name, value in self.settings.items()]
@@ -270,6 +272,9 @@ class PublicationFixture(unittest.TestCase):
                 response = ({"id": 1, "state": "COMMENTED", "commit_id": self.remote_head(), "body": "posted"}
                             if "POST" in command else [[]])
             case ["api", "repos/Example/Engine/pulls/12"] if "PATCH" in command:
+                if body := next((arg.removeprefix("body=") for arg in command if arg.startswith("body=")), None):
+                    self.pr_body = body
+                    return subprocess.CompletedProcess(command, 0, "{}", "")
                 self.closed = True
                 response = {"state": "closed"}
             case ["api", "repos/Example/Engine/pulls/12"]:
@@ -312,6 +317,7 @@ class PublicationFixture(unittest.TestCase):
     def walk(self, edit=None, reviews=None, family=None,
              answer=None, check_log=None, ask=None, model_edit=None, no_change=None):
         script = ScriptHandler(reviews=reviews)
+        self.calls = script.calls
         workspace = LiveWorkspace(self.checkout, scratch=self.checkout.with_suffix(".scratch"), containers=self.containers)
         self.doctor_passed()
 

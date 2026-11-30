@@ -6,6 +6,13 @@ On each proposed PR head and merge-group candidate, load the target with duplica
 
 The projection check and its baseline waivers are a separate migration step. Each waiver must bind one exact difference to a closing issue. A new waiver requires target approval. Re-keying a waiver is not a new waiver. When a build closes part of a waiver's difference, the rest keeps its subject, narrowed to the items still open, under its new ID. When a build edits a runtime prompt, its waiver keeps its subject under the ID of the prompt's changed hash. A new waiver means a new subject.
 
+Read the published PR as Joe would. Find the changed boxes, a visible success and failure with evidence, and the way to stop or reverse the change. Record step 5 as adapted.
+
+| Trace | Expectation |
+| --- | --- |
+| PU3 | First publication and repair leave one Foreman-owned explanation for the checked revision. Parent and child closing references and plan check notes survive. Readback confirms the write, including when GitHub accepted it before the connection timed out. |
+| PU4 | A prompt edit, shared dependency edit and rename name the affected stages and show both revision-labelled drawings. Unknown ownership is identified in words. A docs-only change outside the stage inventory says that no Foreman stage changed. |
+
 ## Behavior
 
 Run independent expectations for every scenario in [target.yaml](target.yaml) with Python 3.12, the real compiled graph and scripted workers. Use existing test doubles and offline forge or Git fixtures, recording typed route, exact identity, continuation and ordered effects. Exercise ordered conflicts, geometry of repository roots, cap boundaries after counting, stale candidate and PR identity, worker denial and interruption around every paid call or remote write. Execute each recovery twice. Inject concurrent wakes for one issue. Preserve historical checkpoints with their compatible release. Run the repository's unit suite, pyright and `sh evals/eval.sh` on proposed implementation changes.
