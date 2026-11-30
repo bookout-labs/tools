@@ -20,6 +20,7 @@ import os
 import signal
 from pathlib import Path
 import re
+import select
 import subprocess
 import shlex
 import shutil
@@ -68,7 +69,7 @@ from foreman.skill_rules import SkillMissing, export_skills, git
 from foreman.stage_output import GateReply, HumanPrompt, ImplementOutput, ReviewOutput, Slice, SpecOutput, StoredSlice, parse_output, load_stored_slice as _load_slice
 from foreman.worker import AttemptJournal, CliWorker, run_worker_command
 from foreman.workspace import WorkState, LiveWorkspace, DetachedContainer, RelatedCheckout, ReviewDiff, Workspace, WorkspaceError, WorktreeInspectionFailed, WorktreeState
-from skill_fixture import FixtureSkills, fixture_pin, fixture_skills, skill_fixture, checker_reply as spec_check_reply
+from skill_fixture import FixtureSkills, fixture_pin, fixture_skills, skill_fixture, checker_reply as spec_check_reply, score_reply
 from test_adapters import codex_events, fixture_process, worker_process
 from test_spec_candidate import CandidateTests
 from owner_contract import assert_channels
@@ -5038,6 +5039,182 @@ class MergeWakeTest(WakeTest):
         self.assertEqual(self.woken("pull_request_review", pull_delivery(github.number(8), "submitted")), {8})
         # A wake reads FOREMAN_MERGE_HOLD only where arm arms, for runs five and one, and no wake reads the login or a cap variable.
         self.assertEqual(len(github.variable_reads), reads + 2)
+
+
+class InterruptedMergeForge(FakeGitHub):
+    """Keep the synthetic PR's arm writes visible to both start and wake."""
+
+    def __init__(self, ledger):
+        super().__init__()
+        self.ledger = ledger
+        if ledger.exists():
+            self.merge_calls = [tuple(json.loads(line)) for line in ledger.read_text().splitlines()]
+
+    def arm_auto_merge(self, *args):
+        receipt = super().arm_auto_merge(*args)
+        with self.ledger.open("a") as log:
+            print(json.dumps(self.merge_calls[-1]), file=log)
+        return receipt
+
+    def readiness(self, repo, issue, branch, sha, *, merged_pr=None):
+        observation = super().readiness(repo, issue, branch, sha)
+        assert merged_pr is None or merged_pr == observation.pr.number
+        return observation
+
+
+def wake_until_merge_is_pending(checkpoint, checkout, production, notify, argv):
+    """Stop the wake at the stream yield before LangGraph folds the pending result into the root."""
+    written = threading.Event()
+    put_writes, stream = SqliteSaver.put_writes, Pregel.stream
+
+    def save_writes(saver, config, writes, *args, **kwargs):
+        put_writes(saver, config, writes, *args, **kwargs)
+        if config["configurable"]["checkpoint_ns"] == "" and dict(writes).get("stop") == "merged":
+            written.set()
+
+    def pause_at_merge(graph, *args, **kwargs):
+        with contextlib.closing(stream(graph, *args, **kwargs)) as updates:
+            for update in updates:
+                if (isinstance(update, dict) and update.get("type") == "updates" and not update["ns"]
+                        and update["data"].get("merge", {}).get("stop") == "merged"):
+                    assert written.wait(20), "The root's pending merge writes never reached SQLite."
+                    os.write(notify, b"1")
+                    signal.pause()  # The CLI's real SIGTERM handler unwinds the stream.
+                yield update
+
+    def unexpected_worker(*args):
+        raise AssertionError("The wake reached a worker before the root saved the merge.")
+
+    forge = InterruptedMergeForge(checkpoint.with_name("merge-arms.jsonl"))
+    workspace = FakeWorkspace(checkout)
+    workspace.base_files[CONTRACT_PATH] = contract_text(production=production)
+    with (patch.object(SqliteSaver, "put_writes", save_writes),
+          patch.object(Pregel, "stream", pause_at_merge)):
+        return main(argv, checkpoint=checkpoint, worker_runner=unexpected_worker,
+                    live_run=LiveRun(forge, workspace, skills=fixture_skills))
+
+
+class InterruptedMergeWakeTest(WakeTest):
+    def test_ready_finishes_a_merge_saved_during_wake_shutdown_once(self):
+        repo, issue, pr = "Example/Engine", 8, 12
+        thread = issue_thread(repo, issue)
+        self.enterContext(patch.dict("os.environ", {"XDG_STATE_HOME": str(self.checkpoint.parent)}))
+        arm_log = self.checkpoint.with_name("merge-arms.jsonl")
+        production_log = self.checkpoint.with_name("production.log")
+        command = f"""printf '%s\n' "$1" >> {shlex.quote(str(production_log))}"""
+        production = json.dumps({"command": command, "not_deployed_exit": 3, "timeout_seconds": 10})
+        self.github = InterruptedMergeForge(arm_log)
+        self.github.queue_merges = False
+        workspace = FakeWorkspace(self.cwd)
+        workspace.remote = self.github.branches
+        workspace.base_files[CONTRACT_PATH] = contract_text(production=production)
+        ready = {"action": "labeled", "label": {"name": "Ready"}, "issue": {"number": issue},
+                 "repository": {"full_name": repo}, "sender": {"login": "fixture-owner"}}
+        merge = pull_delivery(pr, "closed", repo)
+        merge["pull_request"]["merged"] = True
+        replies = iter([{"triage": "plan"}, {"implementation": "built"}, APPROVE])
+        calls = []
+
+        def worker(args, cwd, env):
+            calls.append(score_reply(args))
+            return workspace.reply(args, checker_reply(args) or next(replies))
+
+        def cli(argv):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                code = main(argv, checkpoint=self.checkpoint, live_run=LiveRun(self.github, workspace, skills=fixture_skills),
+                            worker_runner=worker)
+            return code, output.getvalue()
+
+        def record():
+            with SqliteSaver.from_conn_string(str(self.checkpoint)) as saver:
+                saver.serde = checkpoint_serializer()
+                return saver.get_tuple({"configurable": {"thread_id": thread}})
+
+        start = ["start", "--repo", repo, "--issue", str(issue)]
+        self.assertEqual(self.deliver("issues", ready), f"start {repo}#{issue}")
+        code, output = cli(start)
+        self.assertEqual(code, 75, output)
+        self.assertIn("paused merge_pending", output)
+        queued = saved_run(self.checkpoint, thread).result
+        attempts = queued["attempts"]
+        self.assertTrue({"implement", "verify", "review"} <= {entry["stage"] for entry in attempts})
+        self.assertEqual(queued["merge"].status, "armed")
+        self.assertFalse(queued.get("scores"))
+        arms = arm_log.read_text().splitlines()
+        self.assertEqual([json.loads(line) for line in arms], [[repo, issue, BRANCH, HEAD]])
+        checks_before_wake = production_log.read_text().splitlines()
+
+        self.assertEqual(self.deliver("pull_request", merge), f"wake {repo}#{issue}")
+        paths = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
+        script = (f"import sys; sys.path[:0] = {paths!r}\n"
+                  "from pathlib import Path\n"
+                  "from test_runner import wake_until_merge_is_pending\n"
+                  "sys.exit(wake_until_merge_is_pending(Path(sys.argv[1]), Path.cwd(), sys.argv[2], int(sys.argv[3]), sys.argv[4:]))")
+        wake = ["wake", "--repo", repo, "--issue", str(issue), "--merged-pr", str(pr)]
+        receive_fd, notify_fd = os.pipe()
+        with os.fdopen(receive_fd, "rb") as pending, os.fdopen(notify_fd, "wb") as notify:
+            args = [sys.executable, "-c", script, str(self.checkpoint), production, str(notify_fd), *wake]
+            with subprocess.Popen(args, cwd=self.cwd, pass_fds=(notify_fd,), stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True) as process:
+                notify.close()
+                try:
+                    readable, _, _ = select.select([pending], [], [], 40)
+                    self.assertTrue(readable, "The merge wake did not reach its pending write.")
+                    if pending.read(1) != b"1":
+                        wake_output, _ = process.communicate(timeout=10)
+                        self.fail(f"The wake exited before saving the pending merge.\n{wake_output}")
+                    process.send_signal(signal.SIGTERM)
+                    wake_output, _ = process.communicate(timeout=20)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.communicate()
+        self.assertEqual(process.returncode, 128 + signal.SIGTERM, wake_output)
+
+        interrupted = record()
+        raw = interrupted.checkpoint["channel_values"]
+        self.assertEqual((raw["schema_version"], raw["stop"]), (48, "none"))
+        self.assertIn(("stop", "merged"), [(channel, value) for _, channel, value in interrupted.pending_writes])
+        self.assertEqual(production_log.read_text().splitlines(), [*checks_before_wake, MERGE_COMMIT])
+        self.assertEqual(arm_log.read_text().splitlines(), arms)
+
+        self.github.queue_merges = True
+        self.github.ready_again(issue)
+        self.assertIn("Ready", self.github.load_issue(repo, issue)["labels"])
+        self.assertEqual(self.deliver("issues", ready), f"start {repo}#{issue}")
+        before_ready = len(calls)
+        code, output = cli(start)
+        self.assertEqual(code, 0, output)
+        self.assertIn("done merged", output)
+        self.assertEqual(self.github.load_issue(repo, issue)["labels"], ["slice", "Done"])
+
+        self.assertEqual(record().checkpoint["channel_values"]["stop"], "merged")
+        finished = saved_run(self.checkpoint, thread).result
+        self.assertEqual(finished["run"], queued["run"])
+        self.assertEqual(finished["attempts"], attempts)
+        self.assertEqual(finished["checks"].verified_head, HEAD)
+        self.assertEqual(finished["review"].review_receipt["commit_id"], HEAD)
+        receipt = finished["merge"]
+        self.assertEqual((receipt.status, receipt.merge_commit_sha), ("merged", MERGE_COMMIT))
+        self.assertNotEqual(receipt.merge_commit_sha, HEAD)
+        self.assertEqual((receipt.production_check.command, receipt.production_check.exit_code), (command, 0))
+        production_checks = production_log.read_text().splitlines()
+        self.assertTrue(all(sha == MERGE_COMMIT for sha in production_checks[len(checks_before_wake):]))
+
+        scores = finished["scores"]
+        self.assertEqual([(score["scorer"], score["label"]) for score in scores],
+                         [("task_compliance", "compliant"), ("review_quality", "actionable")])
+        for score, stage in zip(scores, ("implement", "review")):
+            self.assertNotEqual(ModelSpec.parse(score["model"]).family, ModelSpec.parse(finished["models_used"][stage]).family)
+        self.assertEqual([call and call["label"] for call in calls[before_ready:]], ["compliant", "actionable"])
+        self.assertEqual(arm_log.read_text().splitlines(), arms)
+
+        before_replay = list(calls)
+        self.assertEqual(self.deliver("pull_request", merge), "ignored")
+        self.assertEqual(calls, before_replay)
+        self.assertEqual(arm_log.read_text().splitlines(), arms)
+        self.assertEqual(production_log.read_text().splitlines(), production_checks)
+        self.assertEqual(saved_run(self.checkpoint, thread).result["scores"], scores)
 
 
 class SkillsWakeTest(WakeTest):

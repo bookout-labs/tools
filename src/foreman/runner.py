@@ -795,6 +795,12 @@ def run_live_delivery(
                     raise AnswerError("This issue has no pending question.")
                 if answer != answers[-1]:
                     raise AnswerError("This question was already answered differently. Resume with the recorded answer.")
+        if (resumes and starting and saved_values is not None
+                and (saved_values.get("stop") == "merged" or saved_values.get("halt") in RESUMABLE_HALTS)
+                and any(task.name == "merge" and task.result is not None for task in saved.tasks)):
+            # Commit the finished merge task's pending writes before scoring or routing from its halt.
+            graph.update_state(config, saved_values, as_node="merge")
+            saved = _asked(graph, saver, config)
         # A merge gate's answer is saved before the stage reads GitHub again, so it never depends on a replay.
         merge_gate = answer is not None and prompt is not None and prompt.stage == "merge"
         if not resumes:
