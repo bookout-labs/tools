@@ -12,6 +12,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -402,7 +403,10 @@ import sys
 import time
 
 if sys.argv[1] == "-m":
-    Path({str(pidfile)!r}).write_text(str(os.getpid()))
+    pidfile = Path({str(pidfile)!r})
+    pending = pidfile.with_suffix(".pending")
+    pending.write_text(str(os.getpid()))
+    pending.replace(pidfile)
     time.sleep(60)
 else:
     from foreman.smoke_command import smoke_command
@@ -411,8 +415,22 @@ else:
 """)
         launcher.chmod(0o700)
         path = f"{root}{os.pathsep}{os.environ['PATH']}"
+        smoke_timeout = 0
+        wait = subprocess.Popen.wait
+
+        def wait_after_child_starts(process, timeout=None):
+            if timeout == smoke_timeout:
+                deadline = time.monotonic() + 30
+                while not pidfile.is_file():
+                    self.assertIsNone(process.poll(), "smoke launcher exited before its child was ready")
+                    if time.monotonic() >= deadline:
+                        self.fail("smoke child did not report its PID")
+                    time.sleep(0.01)
+            return wait(process, timeout=timeout)
+
         try:
-            with (patch.dict(os.environ, {"PATH": path}), patch("foreman.studio.host.SMOKE_TIMEOUT", 2),
+            with (patch.dict(os.environ, {"PATH": path}), patch("foreman.studio.host.SMOKE_TIMEOUT", smoke_timeout),
+                  patch.object(subprocess.Popen, "wait", wait_after_child_starts),
                   self.assertRaises(subprocess.TimeoutExpired)):
                 Host(root, source).smoke(sha)
             with self.assertRaises(ProcessLookupError):
