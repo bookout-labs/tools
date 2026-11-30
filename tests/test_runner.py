@@ -2108,15 +2108,18 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         worker.assert_not_called()
 
     def test_empty_method_halts_before_dispatch(self):
-        for method, content, detail in (
-            ("architect/SKILL.md", "", "method is empty"),
-            ("why/SKILL.md", "", "method is empty"),
+        for method in (
+            "architect/SKILL.md",
+            "why/SKILL.md",
+            "no-comments/SKILL.md",
+            "unslop/SKILL.md",
+            "technical-writing/SKILL.md",
         ):
-            with self.subTest(method=method, detail=detail), TemporaryDirectory(dir=self.cwd.parent) as directory:
+            with self.subTest(method=method), TemporaryDirectory(dir=self.cwd.parent) as directory:
                 self.checkpoint = Path(directory) / "runs.sqlite3"
                 pin = fixture_pin(Path(directory) / "fixture")
                 source = Path(pin.repository)
-                (source / "pstack" / "skills" / method).write_text(content, encoding="utf-8")
+                (source / "pstack" / "skills" / method).write_text("", encoding="utf-8")
                 git(source, "add", "--", "pstack")
                 git(source, "-c", "user.name=Foreman", "-c", "user.email=foreman@example.invalid",
                     "-c", "commit.gpgSign=false", "commit", "--quiet", "-m", "Synthetic invalid method")
@@ -2129,7 +2132,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                 self.assertEqual(result.get("skill_reason", ""), "method_missing")
                 self.assertIn(method, result.get("halt_detail", ""))
                 self.assertIn(commit, result.get("halt_detail", ""))
-                self.assertIn(detail, result.get("halt_detail", ""))
+                self.assertIn("method is empty", result.get("halt_detail", ""))
                 self.assertEqual(self.calls, [])
                 # Only the status mirror reads the issue, after the halt.
                 load_issue.assert_called_once_with("Example/Engine", 8)
