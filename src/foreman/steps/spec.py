@@ -100,11 +100,12 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     except WorkspaceError as exc:
         return stopped(Halt.git_failed, str(exc))
     if selection and index is not None:
+        assignments = index.get("lanes", [])
         try:
             indexed = run.workspace.tracked_file(selection.drawing, index["slices"])
             assert indexed is not None
             pinned = TypeAdapter(list[StoredSlice]).validate_python(yaml.safe_load(indexed))
-            if len(index.get("lanes", [])) > 1 and (missing := [item.title for item in pinned if "files" not in item.model_fields_set]):
+            if len(assignments) > 1 and (missing := [item.title for item in pinned if "files" not in item.model_fields_set]):
                 raise InvalidOutput("Declare exact files for " + ", ".join(missing) + ".")
             expected = clean_slices(pinned, run.workspace, base, verify_skill)
             resolve_lanes(index, expected, run.workspace, base, verify_skill)
@@ -115,6 +116,9 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         if expected != slices:
             return reject_candidate(plan, spec_digest([target, plan.spec, pending]), "Use the exact slices in the pinned plan index.",
                                     run.max_rounds)
+        if len(assignments) == 1:
+            by_title = {item["title"]: item for item in slices}
+            slices = [by_title[title] for title in assignments[0].slices]
     stage = "triage" if supplied else "spec"
     model = state.get("models_used", {}).get(stage)
     provenance = pending[0].get("provenance") if supplied else None
@@ -221,14 +225,6 @@ def file_children(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             return observe()
         return observe_write(observe, lagging=lambda found: not found)
 
-    assignments = []
-    if batch and (selection := LargePlan.from_request(target.request)):
-        try:
-            assignments = selection.read(run.workspace, target.base_sha).get("lanes", [])
-        except InvalidOutput as exc:
-            return stopped(Halt.invalid_output, str(exc))
-        except WorkspaceError as exc:
-            return stopped(Halt.git_failed, str(exc))
     try:
         # The candidate lists slices in checked dependency order, so every blocker is filed before its dependents.
         for raw in plan.slices:
@@ -269,11 +265,7 @@ def file_children(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     if batch:
         rulings = [*history.rulings_for(*plan.slices), *answers]
         review = state["review"].model_copy(update={"settled_rulings": [ruling.record() for ruling in rulings]})
-        slices = plan.slices
-        if len(assignments) == 1:
-            by_title = {item["title"]: item for item in slices}
-            slices = [by_title[title] for title in assignments[0].slices]
-        return {"plan": plan.model_copy(update={"slices": slices, "batch_issues": [numbers[item["title"]] for item in slices]}),
+        return {"plan": plan.model_copy(update={"batch_issues": [numbers[item["title"]] for item in plan.slices]}),
                 "review": review}
     return {"stop": "children_filed", "released": [f"{repo}#{number}" for number in released]}
 

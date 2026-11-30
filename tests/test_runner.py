@@ -2585,9 +2585,10 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         from foreman.stage_output import LARGE_PLAN_TRACE
 
         slices = [{**EMPTY_SLICE, "title": title} for title in ("One", "Two")]
-        for label, index, children in (
-            ("legacy", {}, (101, 102)),
-            ("one", {"lanes": [{"id": "serial", "slices": ["Two", "One"]}]}, (102, 101)),
+        children = (101, 102)
+        for label, index, titles in (
+            ("legacy", {}, ("One", "Two")),
+            ("one", {"lanes": [{"id": "serial", "slices": ["Two", "One"]}]}, ("Two", "One")),
         ):
             with self.subTest(index=label):
                 self.checkpoint = self.cwd.parent / f"serial-{label}.sqlite3"
@@ -2603,6 +2604,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                                    workspace=workspace, wake=True, usage=ONE_TOKEN)
                 self.assertEqual(result["stop"], "needs_human", result.get("halt_detail"))
                 self.assertIn(f"merge {HEAD}", self.question)
+                self.assertEqual(tuple(title for title, _, _ in self.github.created), titles)
                 self.assertEqual([row[2] for row in workspace.lane_commits], [f"#{child}" for child in children])
                 self.assertEqual([row[1] for row in workspace.lane_commits], [BASE, *workspace.pushes[:-1]])
                 self.assertEqual(workspace.remote, {result["work"].branch: HEAD})
@@ -2610,6 +2612,10 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                 self.assertEqual(result["steps"].count("implement.prepare"), len(children))
                 self.assertNotIn("lane_build", result)
                 self.assertEqual(len(self.github.opened), 1)
+                self.github.answer(self.question, f"merge {HEAD}")
+                finished = self.walk([], workspace=workspace, wake=True)
+                self.assertEqual(finished["stop"], "merged", finished.get("halt_detail"))
+                self.assertEqual(finished["merge"].merge_commit_sha, MERGE_COMMIT)
 
     def test_large_plan_ready_renews_once_after_scheduling_crash(self):
         from foreman.stage_output import LARGE_PLAN_TRACE
