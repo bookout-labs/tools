@@ -113,3 +113,10 @@ def budget_stop(cap: int, limit: str, attempts: Sequence[AttemptRecord]) -> str 
             return dollar_detail(limit, attempts) + charged
         case _:
             return None
+
+
+def reservation_with_known_charges(cap: int, limit: str, attempts: Sequence[AttemptRecord], detail: str) -> bool:
+    """A reservation halt can renew only when the active budget has measured charges."""
+    return (bool(attempts) and detail == budget_stop(cap, limit, attempts)
+            and all("work_charge" not in attempt and "dollar_charge" not in attempt
+                    and attempt["outcome"] not in {"interrupted", "budget_exhausted"} for attempt in attempts))

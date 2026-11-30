@@ -52,7 +52,7 @@ OWNERS = (
     OwnerCase("run", RunState(repo="a/b", issue=8, request="Build it", workspace="/checkout",
         base_branch="main", base_sha="a" * 40, release="b" * 40,
         model_orders=dict.fromkeys(MODEL_STAGES, ("gpt-test", "claude-test"))), frozenset(RunState.model_fields), 4, {}),
-    OwnerCase("start", StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="1.5"),
+    OwnerCase("start", StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="1.5", budget_attempt_offset=1),
         frozenset(StartSettings.model_fields), 25, {}),
     OwnerCase("checks", ChecksState(verify_failures=2, check="true", verify_skill=".claude/skills/verify-web/SKILL.md",
         test_report=["reports/junit.xml"], base_tests={'["", [], "base", "kept"]': {"passed": 1, "failed": 0, "skipped": 0}}, acceptance_tests=["accept/once.t"],

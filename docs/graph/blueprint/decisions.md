@@ -168,6 +168,10 @@ check because GitHub sub-issues track parts of one delivery. [Warp Factories](ht
 Plans containing a protected change keep separate child runs because a feature's
 checks must come from its unchanged base. [Tools #462](https://github.com/bookout-labs/tools/issues/462)
 
+#535 keeps one parent issue, approved drawing, branch and PR when a large plan needs several budgets. The coordinator adds Ready at an eligible `budget_exceeded` halt. Foreman resumes from the saved continuation and starts a fresh allowance while retaining earlier charges, accepted proof and review history. One checked, pushed commit per slice gives a dependent lane an exact SHA before the combined PR exists. The parent status comment reports those SHAs as the branch advances. The completed branch gets one whole-design review, at most one combined review fix, and merge only after the owner authorizes the exact checked head.
+
+Warp keeps one work item's identity through stage handoffs and uses earlier stage outputs as later inputs. Foreman uses the parent issue for that identity and its checkpoint and Git branch for the handoff. Foreman adds a Ready-triggered budget restart because its local worker calls are metered against a per-run allowance. [Warp work-item lifecycle](https://docs.warp.dev/factories/how-factories-work/) · [Warp Blueprint stages](https://docs.warp.dev/factories/blueprints/stages/)
+
 ## D20. When should Spec ask about an unmet environment prerequisite?
 
 #529. Use the existing Spec gates for an unmet environment prerequisite. Triage checks linked blockers and the repository contract. Spec checks the environment required by the requested work against the issue, decisions and tracked configuration. Record slice-specific prerequisites in the issue or the target's tracked decisions, with the environment and the dependency or evidence that makes the work eligible. Keep shared test setup and test secret names in `.foreman/contract.yaml` using its existing fields.

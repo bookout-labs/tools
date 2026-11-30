@@ -121,11 +121,11 @@ class FakeWorkspace(LiveWorkspace):
                             "commit", "-q", "-m", "Fixture launcher"], check=True)
         self.snapshots = iter(snapshots)
         self.current = CLEAN_WORKTREE
-        self.committed = False
+        self.did_commit = False
         self.remote: dict[str, str] = {}
 
     def inspect(self):
-        snapshot = (next(self.snapshots, self.current) or self.current) if self.committed else self.current
+        snapshot = (next(self.snapshots, self.current) or self.current) if self.did_commit else self.current
         if isinstance(snapshot, WorktreeInspectionFailed):
             raise snapshot
         return snapshot
@@ -206,7 +206,7 @@ class FakeWorkspace(LiveWorkspace):
         head = HEAD
         self.current = WorktreeState(head, True, self.current.branch)
         self.snapshots = iter((None, *self.snapshots))
-        self.committed = True
+        self.did_commit = True
 
     def push(self, branch, repo):
         self.remote[branch] = self.current.head
@@ -216,7 +216,7 @@ class FakeWorkspace(LiveWorkspace):
 
     def reply(self, args, reply):
         if "implementation" in reply:
-            self.committed = False
+            self.did_commit = False
             self.current = WorktreeState(self.current.head, False, self.current.branch)
         return worker_reply(args, reply)
 
@@ -944,7 +944,7 @@ class LiveRunnerTest(unittest.TestCase):
         self.question = ""
         self.enterContext(patch("foreman.runner.load_config", return_value=replace(load_config(), pstack=self.pin, matt_skills=self.pin.model_copy(update={"directory": "skills"}))))
 
-    def walk(self, replies, *, issue=8, check="exit 0", setup=(), answer=None, snapshots=(), workspace: Workspace | None = None, skills=export_skills, presentation=None, wake=False):
+    def walk(self, replies, *, issue=8, check="exit 0", setup=(), answer=None, snapshots=(), workspace: Workspace | None = None, skills=export_skills, presentation=None, wake=False, usage=None):
         if saved_workspace(self.checkpoint, issue_thread("Example/Engine", issue)) is None:
             self.github.ready_again(issue)  # A fresh run starts from Ready.
         if answer is not None and "foreman answer " in self.question:
@@ -966,9 +966,15 @@ class LiveRunnerTest(unittest.TestCase):
             reply = spec_check_reply(args) or (outputs.pop(0) if listed else verify_reply(args))
             return active.reply(args, reply) if isinstance(active, FakeWorkspace) else worker_reply(args, reply)
 
+        worker = CliWorker(self.cwd, run, scratch_root=self.checkpoint.parent, containers=container_route)
+
+        def dispatch(*args):
+            outcome = worker(*args)
+            return replace(outcome, usage=usage) if usage is not None else outcome
+
         result = run_live_delivery(
             repo="Example/Engine", issue=issue, answer=answer,
-            checkpoint=self.checkpoint, dispatcher=CliWorker(self.cwd, run, scratch_root=self.checkpoint.parent, containers=container_route), presentation=presentation,
+            checkpoint=self.checkpoint, dispatcher=dispatch, presentation=presentation,
             run=LiveRun(self.github, active, skills=skills), wake=wake,
         )
         if result.get("stop") == "needs_human":
@@ -2429,15 +2435,42 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                 return self.base == base and number == 12
 
         class PlanWorkspace(FakeWorkspace):
+            def __init__(self, root):
+                super().__init__(root)
+                self.lane_commits = []
+                self.empty_commits = []
+                self.pushes = []
+
             def fetch_commit(self, revision):
                 if revision != drawing:
                     raise WorkspaceError("The wrong drawing was fetched.")
 
-            def commit(self, message):
-                repaired = "f" * 40 if self.current.head == HEAD else HEAD
+            def reply(self, args, reply):
+                return worker_reply(args, reply) if reply.get("no_change") else super().reply(args, reply)
+
+            def commit(self, message, *, allow_empty=False):
+                parent = self.current.head
+                _, _, trailer = message.partition("\nForeman-Slice: ")
+                index = len(self.lane_commits)
+                head = HEAD if index == len(slices) - 1 else format(index + 100, "040x") if trailer else "f" * 40
                 super().commit(message)
-                self.current = WorktreeState(repaired, True, self.current.branch)
-                return repaired
+                self.current = WorktreeState(head, True, self.current.branch)
+                self.lane_commits.append((head, parent, trailer))
+                if allow_empty:
+                    self.empty_commits.append(head)
+
+            def slice_history(self, base, head):
+                start = next((index + 1 for index, row in enumerate(self.lane_commits) if row[0] == base), 0)
+                end = next(index + 1 for index, row in enumerate(self.lane_commits) if row[0] == head)
+                return self.lane_commits[start:end]
+
+            def push(self, branch, repo):
+                super().push(branch, repo)
+                self.pushes.append(self.current.head)
+
+            def committed(self, parents, message):
+                _, _, trailer = message.partition("\nForeman-Slice: ")
+                return self.lane_commits[-1] == (self.current.head, " ".join(parents), trailer)
 
         self.github = PlanForge(["Ready"])
         self.github.body = f"large plan {drawing} plan.yaml\n\nBuild the two feature slices."
@@ -2449,6 +2482,232 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         workspace.base_files["plan.yaml"] = json.dumps({"base": base, **paths}).encode()
         workspace.base_files[paths["slices"]] = json.dumps(slices).encode()
         return workspace, {"spec": "Plan", "spec_gate": "ready", "slices": slices}
+
+    def test_large_plan_ready_renews_once_after_scheduling_crash(self):
+        from foreman.stage_output import LARGE_PLAN_TRACE
+
+        last = {**EMPTY_SLICE, "title": "Confirm items", "depends_on": [CONSUMER["title"]]}
+        workspace, draft = self.large_plan(slices=[last, CONSUMER, BUILDER])
+        self.github.settings["FOREMAN_MAX_TOKENS"] = "6"
+        paused = self.walk([draft], workspace=workspace, usage=ONE_TOKEN)
+        self.assertEqual(paused["stop"], "needs_human", paused.get("halt_detail"))
+        exact = re.search(r"approve [0-9a-f ]{146}", self.question)[0]
+        self.github.answer(self.question, exact)
+        blocked = self.walk([{"implementation": "First slice."}], workspace=workspace, wake=True, usage=ONE_TOKEN)
+        self.assertEqual(blocked["stop"], "budget_exceeded", blocked.get("halt_detail"))
+        first, = workspace.pushes
+        branch = blocked["work"].branch
+        self.assertEqual(blocked["work"].published_head, first)
+        boundary = len(blocked["attempts"])
+        self.assertGreater(boundary, len(paused["attempts"]))
+        self.assertFalse(self.github.opened)
+        status = self.github.status["Example/Engine", 8]
+        self.assertIn(f"Lane head: #101 on `{branch}` [{first}]", status)
+        self.assertIn("Add Ready to the parent issue", status)
+
+        self.github.ready_again(8)
+        def cut_off(*args, **kwargs):
+            graph = compile_delivery(*args, **kwargs)
+            if kwargs.get("resumed_step") is not None:
+                def crash(*args, **kwargs):
+                    raise RuntimeError("cut off after scheduling Ready")
+                graph.stream = crash
+            return graph
+
+        with patch("foreman.runner.compile_delivery", side_effect=cut_off), self.assertRaisesRegex(RuntimeError, "after scheduling"):
+            self.walk([], workspace=workspace, usage=ONE_TOKEN)
+        from foreman.runner import saved_run
+
+        stored = saved_run(self.checkpoint, issue_thread("Example/Engine", 8))
+        self.assertEqual(stored.result["start"].budget_attempt_offset, boundary)
+        self.assertTrue(stored.waiting)
+
+        self.github.ready_again(8)
+        evidence = {"tested_head": HEAD, "criteria": [
+            {"criterion": label, "observation": "Fixture completed unaided.", "result": "passed", "evidence": "capture"}
+            for label in ("#101 criterion 1", "#102 criterion 1", "#103 criterion 1", LARGE_PLAN_TRACE)
+        ]}
+        reviewed = self.walk([{"implementation": "Second slice."},
+                              {"implementation": "Third slice already holds.", "no_change": "The check passed at the attempt parent."}, evidence],
+                             workspace=workspace, usage=ONE_TOKEN)
+        self.assertEqual(reviewed["stop"], "budget_exceeded", reviewed.get("halt_detail"))
+        self.assertEqual(reviewed["start"].budget_attempt_offset, boundary)
+        self.assertEqual(reviewed["attempts"][:boundary], blocked["attempts"])
+        self.assertEqual(len(self.github.opened), 1)
+        self.assertEqual([row[2] for row in workspace.lane_commits], ["#101", "#102", "#103"])
+        self.assertEqual(workspace.empty_commits, [HEAD])
+        self.assertEqual([row[1] for row in workspace.lane_commits], [BASE, *workspace.pushes[:2]])
+        self.assertEqual(len(self.github.created), 3)
+        status = self.github.status["Example/Engine", 8]
+        self.assertIn("Tokens: 6 of 6", status)
+        for child, head in zip((101, 102, 103), workspace.pushes, strict=True):
+            self.assertIn(f"Lane head: #{child} on `{branch}` [{head}]", status)
+        duplicate = self.walk([], workspace=workspace, usage=ONE_TOKEN)
+        self.assertEqual(duplicate["start"].budget_attempt_offset, boundary)
+        self.assertEqual(duplicate["attempts"], reviewed["attempts"])
+
+    def test_large_plan_sent_call_without_result_does_not_renew_on_ready(self):
+        workspace, draft = self.large_plan()
+        self.github.settings["FOREMAN_MAX_TOKENS"] = "6"
+        gate = self.walk([draft], workspace=workspace, usage=ONE_TOKEN)
+        self.assertEqual(gate["stop"], "needs_human", gate.get("halt_detail"))
+        self.github.answer(self.question, re.search(r"approve [0-9a-f ]{146}", self.question)[0])
+
+        with (patch.object(workspace, "reply", side_effect=RuntimeError("worker cut off")),
+              self.assertRaisesRegex(RuntimeError, "worker cut off")):
+            self.walk([{"implementation": "No result."}], workspace=workspace, wake=True, usage=ONE_TOKEN)
+        self.github.ready_again(8)
+        capped = self.walk([], workspace=workspace, usage=ONE_TOKEN)
+        self.assertEqual(capped["stop"], "budget_exceeded", capped.get("halt_detail"))
+        self.assertEqual(capped["attempts"][-1]["outcome"], "interrupted")
+        self.assertIn("usage_unknown", capped["halt_detail"])
+
+        self.github.ready_again(8)
+        blocked = self.walk([], workspace=workspace, usage=ONE_TOKEN)
+        self.assertEqual(blocked["stop"], "budget_exceeded")
+        self.assertEqual(blocked["start"].budget_attempt_offset, 0)
+        self.assertEqual(blocked["attempts"], capped["attempts"])
+        self.assertFalse(workspace.pushes)
+        status = self.github.status["Example/Engine", 8]
+        self.assertIn("Raise the FOREMAN_MAX_TOKENS", status)
+
+    def test_large_plan_resumes_with_accepted_tests_and_protects_earlier_slice(self):
+        from foreman.stage_output import LARGE_PLAN_TRACE
+
+        def tested(item):
+            return {**item, "criteria": [{**item["criteria"][0], "proof": {"kind": "test"}}]}
+
+        workspace, draft = self.large_plan(slices=[tested(CONSUMER), tested(BUILDER)])
+        self.github.settings["FOREMAN_MAX_TOKENS"] = "6"
+        files = [self.cwd / f"slice-{number}.t" for number in (101, 102)]
+        ids = [json.dumps(["", ["slice"], "accept", str(number)]) for number in (101, 102)]
+        edits = set()
+        compared = []
+        reply = workspace.reply
+
+        def answer(args, output):
+            if "tests" in output:
+                for declaration in output["tests"]:
+                    (self.cwd / declaration["path"]).write_text("pinned acceptance")
+            match output.get("implementation"):
+                case "Build first slice.":
+                    edits.add(0)
+                case "Try changing earlier proof.":
+                    edits.add(1)
+                    files[0].write_text("weakened")
+                case "Restore earlier proof.":
+                    files[0].write_text("pinned acceptance")
+            return reply(args, output)
+
+        def evidence(*, base, log, commit=None):
+            if commit:
+                compared.append(commit)
+                return CheckEvidence(0, {ids[0]: {"passed": 1, "failed": 0, "skipped": 0}}, [])
+            cases = {ids[index]: {"passed": int(index in edits), "failed": int(index not in edits), "skipped": 0}
+                     for index, path in enumerate(files) if path.exists()}
+            return CheckEvidence(int(any(test["failed"] for test in cases.values())), cases, [])
+
+        def test_writer(index):
+            return {"tests": [{"path": files[index].name, "criterion": f"#{101 + index} criterion 1", "test_id": ids[index]}]}
+
+        with patch.object(workspace, "reply", side_effect=answer), patch.object(workspace, "check", side_effect=evidence):
+            gate = self.walk([draft], workspace=workspace, usage=ONE_TOKEN)
+            self.assertEqual(gate["stop"], "needs_human", gate.get("halt_detail"))
+            self.github.answer(self.question, re.search(r"approve [0-9a-f ]{146}", self.question)[0])
+            blocked = self.walk([test_writer(0)], workspace=workspace, wake=True, usage=ONE_TOKEN)
+            self.assertEqual(blocked["stop"], "budget_exceeded", blocked.get("halt_detail"))
+            self.assertEqual(blocked["steps"][-1], "implement.edit", (blocked["halt_detail"], blocked["checks"].failure_output))
+            self.assertTrue(blocked["checks"].accepted_digest)
+            self.assertFalse(workspace.pushes)
+            self.assertNotIn("Lane head:", self.github.status["Example/Engine", 8])
+
+            self.github.ready_again(8)
+            incomplete = self.walk([{"implementation": "Build first slice."}, test_writer(1),
+                                    {"implementation": "Try changing earlier proof."}], workspace=workspace, usage=ONE_TOKEN)
+            self.assertEqual(incomplete["stop"], "budget_exceeded", incomplete.get("halt_detail"))
+            first, = workspace.pushes
+            self.assertEqual(compared, [first])
+            self.assertEqual(incomplete["work"].published_head, first)
+            self.assertEqual(incomplete["checks"].verify_failures, 1)
+            self.assertIn("accepted tests changed", incomplete["checks"].failure_output)
+            self.assertEqual(incomplete["attempts"][:len(blocked["attempts"])], blocked["attempts"])
+            self.assertCountEqual(incomplete["checks"].acceptance_tests, [path.name for path in files])
+
+            reviewed = {"tested_head": HEAD, "criteria": [
+                {"criterion": label, "observation": "Fixture completed unaided.", "result": "passed", "evidence": "capture"}
+                for label in ("#101 criterion 1", "#102 criterion 1", LARGE_PLAN_TRACE)
+            ]}
+            self.github.settings["FOREMAN_MAX_TOKENS"] = "100"
+            self.github.ready_again(8)
+            result = self.walk([{"implementation": "Restore earlier proof."}, reviewed, APPROVE], workspace=workspace, usage=ONE_TOKEN)
+            self.assertEqual(result["stop"], "needs_human", result.get("halt_detail"))
+            self.assertEqual(result["checks"].verify_failures, 1)
+            self.assertEqual(workspace.pushes, [first, HEAD])
+
+    def test_large_plan_adopts_commit_and_push_and_rewrites_all_lane_heads(self):
+        from foreman.stage_output import LARGE_PLAN_TRACE
+
+        workspace, draft = self.large_plan()
+        gate = self.walk([draft], workspace=workspace)
+        self.assertEqual(gate["stop"], "needs_human", gate.get("halt_detail"))
+        self.github.answer(self.question, re.search(r"approve [0-9a-f ]{146}", self.question)[0])
+        commit, push = workspace.commit, workspace.push
+
+        def commit_then_die(message):
+            commit(message)
+            raise RuntimeError("crash after committing")
+
+        with patch.object(workspace, "commit", side_effect=commit_then_die), self.assertRaisesRegex(RuntimeError, "after committing"):
+            self.walk([{"implementation": "First slice."}], workspace=workspace, wake=True)
+        self.assertEqual(len(workspace.lane_commits), 1)
+        self.assertFalse(workspace.pushes)
+
+        def push_then_lose_reply(branch, repo):
+            push(branch, repo)
+            if len(workspace.pushes) == 1:
+                raise WorkspaceError("GitHub push response lost")
+
+        from foreman.runner import write_status
+        failed = []
+
+        def report(forge, repo, issue, status):
+            if status.report and "Lane head:" in status.report and not failed:
+                failed.append(status.report)
+                raise ForgeError("Status write unavailable")
+            write_status(forge, repo, issue, status)
+
+        self.github.ready_again(8)
+        evidence = {"tested_head": HEAD, "criteria": [
+            {"criterion": label, "observation": "Fixture completed unaided.", "result": "passed", "evidence": "capture"}
+            for label in ("#101 criterion 1", "#102 criterion 1", LARGE_PLAN_TRACE)
+        ]}
+        with (patch.object(workspace, "push", side_effect=push_then_lose_reply),
+              patch("foreman.runner.write_status", side_effect=report)):
+            result = self.walk([{"implementation": "Second slice."}, evidence, APPROVE], workspace=workspace)
+        self.assertEqual(result["stop"], "needs_human", result.get("halt_detail"))
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(len(workspace.lane_commits), 2)
+        self.assertEqual(workspace.pushes, [row[0] for row in workspace.lane_commits])
+        for child, head in zip((101, 102), workspace.pushes, strict=True):
+            self.assertIn(f"Lane head: #{child} on `{result['work'].branch}` [{head}]", self.github.status["Example/Engine", 8])
+
+    def test_large_plan_preserves_unexpected_remote_head(self):
+        workspace, draft = self.large_plan()
+        self.github.settings["FOREMAN_MAX_TOKENS"] = "6"
+        gate = self.walk([draft], workspace=workspace, usage=ONE_TOKEN)
+        self.assertEqual(gate["stop"], "needs_human", gate.get("halt_detail"))
+        self.github.answer(self.question, re.search(r"approve [0-9a-f ]{146}", self.question)[0])
+        blocked = self.walk([{"implementation": "First slice."}], workspace=workspace, wake=True, usage=ONE_TOKEN)
+        self.assertEqual(blocked["stop"], "budget_exceeded")
+        branch = blocked["work"].branch
+        foreign = self.github.branches[branch] = "9" * 40
+        self.github.ready_again(8)
+        result = self.walk([{"implementation": "Second slice."}], workspace=workspace, usage=ONE_TOKEN)
+        self.assertEqual(result["stop"], "publish_failed")
+        self.assertEqual(self.github.branches[branch], foreign)
+        self.assertEqual(workspace.current.head, HEAD)
+        self.assertEqual(len(workspace.pushes), 1)
+        self.assertFalse(self.github.opened)
 
     def test_large_plan_rejects_unauthorized_stale_or_protected_scope_before_filing(self):
         for case in ({"author": "octocat"}, {"base": "c" * 40},
@@ -2510,7 +2769,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                         {"criterion": label, "observation": "Fixture completed unaided.", "result": "passed", "evidence": "capture"}
                         for label in ("#101 criterion 1", "#102 criterion 1", LARGE_PLAN_TRACE)
                     ]}
-                    reviewed = self.walk([{"implementation": "Built."}, evidence, APPROVE], workspace=workspace, wake=True)
+                    reviewed = self.walk([{"implementation": "First slice."}, {"implementation": "Built."}, evidence, APPROVE], workspace=workspace, wake=True)
                     self.assertEqual(reviewed["stop"], "needs_human", reviewed.get("halt_detail"))
                     review_args = next(args for args in self.argvs if args[-1].startswith(stage_text("review") + "\n"))
 
@@ -2562,7 +2821,8 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
 
         workspace, draft = self.large_plan()
         repo = "Example/Engine"
-        waiting = self.walk([draft], workspace=workspace)
+        self.github.settings["FOREMAN_MAX_TOKENS"] = "18"
+        waiting = self.walk([draft], workspace=workspace, usage=ONE_TOKEN)
         self.assertEqual(waiting["stop"], "needs_human", waiting.get("halt_detail"))
         exact = re.search(r"approve [0-9a-f ]{146}", self.question)[0]
         self.assertIn(exact, self.github.status[repo, 8])
@@ -2587,10 +2847,17 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
             ] + [{"criterion": LARGE_PLAN_TRACE, "observation": text, "result": result, "evidence": "comparison rows"}]}
 
         fixed = "f" * 40
-        merge_gate = self.walk([{"implementation": "Built."},
-                                evidence(HEAD, "unverified", "First fault; continued after a stand-in."),
-                                {**APPROVE, "findings": [FINDING]}, {"implementation": "Fixed."},
-                                evidence(fixed, "passed", "The same fixture completed unaided."), APPROVE], workspace=workspace, wake=True)
+        blocked = self.walk([{"implementation": "First slice."}, {"implementation": "Built."},
+                             evidence(HEAD, "unverified", "First fault; continued after a stand-in."),
+                             {**APPROVE, "findings": [FINDING]}], workspace=workspace, wake=True, usage=ONE_TOKEN)
+        self.assertEqual(blocked["stop"], "budget_exceeded", blocked.get("halt_detail"))
+        self.assertEqual(blocked["steps"][-1], "implement.edit")
+        self.assertEqual(len(self.github.reviews), 1)
+        self.github.ready_again(8)
+        merge_gate = self.walk([{"implementation": "Fixed."},
+                                evidence(fixed, "passed", "The same fixture completed unaided."), APPROVE],
+                               workspace=workspace, usage=ONE_TOKEN)
+        self.assertEqual(merge_gate["start"].budget_attempt_offset, len(blocked["attempts"]))
         self.assertEqual(merge_gate["stop"], "needs_human", merge_gate.get("halt_detail"))
         self.assertIn(f"merge {fixed}", self.question)
         self.assertEqual(merge_gate["plan"].batch_issues, [101, 102])
@@ -2598,6 +2865,11 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.assertEqual(self.github.release_labels(), [])
         self.assertEqual(len(self.github.opened), 1)
         self.assertEqual(len(self.github.reviews), 2)
+        self.assertEqual([row[2] for row in workspace.lane_commits], ["#101", "#102", ""])
+        status = self.github.status[repo, 8]
+        self.assertIn(f"[{workspace.pushes[0]}]", status)
+        self.assertIn(f"[{HEAD}]", status)
+        self.assertNotIn(f"[{fixed}]", status)
         self.assertEqual(self.github.merge_calls, [])
         self.assertEqual(signed_reply(f"merge {HEAD}"), [])
         self.github.answer(self.question, f"merge {HEAD}")
@@ -2606,7 +2878,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         old_question = self.question
         self.github.base = "4" * 40
         self.github.answer(old_question, f"merge {fixed}")
-        refreshed = self.walk([APPROVE], workspace=workspace, wake=True)
+        refreshed = self.walk([APPROVE], workspace=workspace, wake=True, usage=ONE_TOKEN)
         self.assertEqual(refreshed["stop"], "needs_human", refreshed.get("halt_detail"))
         self.assertNotEqual(self.question, old_question)
         self.assertIn(self.github.base, self.question)
@@ -2643,7 +2915,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
             {"criterion": label, "observation": "Fixture completed unaided.", "result": "passed", "evidence": "capture"}
             for label in ("#101 criterion 1", "#102 criterion 1", LARGE_PLAN_TRACE)
         ]}
-        paused = self.walk([{"implementation": "Built."}, evidence, APPROVE], workspace=workspace, wake=True)
+        paused = self.walk([{"implementation": "First slice."}, {"implementation": "Built."}, evidence, APPROVE], workspace=workspace, wake=True)
         self.assertEqual(paused["stop"], "needs_human", paused.get("halt_detail"))
         self.github.merged.add(12)
         self.github.answer(self.question, f"merge {HEAD}")

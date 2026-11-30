@@ -118,3 +118,15 @@ Use GitHub, the CARR record layer and T3 Code for authorized shared context (see
 | Replay finds an unreadable checkpoint. | The original delivery follows the existing saving-release route. A fresh start uses the newly active receiver. |
 
 Warp updates a factory from its connected production branch and retains the last valid definition if validation fails. Foreman adds an intake drain and live smoke because it replaces the running receiver. [Warp factory definition as code](https://docs.warp.dev/factories/factory-as-code/#validate-a-definition)
+
+## Large-plan batches
+
+| Row | Given | Expected |
+|---|---|---|
+| Ordered build | Three dependent children, with a token cap reached by a valid answer for the first | The first slice passes checks, commits and pushes. Its SHA appears on the parent issue. Foreman halts before the next paid call. Ready with the same cap continues with the second child. One branch gains three ordered slice commits and one PR. |
+| Resume before a slice finishes | The cap blocks a retry after an accepted test or builder answer | Ready resumes the blocked call. The accepted answer, checkout and charge survive. The incomplete slice gets no lane head until checked and pushed. |
+| Budget recovery | Duplicate Ready, a crash after scheduling continuation, and a separate sent call with no result | The qualifying continuation gets one fresh allowance. A sent call with no result is charged and follows existing cap-raise recovery. An ordinary feature batch retains its original budget behavior. |
+| Publication recovery | A crash after commit, a push that landed without a response, a failed status rewrite, and a separate unexpected remote head | The matching commit and push are adopted once. The next successful rewrite includes every confirmed slice SHA. The unexpected remote head is preserved and stops the build. |
+| Proof and pinning | A later slice changes a previous slice's code and attempts to edit its accepted test | Test weakening blocks the push. After correction, both slices' proofs pass. A second repository can fetch the first reported SHA after the parent branch advances. |
+| Combined review | One blocking integrated finding and budget exhaustion during the combined fix | The same PR receives one combined fix. Resuming does not restore the fix allowance. A scoped check and unaided rerun bind to the fixed head. Further blocking findings stop with `review_cap`. |
+| Owner authorization | The owner authorizes a head, then the head or review base changes before arming | The old answer cannot arm the queue. Current evidence and fresh authorization are required. Eligible dependents release once, after production confirmation. |

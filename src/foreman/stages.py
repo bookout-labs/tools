@@ -14,6 +14,7 @@ from foreman.config import Config, ModelSpec, order_for, contributors_for, famil
 from foreman.skill_rules import SkillMethod, SkillRule
 from foreman.outcomes import Halt, stopped
 from foreman.spec_check import SpecHistory, accept as accept_checked
+from foreman.slices import active, only
 from foreman.stage_output import (
     Assumption, StageOutput, TriageOutput, ResearchOutput, SpecOutput, SpecCheckOutput, SpecCandidate, SpecCitation, SpecRejection, PlanState,
     AcceptanceTestsOutput, ImplementOutput, ReviewOutput, UpdateContext, SettledRuling, SettledRulingRecord, StoredSlice, SliceRecord,
@@ -236,6 +237,8 @@ def accept_implement(output: StageOutput, context: Acceptance) -> "DeliveryUpdat
     work, tree = state["work"], workspace.inspect()
     clean = tree.clean and (tree.branch, tree.head) == (work.branch, work.attempt_head)
     first = not state["review"].findings and not state["checks"].verify_failures and work.attempt_head == state["run"].base_sha
+    if output.no_change and active(workspace, state):
+        first = not work.built and not state["checks"].failure_output
     if output.no_change and not clean:
         raise InvalidOutput("no_change: the tree has edits, so leave no_change null.")
     if output.no_change and not first:
@@ -256,7 +259,8 @@ def accept_tests(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
     """The acceptance test writer names the files it wrote in the checkout. Foreman proves them at implement.tests (IM5)."""
     state, workspace = context.state, context.workspace
     assert isinstance(output, AcceptanceTestsOutput) and workspace is not None
-    plan = state["plan"]
+    child = active(workspace, state)
+    plan = only(state["plan"], child)
     batch_tests: dict[str, str] = {}
     if plan.batch_issues:
         required = {label for label, criterion in plan.build_criteria() if criterion["proof"]["kind"] in ("test", "contract")}
@@ -275,7 +279,10 @@ def accept_tests(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
         if path.startswith("/") or ".." in path.split("/") or written.is_symlink() or not written.is_file():
             raise InvalidOutput(f"tests: {path} is not a file you wrote in the checkout. Name each test and fixture file by its "
                                 "path relative to the repository root.")
-    return {"checks": state["checks"].model_copy(update={"acceptance_tests": paths})}
+    checks = state["checks"]
+    if child:
+        paths = sorted(set(paths).union(checks.acceptance_tests))
+    return {"checks": checks.model_copy(update={"acceptance_tests": paths})}
 
 
 def accept_verify(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
@@ -339,7 +346,13 @@ def implement_preparation(state: "DeliveryState", workspace: Workspace, forge: F
                f"and never run one segment of it alone:\n{check}") if check else ""
     if "run" in state and (selection := LargePlan.from_request(state["run"].request)):
         granted += selection.instructions()
+        if "work" in state and (child := active(workspace, state)):
+            granted += f"\nBuild only filed child #{child} on attempt parent {state['work'].attempt_head}."
     return Preparation(granted + related_checkouts(state))
+
+
+def implementation_projection(state: "DeliveryState", workspace: Workspace) -> tuple["DeliveryState", ReviewContext | None]:
+    return {**state, "plan": only(state["plan"], active(workspace, state))}, None
 
 
 def verify_preparation(state: "DeliveryState", workspace: Workspace, forge: Forge) -> Preparation:
@@ -553,8 +566,8 @@ STAGES = {
         SkillRule(skill=SkillMethod(path="tdd/SKILL.md", kind="skill"), when="bug_fix"),
         SkillRule(skill=SkillMethod(path="benchmark-checklist/SKILL.md", kind="skill"), when="perf_issue"),
         SkillRule(skill=SkillMethod(path="formal-<area>/SKILL.md", kind="target_skill")),
-    ), prepare=implement_preparation, accept=accept_implement, input_fields=("run", "plan", "work", "checks", "review", "verify", "human_answers")),
-    "implement_tests": ImplementTestsStage("implement_tests.md", AcceptanceTestsOutput, prepare=pinned_instructions, accept=accept_tests,
+    ), prepare=implement_preparation, accept=accept_implement, project=implementation_projection, input_fields=("run", "plan", "work", "checks", "review", "verify", "human_answers")),
+    "implement_tests": ImplementTestsStage("implement_tests.md", AcceptanceTestsOutput, prepare=pinned_instructions, accept=accept_tests, project=implementation_projection,
                                            input_fields=("run", "plan", "work", "checks"),
                                            # It runs before any build, so no builder's family is there to avoid (workers.verifier).
                                            models=lambda name, state, config: list(config.nodes["verify"].models)),

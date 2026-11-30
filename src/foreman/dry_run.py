@@ -223,8 +223,8 @@ class DryRun:
     def fingerprint(self) -> str:
         return "dry-run"
 
-    def commit(self, message: str) -> None:
-        self.commands.extend(commit_commands(message))
+    def commit(self, message: str, *, allow_empty: bool = False) -> None:
+        self.commands.extend(commit_commands(message, allow_empty=allow_empty))
         self.clean = True
 
     def push(self, branch: str, repo: str) -> None:
@@ -299,6 +299,9 @@ class DryRun:
         return SCRIPTED_REVIEW_CONTEXT
 
     def refresh(self, branch: str, head: str) -> None:
+        raise NotImplementedError("Not used by dry delivery")
+
+    def slice_history(self, base: str, head: str) -> list[tuple[str, str, str]]:
         raise NotImplementedError("Not used by dry delivery")
 
     def committed(self, parents: Sequence[str], message: str) -> bool:

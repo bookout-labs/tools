@@ -54,7 +54,7 @@ class StateTests(unittest.TestCase):
                 human_qa=[{"stage": "spec", "question": "Keep?", "answer": "Yes"}])
             original["checks"] = ChecksState(check="true")
             original["run"] = RunState(repo="a/b")
-            original["start"] = StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3")
+            original["start"] = StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3", budget_attempt_offset=1)
             with SqliteSaver.from_conn_string(str(path)) as saver:
                 saver.serde = checkpoint_serializer()
                 graph = compile_delivery(ScriptHandler(), load_config(),
