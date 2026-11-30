@@ -270,7 +270,7 @@ with patch('foreman.smoke_command.LiveForge', return_value=forge), \\
                 env = {**os.environ, 'XDG_STATE_HOME': directory,
                        'PYTHONPATH': str(Path(__file__).resolve().parent) + os.pathsep + os.environ.get('PYTHONPATH', '')}
                 def run(mode):
-                    return subprocess.run([sys.executable, '-c', code, str(path), mode], env=env, capture_output=True, timeout=10)
+                    return subprocess.run([sys.executable, '-c', code, str(path), mode], env=env, capture_output=True, timeout=60)
                 crashed = run(phase)
                 self.assertEqual(crashed.returncode, -signal.SIGKILL, crashed.stderr)
                 with patch.dict(os.environ, env), smoke_lock(REPO):

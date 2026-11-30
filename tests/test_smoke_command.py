@@ -554,13 +554,34 @@ class SmokeDeliveryTest(unittest.TestCase):
         self.assertEqual([read.waiting for read in reads[2:]], [True] * 6)
 
     def test_a_delivery_that_does_not_come_fails_the_smoke_at_its_deadline(self):
+        seconds = 12
         for lost, step in (('pull_request', 'armed'), ('issues', None)):
             with self.subTest(lost=lost):
                 host = FakeHost(self.root / lost, lost=[lost])
                 started = time.monotonic()
-                code, output = self.smoke(host, seconds=12)
+                if step:
+                    pull_request_attempted = threading.Event()
+                    deliver = host.deliver
+
+                    def signal_delivery(event, payload):
+                        deliver(event, payload)
+                        if event == 'pull_request':
+                            pull_request_attempted.set()
+
+                    # The fixture attempts the dropped delivery after saving armed.
+                    def watch_after_arm(notify, store, thread, _deadline, commit):
+                        nonlocal started
+                        self.assertTrue(pull_request_attempted.wait(60), 'fixture did not attempt the pull_request delivery')
+                        started = time.monotonic()
+                        return run_end(notify, store, thread, started + seconds, commit)
+
+                    with (patch.object(host, 'deliver', signal_delivery),
+                          patch('foreman.smoke_command.run_end', side_effect=watch_after_arm)):
+                        code, output = self.smoke(host, seconds=seconds)
+                else:
+                    code, output = self.smoke(host, seconds=seconds)
                 self.assertEqual(code, 1, output)
-                self.assertGreaterEqual(time.monotonic() - started, 12)
+                self.assertGreaterEqual(time.monotonic() - started, seconds)
                 self.assertLess(time.monotonic() - started, 20)
                 if step:
                     self.assertEqual(host.results[-1]['merge'].status, step)

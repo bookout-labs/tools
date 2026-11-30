@@ -6,6 +6,8 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
+from docs.graph.blueprint import project_actual as projection
+
 ROOT = Path(__file__).resolve().parents[1]
 BLUEPRINT = ROOT / "docs" / "graph" / "blueprint"
 GENERATED_TEXT = ("code-map.md", "files.txt", "files.yaml", "index.html", "missing-descriptions.txt")
@@ -14,6 +16,20 @@ MATT_SKILLS_REPO = os.environ.get("FOREMAN_PINNED_MATT_SKILLS")
 
 
 class BlueprintGenerationTest(unittest.TestCase):
+    def test_spec_draft_statechart_is_always_in_the_drawing_runtime_and_review_index(self):
+        target = projection.load_target()["stages"]["spec"]
+        runtime = projection.project()["procedures"]["spec"]
+        self.assertIn("draft", target["steps"])
+        self.assertEqual(runtime["step"], "spec.draft")
+        for surface, spec in (("approved blueprint", target), ("runtime projection", runtime)):
+            with self.subTest(surface=surface):
+                self.assertEqual([skill["when"] for skill in spec["skills"] if skill["ref"] == "statechart/SKILL.md"],
+                                 ["always"])
+
+        index = (BLUEPRINT / "index.html").read_text(encoding="utf-8")
+        _, _, draft = index.partition('<a href="prompts/spec.md">Target prompt</a>')
+        self.assertIn("Describe state transitions and invariants. Applied always.", draft.partition("</section>")[0])
+
     @unittest.skipUnless(PSTACK_REPO and MATT_SKILLS_REPO, "requires local checkouts with the pstack and mattpocock/skills pins")
     def test_generated_text_matches_blueprint(self):
         expected = {Path(name) for name in GENERATED_TEXT}
