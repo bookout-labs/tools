@@ -42,7 +42,7 @@ from foreman.stage_output import DispatchContinuation, GateReply, HumanAnswer, H
 from foreman.slices import batch, prefix
 from foreman.status import Status, not_continued, refused, running, status_of, write_status
 from foreman.steps import SPEC_ENTRIES, STAGE_ENTRIES, TOO_LATE, StepResume, is_escape, read_stop, resumed, settle_cancellation
-from foreman.workspace import LiveWorkspace, Workspace, WorkState, WorkspaceError, commit_sha, lock_file
+from foreman.workspace import LargePlan, LiveWorkspace, Workspace, WorkState, WorkspaceError, commit_sha, lock_file
 from foreman.worker import AttemptJournal, worker_lock
 
 _CHECKPOINT_STATE = TypeAdapter(DeliveryGraphState)
@@ -727,8 +727,13 @@ def run_live_delivery(
             """Every continuation into the graph can make a worker call, so it runs with the run's pinned skills (rules.skills).
             A restarted stage's update is saved only once they are exported."""
             nonlocal early_result
+            # The full slice list lives inside Spec while its drawing approval is pending or resuming.
+            plan = next((task.state.values.get("plan") for task in saved.tasks
+                         if task.name == "spec" and isinstance(task.state, StateSnapshot)), saved.values.get("plan"))
+            slice_count = len(plan.slices) if isinstance(plan, PlanState) and LargePlan.from_request(run_state.request) else 1
             try:
-                methods = compile_delivery(reporting, pinned, run=run, checkpointer=saver, scratch=Path(scratch), resumed_step=resumed_step)
+                methods = compile_delivery(reporting, pinned, run=run, checkpointer=saver, scratch=Path(scratch),
+                                           resumed_step=resumed_step, slice_count=slice_count)
             except SkillMissing as exc:
                 assert start is not None
                 skill_halt: DeliveryGraphUpdate = {"schema_version": SCHEMA_VERSION, **halted(Halt.skill_missing, str(exc)), "stop": exc.halt,
