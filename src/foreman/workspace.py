@@ -332,6 +332,7 @@ class LargePlan:
 class Workspace(Protocol):
     root: Path
     scratch: Path | None
+    skill_mounts: tuple[Path, ...]
 
     def prepare_container(self, *, base: str, log: CheckLog | None) -> None: ...
     def container_route(self, base: str) -> tuple[str, float]: ...
@@ -460,6 +461,7 @@ class LiveWorkspace:
         self.clones = clones
         self.related = related
         self.scratch = scratch
+        self.skill_mounts: tuple[Path, ...] = ()
         self.containers: ContainerHost = containers or DockerHost()
         # The run's attempt container, built at its first use in this process.
         self._container: str | None = None
@@ -533,10 +535,12 @@ class LiveWorkspace:
         if self.scratch:
             self.scratch.mkdir(parents=True, exist_ok=True)
             mounts.append(Mount(self.scratch))
-            if checkout == self.root:
+        if checkout == self.root:
+            if self.scratch:
                 skill_root = self.scratch / VERIFY_SKILL_MOUNT
                 skill_root.mkdir(exist_ok=True)
                 mounts.append(Mount(skill_root, read_only=True))
+            mounts.extend(Mount(root, read_only=True) for root in self.skill_mounts)
         mounts.extend(mount for _, root in related for mount in (Mount(root, read_only=True), Mount(self._common_dir(root), read_only=True)))
         if self.scratch and (drawings := self.scratch / "large-plan").is_dir():
             mounts.append(Mount(drawings, read_only=True))

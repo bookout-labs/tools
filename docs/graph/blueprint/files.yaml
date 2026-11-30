@@ -163,28 +163,7 @@ docs/graph/blueprint/prompts/review.md:
       Pass (a): against the issue text, not the plan, does the change deliver the
       issue, and only the
 
-      issue? Read all four required sections of the published explanation. Check that
-      they explain the
-
-      change and its reason, the affected drawing, how to check the change, and how
-      to stop or reverse it.
-
-      The check section must give both a visible success example and a visible failure
-      example, each with
-
-      evidence. For missing sections, missing examples or inaccurate, vague or unclear
-      required content,
-
-      return one finding with ID `pr-explanation`. In its evidence, quote the relevant
-      PR body text or
-
-      name exactly what is missing. Use a changed file for the location and leave
-      the line, demonstration
-
-      and cites null. The published body is the evidence. Use a concrete path and
-      cost `wrong merge`
-
-      because the PR would merge without the required explanation.
+      issue?
 
       Pass (b): what does it break beyond the diff, in callers, data and security?
       Pass (c): is

@@ -657,7 +657,7 @@ def run_live_delivery(
     workspace = str(run.workspace.root.resolve())
     client = run.forge
     with (issue_lock(thread), SqliteSaver.from_conn_string(str(checkpoint)) as saver,
-          TemporaryDirectory(prefix="foreman-skills-") as scratch,
+          TemporaryDirectory(prefix="foreman-skills-", dir=checkpoint.parent) as scratch,
           closing(sqlite3.connect(checkpoint, check_same_thread=False)) as connection):
         saver.serde = checkpoint_serializer()
         latest = saver.get_tuple(config)

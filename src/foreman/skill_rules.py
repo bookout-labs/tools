@@ -1,6 +1,6 @@
 """Worker methods selected by delivery state."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
@@ -175,3 +175,12 @@ def stage_methods(stage: str, state: "DeliveryState", root: Path, workspace: Wor
         methods.append(method.path)
         instructions.append(f"Read {path} in full and follow it.")
     return "\n\n".join(instructions), methods, roots
+
+
+def review_skill_files(methods: Sequence[str], read_roots: Sequence[Path]) -> tuple[Path, ...]:
+    from foreman.stages import STAGES
+
+    # Review's method roots precede its drawing and related checkout roots.
+    export = next((root for root in read_roots if root != PACKAGE_SKILLS), None)
+    return tuple(method.source(export or PACKAGE_SKILLS) for rule in STAGES["review"].skills
+                 if (method := rule.skill).path in methods and (method.kind == "repository_skill" or export is not None))
