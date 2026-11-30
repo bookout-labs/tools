@@ -329,6 +329,12 @@ class DryRun:
     def tree(self, head: str | None) -> str:
         return "<tree>"
 
+    def filesystem_path_key(self) -> Callable[[str], str]:
+        return LiveWorkspace(self.checkout).filesystem_path_key() if self.checkout is not None else lambda path: path
+
+    def tracked_entries(self, base: str) -> dict[str, PathKind]:
+        return LiveWorkspace(self.checkout).tracked_entries("HEAD") if self.checkout is not None else {}
+
     def tracked_path(self, base: str, path: str) -> PathKind | None:
         if self.checkout is not None:
             return LiveWorkspace(self.checkout).tracked_path("HEAD", path)

@@ -17,9 +17,10 @@ import tarfile
 from tempfile import TemporaryDirectory
 import time
 from typing import TYPE_CHECKING, Annotated, Literal, NewType, Protocol, TextIO
+from unicodedata import normalize
 from uuid import uuid4
-from typing_extensions import Self, TypedDict
-from pydantic import BaseModel, BeforeValidator, ConfigDict, TypeAdapter, ValidationError, with_config
+from typing_extensions import NotRequired, Self, TypedDict
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationError, with_config
 from unidiff.errors import UnidiffParseError
 from unidiff.patch import PatchSet
 import yaml
@@ -30,6 +31,7 @@ from foreman.container import (CheckLog as CheckLog, ContainerHost, ContainerSpe
 from foreman.contract import CONTRACT_PATH, Contract, parse_contract, verify_directory
 from foreman.contracts import InvalidOutput
 from foreman.credentials import CredentialFailure, COMMAND_TIMEOUT, credentials, failure, git_auth, validate_remote
+from foreman.lanes import LaneAssignment
 from foreman.redaction import redact, register_test_values
 from foreman.review_context import ReviewContext, ReviewSide
 
@@ -259,6 +261,8 @@ class LargePlanIndex(TypedDict):
     trace: str
     fixture: str
     starting_state: str
+    lanes: NotRequired[Annotated[list[LaneAssignment], Field(min_length=1)]]
+    integration: NotRequired[object]
 
 
 @dataclass(frozen=True)
@@ -295,7 +299,7 @@ class LargePlan:
             raise InvalidOutput(f"Reconcile the drawing against the admitted base {base} and submit a corrected index.")
         files = {self.index: data}
         for key, path in index.items():
-            if key == "base" or not isinstance(path, str) or path in files:
+            if key in {"base", "lanes", "integration"} or not isinstance(path, str) or path in files:
                 continue
             content = workspace.tracked_file(self.drawing, path)
             if content is None:
@@ -364,6 +368,8 @@ class Workspace(Protocol):
     def release(self, heads: Collection[str]) -> bool: ...
     def remote_head(self, branch: str) -> str | None: ...
     def push(self, branch: str, repo: str) -> None: ...
+    def filesystem_path_key(self) -> Callable[[str], str]: ...
+    def tracked_entries(self, base: str) -> dict[str, PathKind]: ...
     def tracked_path(self, base: str, path: str) -> PathKind | None: ...
     def tracked_file(self, base: str, path: str) -> bytes | None: ...
     def verify_skill_tree(self, base: str, entry: str) -> dict[str, bool]: ...
@@ -661,6 +667,23 @@ class LiveWorkspace:
         status = self._git("status", "--porcelain")
         branch = os.fsdecode(self._git("branch", "--show-current")).strip()
         return WorktreeState(head, not status, branch or None)
+
+    def filesystem_path_key(self) -> Callable[[str], str]:
+        ignore_case, precompose = (
+            self._git("config", "--bool", "--get", setting, allowed_returncodes=(0, 1)) == b"true\n"
+            for setting in ("core.ignoreCase", "core.precomposeUnicode")
+        )
+
+        def key(path: str) -> str:
+            path = path.casefold() if ignore_case else path
+            return normalize("NFC", path) if precompose else path
+
+        return key
+
+    def tracked_entries(self, base: str) -> dict[str, PathKind]:
+        listing = self._git("--no-replace-objects", "ls-tree", "-rtz", "--full-tree", base)
+        return {os.fsdecode(name): TREE_MODES[meta.split(b" ", 1)[0]]
+                for meta, _, name in (entry.partition(b"\t") for entry in listing.split(b"\0") if entry)}
 
     def tracked_path(self, base: str, path: str) -> PathKind | None:
         """What the commit tracks at the path, or None when repository_parts refuses it. A path under a tracked symlink or
