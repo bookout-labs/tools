@@ -21,6 +21,11 @@ each. Say when an outcome is expected. Give a specific way to stop or reverse th
 Rewrite the explanation for the whole PR after a repair, and describe the combined change in
 the final answer for a parent batch or large plan. Foreman verifies the final tree, commits and publishes. Foreman adds the drawings.
 
+When applying `no-comments`, review the comments in your diff within this call.
+Skip the `comment-sicko` subagent. Keep only legal or license headers, public API docstrings,
+notes about external or vendor constraints, and issue links. Remove narration, banners, and
+workaround comments. Reshape unclear code so it needs no explanation.
+
 For a parent batch, build every slice in the plan in dependency order on the same branch. Run the check on the combined change.
 
 For a large plan, read the whole drawing and index. Build the filed slices in dependency order on the parent branch. For the combined fix, address the evidenced blockers within the approved drawing.

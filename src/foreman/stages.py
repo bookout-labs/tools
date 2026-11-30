@@ -578,6 +578,9 @@ STAGES = {
     "implement": ImplementStage("implement.md", ImplementOutput, (
         SkillRule(skill=SkillMethod(path="tdd/SKILL.md", kind="skill"), when="bug_fix"),
         SkillRule(skill=SkillMethod(path="benchmark-checklist/SKILL.md", kind="skill"), when="perf_issue"),
+        SkillRule(skill=SkillMethod(path="no-comments/SKILL.md", kind="skill")),
+        SkillRule(skill=SkillMethod(path="unslop/SKILL.md", kind="skill")),
+        SkillRule(skill=SkillMethod(path="technical-writing/SKILL.md", kind="skill")),
         SkillRule(skill=SkillMethod(path="formal-<area>/SKILL.md", kind="target_skill")),
     ), prepare=implement_preparation, accept=accept_implement, project=implementation_projection, input_fields=("run", "plan", "work", "checks", "review", "verify", "human_answers")),
     "implement_tests": ImplementTestsStage("implement_tests.md", AcceptanceTestsOutput, prepare=pinned_instructions, accept=accept_tests, project=implementation_projection,

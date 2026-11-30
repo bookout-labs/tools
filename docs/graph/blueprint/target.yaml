@@ -579,6 +579,9 @@ stages:
     skills:
       - {ref: tdd/SKILL.md, when: bug_fix, kind: skill, lines: null, method: Reproduce cheaply and rerun the focused regression check.}
       - {ref: benchmark-checklist/SKILL.md, when: perf_issue, kind: skill, lines: null, method: Verify benchmark conditions, result and relevance.}
+      - {ref: no-comments/SKILL.md, when: always, kind: skill, lines: null, method: Review comments in the diff and fix the findings you accept.}
+      - {ref: unslop/SKILL.md, when: always, kind: skill, lines: null, method: Edit prose for clarity and remove filler.}
+      - {ref: technical-writing/SKILL.md, when: always, kind: skill, lines: null, method: Write the pull request explanation in plain English.}
       - {ref: formal-<area>/SKILL.md, repository: target_repository, when: always, kind: target_skill, lines: null, method: "When the target repository has its own formal verification skill, created by pstack create-formal-verification-skill, run its check on any change that touches the verified code. When the change is intended, update the verification with maintain-formal-verification-skill."}
     inputs:
       run: Intake supplies issue, repo and pinned base, required.

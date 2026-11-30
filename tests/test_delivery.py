@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
+from typing import get_args
 
 from foreman.adapters import Outcome
 from foreman.check_output import CheckEvidence
@@ -16,6 +17,7 @@ from foreman.config import PSTACK_PIN, ModelSpec, NodeConfig, load_config
 from foreman.cli import run_exit_code
 from foreman.delivery import LiveRun, compile_delivery, run_delivery, stage_text
 from foreman.runner import run_live_delivery
+from foreman.stage_output import WorkKind
 from foreman.stages import STAGES
 from foreman.worker import assignment
 from foreman.state import ChecksState
@@ -505,7 +507,7 @@ class DeliveryTest(unittest.TestCase):
         self.assertNotIn("gpt-6.2-sol-high", " ".join(by_node.values()))
 
     def test_work_kind_selects_implement_and_research_methods(self):
-        for kind in ("feature", "bug_fix", "refactoring", "perf_issue"):
+        for kind in get_args(WorkKind):
             with self.subTest(kind=kind):
                 # A refactor or perf slice's criteria already hold at the base, so a drive proves them.
                 driven = {**EMPTY_SLICE, "criteria": [{"text": "A move is stored.", "proof": {"kind": "drive", "not_drivable": None}}]}
@@ -513,6 +515,8 @@ class DeliveryTest(unittest.TestCase):
                 methods = next(record["methods"] for record in built["attempts"] if record["stage"] == "implement")
                 self.assertEqual("tdd/SKILL.md" in methods, kind == "bug_fix")
                 self.assertEqual("benchmark-checklist/SKILL.md" in methods, kind == "perf_issue")
+                for method in ("no-comments/SKILL.md", "unslop/SKILL.md", "technical-writing/SKILL.md"):
+                    self.assertEqual(methods.count(method), 1, methods)
 
                 researched = walk(ScriptHandler(triage="question", work_kind=kind), slice=None)
                 research = researched["attempts"][-1]["methods"]
