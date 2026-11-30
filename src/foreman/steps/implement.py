@@ -127,13 +127,15 @@ def tests(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     if halt := update.get("halt"):
         return {**update, "stop": halt}
     assert "output" in receipt
-    work, checks, workspace = state["work"], update.get("checks", state["checks"]), run.workspace
+    work, prior, workspace = state["work"], state["checks"], run.workspace
+    checks = update.get("checks", prior)
     output = CheckOutput(run.check_log)
     checked = None
     try:
+        work = work.model_copy(update={"owned": run.dispatch("implement", state, "").fingerprint()})
         base = work.base_merge.head if work.base_merge else state["run"].base_sha
         child = active(workspace, state)
-        weakness = weakened_paths(workspace, state["checks"] if child else checks, workspace.changed_files(base, workspace.tree(None)))
+        weakness = weakened_paths(workspace, prior if child else checks, workspace.changed_files(base, workspace.tree(None)))
         evidence = weakness
         if not weakness:
             try:
@@ -142,16 +144,14 @@ def tests(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                                      child=child, log=run.check_log)
             except ReportUnreadable as exc:
                 evidence = str(exc)
-        work = work.model_copy(update={"owned": run.dispatch("implement", state, "").fingerprint()})
-    except ContainerUnavailable as exc:
-        return {**update, **stopped(Halt.env_unavailable, str(exc))}
-    except WorkspaceError as exc:
-        return {**update, **stopped(Halt.git_failed, str(exc))}
+    except (ContainerUnavailable, WorkspaceError) as exc:
+        reason = Halt.env_unavailable if isinstance(exc, ContainerUnavailable) else Halt.git_failed
+        return {**update, **stopped(reason, str(exc)), "work": work, "checks": prior}
     if not evidence:
         accepted = checks.model_copy(update={"accepted_digest": digest(workspace.root, checks.acceptance_tests), "verify": "", "failure_output": ""})
         return {**update, "work": work, "checks": accepted}
     if child:
-        checks = state["checks"]
+        checks = prior
     ran = f"\n\nCheck {checks.check!r} {ended(checked.exit)} with the tests.\n\n{output.text}" if checked else ""
     checks = checks.model_copy(update={"verify": "weakened" if weakness else "", "verify_failures": checks.verify_failures + 1,
                                        "failure_output": evidence + ran})
