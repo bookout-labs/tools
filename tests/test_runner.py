@@ -1989,6 +1989,12 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         state = json.loads(self.prompts[-5].split("Delivery state:\n")[1])
         self.assertEqual(ReviewState.model_validate(state["review"]).findings, [{**FINDING, "review_pass": "a", "demonstration_exit": 1}])
 
+    def test_implement_prompt_keeps_comment_review_in_the_builder_call(self):
+        self.walk([{"triage": "plan"}, {"implementation": "Built."}, APPROVE])
+        prompt, = [prompt for prompt in self.prompts if prompt.startswith("# Implement the slice\n")]
+        self.assertIn("When applying `no-comments`, review the comments in your diff within this call.\n"
+                      "Skip the `comment-sicko` subagent.", prompt)
+
     def test_review_posts_only_changed_lines_inline(self):
         findings = [
             FINDING,
@@ -2108,15 +2114,18 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         worker.assert_not_called()
 
     def test_empty_method_halts_before_dispatch(self):
-        for method, content, detail in (
-            ("architect/SKILL.md", "", "method is empty"),
-            ("why/SKILL.md", "", "method is empty"),
+        for method in (
+            "architect/SKILL.md",
+            "why/SKILL.md",
+            "no-comments/SKILL.md",
+            "unslop/SKILL.md",
+            "technical-writing/SKILL.md",
         ):
-            with self.subTest(method=method, detail=detail), TemporaryDirectory(dir=self.cwd.parent) as directory:
+            with self.subTest(method=method), TemporaryDirectory(dir=self.cwd.parent) as directory:
                 self.checkpoint = Path(directory) / "runs.sqlite3"
                 pin = fixture_pin(Path(directory) / "fixture")
                 source = Path(pin.repository)
-                (source / "pstack" / "skills" / method).write_text(content, encoding="utf-8")
+                (source / "pstack" / "skills" / method).write_text("", encoding="utf-8")
                 git(source, "add", "--", "pstack")
                 git(source, "-c", "user.name=Foreman", "-c", "user.email=foreman@example.invalid",
                     "-c", "commit.gpgSign=false", "commit", "--quiet", "-m", "Synthetic invalid method")
@@ -2129,7 +2138,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                 self.assertEqual(result.get("skill_reason", ""), "method_missing")
                 self.assertIn(method, result.get("halt_detail", ""))
                 self.assertIn(commit, result.get("halt_detail", ""))
-                self.assertIn(detail, result.get("halt_detail", ""))
+                self.assertIn("method is empty", result.get("halt_detail", ""))
                 self.assertEqual(self.calls, [])
                 # Only the status mirror reads the issue, after the halt.
                 load_issue.assert_called_once_with("Example/Engine", 8)
