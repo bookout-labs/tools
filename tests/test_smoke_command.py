@@ -437,10 +437,16 @@ class SmokeCommandTest(unittest.TestCase):
 
     def test_parent_uses_new_session_and_cleans_temp_directory(self):
         process = Mock(pid=99999999)
-        process.wait.side_effect = [subprocess.TimeoutExpired('child', 0), 0, 0]
+        process.wait.side_effect = [subprocess.TimeoutExpired('child', 0), 0]
+        killed = False
+
         def signal_group(pid, sig):
-            if sig == 0:
+            nonlocal killed
+            if sig == signal.SIGKILL:
+                killed = True
+            elif sig == 0 and killed:
                 raise ProcessLookupError
+
         with patch('foreman.process_group.subprocess.Popen', return_value=process) as launch, \
              patch('foreman.smoke_command.time', Mock(monotonic=lambda: 100)), \
              patch('foreman.process_group.os.killpg', side_effect=signal_group) as kill, redirect_stdout(io.StringIO()):
