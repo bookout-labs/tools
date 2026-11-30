@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
@@ -423,6 +424,31 @@ def subcommand(args: Sequence[str]) -> str:
     return ""
 
 
+def _remove_scratch(path: Path | str, *, parent_fd: int | None = None) -> None:
+    # Open only real directories and keep child operations relative to the open
+    # parent so a symlink cannot redirect traversal or chmod outside scratch.
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+    except FileNotFoundError:
+        if parent_fd is None:
+            return
+        raise
+    try:
+        with os.scandir(fd) as scan:
+            entries = list(scan)
+        if entries and not os.access(".", os.W_OK | os.X_OK, dir_fd=fd):
+            mode = stat.S_IMODE(os.fstat(fd).st_mode)
+            os.fchmod(fd, mode | stat.S_IWUSR | stat.S_IXUSR)
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                _remove_scratch(entry.name, parent_fd=fd)
+            else:
+                os.unlink(entry.name, dir_fd=fd)
+    finally:
+        os.close(fd)
+    os.rmdir(path, dir_fd=parent_fd)
+
+
 class LiveWorkspace:
     def __init__(self, root: Path, repo: str = "", *, clone: Path | None = None, clones: Path | None = None,
                  related: Path | None = None, scratch: Path | None = None, containers: ContainerHost | None = None):
@@ -800,11 +826,11 @@ class LiveWorkspace:
             return False
         with self._shared():
             self._git("worktree", "remove", str(self.root), cwd=self.clone)
-        if self.scratch is not None and self.scratch.exists():
-            for directory in (self.scratch / VERIFY_SKILL_MOUNT).rglob("*"):
-                if directory.is_dir() and not directory.is_symlink():
-                    directory.chmod(0o755)
-            shutil.rmtree(self.scratch)
+        if self.scratch is not None:
+            try:
+                _remove_scratch(self.scratch)
+            except OSError as exc:
+                raise WorkspaceError(f"could not remove scratch {self.scratch}: {exc}") from exc
         return True
 
     def create_branch(self, branch: str, base: str, *, pinned: str = "") -> None:
