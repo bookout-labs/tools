@@ -24,7 +24,12 @@ if TYPE_CHECKING:
     from foreman.steps import StageRun
 
 
-COAUTHOR_EMAILS = {"gpt": "noreply@openai.com", "claude": "noreply@anthropic.com", "grok": "noreply@x.ai"}
+COAUTHOR_EMAILS = {
+    "gpt": "noreply@openai.com",
+    "claude": "noreply@anthropic.com",
+    "grok": "noreply@x.ai",
+    "gemini": "noreply@google.com",
+}
 
 
 def commit_message(state: "DeliveryState", model: str) -> str:

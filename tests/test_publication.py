@@ -17,13 +17,13 @@ from pydantic import ValidationError
 
 from foreman.readiness import MergeState
 from foreman.adapters import Outcome
-from foreman.config import load_config
+from foreman.config import FAMILIES, load_config
 from foreman.contract import CONTRACT_PATH
 from foreman.dry_run import ScriptHandler, SCRIPTED_USAGE
 from foreman.redaction import redact, register_test_values
 from foreman.github import BOT_LOGIN, CLOSE_MARKER, ForgeError, LiveForge
 from foreman.pr_explanation import HEADINGS, drawings, explanation, managed_section
-from foreman.publication import publish_pr
+from foreman.publication import COAUTHOR_EMAILS, commit_message, publish_pr
 from foreman.delivery import LiveRun
 from foreman.stage_output import Slice, merge_marker
 from foreman.state import ChecksState, PlanState, ReviewState, RunState
@@ -538,6 +538,12 @@ class PublicationTest(PublicationFixture):
                 message = self.git("show", "-s", "--format=%B", "HEAD")
                 self.assertLessEqual(len(message.splitlines()[0]), 72)
                 self.assertTrue(message.endswith(f"Co-Authored-By: {result['models_used']['implement']} <{email}>"))
+
+    def test_commit_message_supports_gemini_and_every_family(self):
+        self.assertEqual(set(COAUTHOR_EMAILS), FAMILIES)
+        state = {"run": RunState(issue=8, request="List items once"), "plan": PlanState()}
+        message = commit_message(state, "gemini-4-neon-high")
+        self.assertEqual(message, "8: List items once\n\nCo-Authored-By: gemini-4-neon-high <noreply@google.com>")
 
     def test_a_cancel_at_the_repair_gate_closes_the_pull_request_and_keeps_its_branch(self):
         """A cancellation after publication closes the run's open PR with one cancellation comment. The close leaves the branch,

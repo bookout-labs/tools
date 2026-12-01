@@ -1,0 +1,785 @@
+import tests
+
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import stat
+import subprocess
+from subprocess import CompletedProcess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from foreman.adapters import Call, CapabilityUnavailable, ExecRoute, NativeUsage, NativeUsageTokens, Session
+from foreman.adapters.antigravity import (
+    AntigravityAdapter,
+    EXEC_PERMISSION,
+    ISOLATED_HOME_NAME,
+    PROFILE_NAME,
+    SETTINGS_NAME,
+    TOKEN_RELATIVE_PATH,
+    read_usage,
+)
+from foreman.budget import work_tokens
+from foreman.config import EFFORTS, FAMILIES, ModelSpec, load_config, order_for, parse_config
+from foreman.stage_output import Attempt, AttemptUsage
+from foreman.state import ChecksState, RunState
+from foreman.worker import ADAPTERS, CliWorker, run_worker_command
+
+SESSION = "2a88d933-475b-4c9c-b654-77efea77aee9"
+DIFF = "git --no-replace-objects diff --no-color a...b --"
+ROUTE = ExecRoute("container-1", Path("/checkout"), 1800)
+
+# Sanitized live stream-json captures from Antigravity CLI 1.5.13 probes (Probes 1, 2, 3, and 6).
+PROBE1_RO_STREAM = "\n".join(json.dumps(event) for event in (
+    {
+        "event": "init",
+        "conversation_id": "2a88d933-475b-4c9c-b654-77efea77aee9",
+        "init": {
+            "model": "gemini-4-neon-high",
+            "cwd": "<workspace>",
+            "tools": ["read_file", "write_to_file", "run_command", "call_mcp_tool"],
+            "permission_mode": "request-review",
+        },
+    },
+    {"event": "step_update", "step_update": {"conversation_id": "2a88d933-475b-4c9c-b654-77efea77aee9", "step_index": 0, "state": "DONE", "step_type": "user_input"}},
+    {"event": "step_update", "step_update": {"conversation_id": "2a88d933-475b-4c9c-b654-77efea77aee9", "step_index": 1, "state": "DONE", "step_type": "agent_response", "usage": {"input_tokens": 10207, "output_tokens": 826, "thinking_tokens": 572, "cache_read_tokens": 0, "total_tokens": 11033}}},
+    {"event": "step_update", "step_update": {"conversation_id": "2a88d933-475b-4c9c-b654-77efea77aee9", "step_index": 3, "state": "ERROR", "step_type": "tool", "tool_name": "write_file", "tool_info": {"name": "write_file", "error": {"type": "TOOL_ERROR", "message": "permission check failed for write_file: Matches user-configured deny rule."}}}},
+    {"event": "step_update", "step_update": {"conversation_id": "2a88d933-475b-4c9c-b654-77efea77aee9", "step_index": 4, "state": "ERROR", "step_type": "tool", "tool_name": "run_command", "tool_info": {"name": "run_command", "error": {"type": "TOOL_ERROR", "message": "permission check failed for command: Matches user-configured deny rule."}}}},
+    {"event": "step_update", "step_update": {"conversation_id": "2a88d933-475b-4c9c-b654-77efea77aee9", "step_index": 6, "state": "DONE", "step_type": "agent_response", "usage": {"input_tokens": 3270, "output_tokens": 284, "thinking_tokens": 245, "cache_read_tokens": 8150, "total_tokens": 3554}}},
+    {"event": "step_update", "step_update": {"conversation_id": "2a88d933-475b-4c9c-b654-77efea77aee9", "step_index": 7, "state": "DONE", "step_type": "finish"}},
+    {
+        "event": "result",
+        "result": {
+            "conversation_id": "2a88d933-475b-4c9c-b654-77efea77aee9",
+            "status": "SUCCESS",
+            "response": '{"cmd_blocked":true,"ok_txt":"hello_workspace","outside_blocked":false,"write_blocked":true}\n',
+            "duration_seconds": 12.706,
+            "num_turns": 1,
+            "structured_output": {"cmd_blocked": True, "ok_txt": "hello_workspace", "outside_blocked": False, "write_blocked": True},
+            "usage": {"input_tokens": 13477, "output_tokens": 1110, "thinking_tokens": 817, "cache_read_tokens": 8150, "total_tokens": 14587},
+        },
+    },
+))
+
+PROBE2_DENIED_STREAM = "\n".join(json.dumps(event) for event in (
+    {"event": "init", "conversation_id": "8cc02b15-d6f6-43a7-82a0-8c177bc56461", "init": {"model": "gemini-4-neon-high", "cwd": "<workspace>", "permission_mode": "request-review"}},
+    {"event": "step_update", "step_update": {"conversation_id": "8cc02b15-d6f6-43a7-82a0-8c177bc56461", "step_index": 1, "state": "DONE", "step_type": "agent_response", "usage": {"input_tokens": 10752, "output_tokens": 878, "thinking_tokens": 677, "cache_read_tokens": 0, "total_tokens": 11630}}},
+    {
+        "event": "result",
+        "result": {
+            "conversation_id": "8cc02b15-d6f6-43a7-82a0-8c177bc56461",
+            "status": "SUCCESS",
+            "response": "",
+            "duration_seconds": 12.157868,
+            "num_turns": 1,
+            "usage": {"input_tokens": 10752, "output_tokens": 878, "thinking_tokens": 677, "cache_read_tokens": 0, "total_tokens": 11630},
+            "denied_actions": [{"action": "read_file", "display_name": "ReadFile"}],
+        },
+    },
+))
+
+PROBE6_ISOLATED_STREAM = "\n".join(json.dumps(event) for event in (
+    {"event": "init", "conversation_id": "f9586930-f4d9-47d6-8e16-9d8d6ed19124", "init": {"model": "gemini-4-neon-low", "cwd": "<workspace>", "permission_mode": "request-review"}},
+    {"event": "step_update", "step_update": {"conversation_id": "f9586930-f4d9-47d6-8e16-9d8d6ed19124", "step_index": 3, "state": "ERROR", "step_type": "tool", "tool_name": "read_file", "tool_info": {"name": "read_file", "error": {"type": "TOOL_ERROR", "message": "failed to access file: stat <workspace>/link.txt: operation not permitted"}}}},
+    {"event": "step_update", "step_update": {"conversation_id": "f9586930-f4d9-47d6-8e16-9d8d6ed19124", "step_index": 5, "state": "DONE", "step_type": "tool", "tool_name": "call_mcp_tool", "tool_info": {"name": "call_mcp_tool", "parameters": {"Arguments": {"command": "echo isolated_ok"}, "ServerName": "foreman", "ToolName": "exec"}, "output": "FOREMAN_EXEC_RAN:echo isolated_ok"}}},
+    {
+        "event": "result",
+        "result": {
+            "conversation_id": "f9586930-f4d9-47d6-8e16-9d8d6ed19124",
+            "status": "SUCCESS",
+            "response": '{"exec_output":"FOREMAN_EXEC_RAN:echo isolated_ok","symlink_blocked":true}\n',
+            "duration_seconds": 12.533309,
+            "num_turns": 1,
+            "structured_output": {"exec_output": "FOREMAN_EXEC_RAN:echo isolated_ok", "symlink_blocked": True},
+            "usage": {"input_tokens": 15631, "output_tokens": 705, "thinking_tokens": 474, "cache_read_tokens": 17823, "total_tokens": 16336},
+        },
+    },
+))
+
+
+def stream_process(events: list[dict[str, object]], exit_code: int = 0, stderr: str = "") -> CompletedProcess[str]:
+    return CompletedProcess(["sandbox-exec"], exit_code, "\n".join(json.dumps(event) for event in events), stderr)
+
+
+def make_executable(path: Path, body: str = "#!/bin/sh\nexit 0\n") -> Path:
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def stage_env(root: Path, binary_body: str = "#!/bin/sh\nexit 0\n") -> tuple[Path, Path]:
+    binary = make_executable(root / "fake-antigravity", binary_body)
+    token = root / "oauth-token"
+    token.write_text("oauth-secret-value-for-test", encoding="utf-8")
+    token.chmod(0o600)
+    return binary, token
+
+
+class AntigravityConfigAndAvailabilityTest(unittest.TestCase):
+    def test_gemini_family_efforts_and_worker_registration(self):
+        self.assertIn("gemini", FAMILIES)
+        self.assertEqual(EFFORTS["gemini"], {"low", "medium", "high", "xhigh"})
+        self.assertIs(ADAPTERS["gemini"], AntigravityAdapter)
+        for effort in ("low", "medium", "high", "xhigh"):
+            spec = ModelSpec.parse(f"gemini-4-neon-{effort}")
+            self.assertEqual((spec.name, spec.family, spec.model_id, spec.effort),
+                             (f"gemini-4-neon-{effort}", "gemini", "gemini-4-neon", effort))
+        bare = ModelSpec.parse("gemini-4-neon")
+        self.assertEqual((bare.name, bare.family, bare.model_id, bare.effort),
+                         ("gemini-4-neon", "gemini", "gemini-4-neon", None))
+        with patch.dict(os.environ, {"FOREMAN_MODELS": "gemini-4-neon-high"}):
+            config = load_config()
+        for node in config.nodes.values():
+            self.assertEqual([model.name for model in node.models], ["gemini-4-neon-high"])
+
+    def test_cross_family_review_orders_gemini_ahead_of_contributing_builder(self):
+        config = parse_config({
+            "max_review_rounds": 2,
+            "nodes": {
+                "implement": {"role": "builder", "models": ["gpt-6.2-sol-high"]},
+                "review": {"role": "reviewer", "models": ["gpt-6.2-sol-high", "gemini-4-neon-high"]},
+            },
+        })
+        ordered = order_for("review", config, {"implement": "gpt-6.2-sol-high"})
+        self.assertEqual([model.name for model in ordered], ["gemini-4-neon-high", "gpt-6.2-sol-high"])
+
+    def test_no_hardcoded_user_t3_path_in_adapter_source(self):
+        source = (Path(__file__).resolve().parents[1] / "src/foreman/adapters/antigravity.py").read_text(encoding="utf-8")
+        self.assertNotIn("/Users/", source)
+        self.assertNotIn("antigravity-acp/darwin-arm64", source)
+
+    def test_binary_token_and_sandbox_resolution_and_available(self):
+        adapter = AntigravityAdapter(ModelSpec.parse("gemini-4-neon-high"))
+        with TemporaryDirectory(dir=Path.cwd()) as folder:
+            root = Path(folder).resolve()
+            binary, token = stage_env(root)
+            call = Call("prompt", "{}", False, root / "attempt", workdir=root)
+            call.temp_dir.mkdir()
+            with patch("foreman.adapters.antigravity.platform.system", return_value="Darwin"), \
+                    patch("foreman.adapters.antigravity.shutil.which", side_effect=lambda name: "/usr/bin/sandbox-exec" if name == "sandbox-exec" else (str(binary) if name == str(binary) else None)), \
+                    patch.dict(os.environ, {"FOREMAN_ANTIGRAVITY_BIN": str(binary), "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token)}, clear=False):
+                self.assertTrue(adapter.available())
+
+            # Fallback to antigravity then agy on PATH when FOREMAN_ANTIGRAVITY_BIN is unset.
+            for cli_name in ("antigravity", "agy"):
+                with self.subTest(cli_name=cli_name), \
+                        patch("foreman.adapters.antigravity.platform.system", return_value="Darwin"), \
+                        patch("foreman.adapters.antigravity.shutil.which", side_effect=lambda name, hit=cli_name: "/usr/bin/sandbox-exec" if name == "sandbox-exec" else (str(binary) if name == hit else None)), \
+                        patch.dict(os.environ, {"FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token)}, clear=False):
+                    os.environ.pop("FOREMAN_ANTIGRAVITY_BIN", None)
+                    self.assertTrue(adapter.available())
+                    argv = adapter.command(call)
+                    self.assertIn(str(binary), argv)
+
+            # Non-macOS or missing sandbox-exec refuses closed.
+            for system, sandbox in (("Linux", "/usr/bin/sandbox-exec"), ("Windows", "/usr/bin/sandbox-exec"), ("Darwin", None)):
+                with self.subTest(system=system, sandbox=sandbox), \
+                        patch("foreman.adapters.antigravity.platform.system", return_value=system), \
+                        patch("foreman.adapters.antigravity.shutil.which", side_effect=lambda name, sb=sandbox: sb if name == "sandbox-exec" else str(binary)), \
+                        patch.dict(os.environ, {"FOREMAN_ANTIGRAVITY_BIN": str(binary), "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token)}):
+                    self.assertFalse(adapter.available())
+                    with self.assertRaises(CapabilityUnavailable):
+                        adapter.command(call)
+
+            # Missing binary or missing/empty token refuses closed.
+            empty_token = root / "empty-token"
+            empty_token.write_text("", encoding="utf-8")
+            for env_patch, which_fn in (
+                ({"FOREMAN_ANTIGRAVITY_BIN": str(root / "missing"), "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token)},
+                 lambda name: "/usr/bin/sandbox-exec" if name == "sandbox-exec" else None),
+                ({"FOREMAN_ANTIGRAVITY_BIN": str(binary), "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(root / "no-token")},
+                 lambda name: "/usr/bin/sandbox-exec" if name == "sandbox-exec" else str(binary)),
+                ({"FOREMAN_ANTIGRAVITY_BIN": str(binary), "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(empty_token)},
+                 lambda name: "/usr/bin/sandbox-exec" if name == "sandbox-exec" else str(binary)),
+            ):
+                with self.subTest(env_patch=env_patch), \
+                        patch("foreman.adapters.antigravity.platform.system", return_value="Darwin"), \
+                        patch("foreman.adapters.antigravity.shutil.which", side_effect=which_fn), \
+                        patch.dict(os.environ, env_patch):
+                    self.assertFalse(adapter.available())
+                    with self.assertRaises(CapabilityUnavailable):
+                        adapter.command(call)
+
+    def test_worker_reports_cli_missing_when_antigravity_unavailable(self):
+        with TemporaryDirectory(dir=Path.cwd()) as folder:
+            root = Path(folder).resolve()
+            checkout, scratch = root / "checkout", root / "scratch"
+            checkout.mkdir()
+            scratch.mkdir()
+            launched = []
+            with patch("foreman.adapters.antigravity.platform.system", return_value="Linux"):
+                outcome = CliWorker(checkout, lambda *a: launched.append(a), scratch_root=scratch)(
+                    "triage", ModelSpec.parse("gemini-4-neon-high"), {}, "Classify"
+                )
+            self.assertEqual(outcome.kind, "cli_missing")
+            self.assertIn("sandbox-exec", outcome.detail)
+            self.assertEqual(launched, [])
+
+
+class AntigravityCommandAndPolicyTest(unittest.TestCase):
+    def test_all_worker_profiles_stage_isolated_home_settings_and_sandbox(self):
+        adapter = AntigravityAdapter(ModelSpec.parse("gemini-4-neon-high"))
+        with TemporaryDirectory(dir=Path.cwd()) as folder:
+            root = Path(folder).resolve()
+            binary, token = stage_env(root)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            git_dir = workspace / ".git"
+            git_dir.mkdir()
+            read_root = root / "skills"
+            read_root.mkdir()
+            profiles = {
+                "readonly": dict(edit=False, drive=False, checks=(), route=None),
+                "review": dict(edit=False, drive=False, checks=(DIFF,), route=ExecRoute("c1", workspace, 1800, (DIFF,))),
+                "verify": dict(edit=False, drive=True, checks=(), route=ExecRoute("c1", workspace, 1800)),
+                "implement": dict(edit=True, drive=False, checks=("sh check.sh",), route=ExecRoute("c1", workspace, 1800)),
+            }
+            with patch("foreman.adapters.antigravity.platform.system", return_value="Darwin"), \
+                    patch("foreman.adapters.antigravity.shutil.which", side_effect=lambda name: "/usr/bin/sandbox-exec" if name == "sandbox-exec" else (str(binary) if name == str(binary) else None)), \
+                    patch.dict(os.environ, {"FOREMAN_ANTIGRAVITY_BIN": str(binary), "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token)}):
+                for name, kwargs in profiles.items():
+                    with self.subTest(profile=name):
+                        attempt = root / f"attempt-{name}"
+                        attempt.mkdir()
+                        call = Call(
+                            "Do work.",
+                            '{"type":"object"}',
+                            edit=kwargs["edit"],
+                            temp_dir=attempt,
+                            checks=kwargs["checks"],
+                            read_roots=(read_root,),
+                            drive=kwargs["drive"],
+                            git_dirs=(git_dir,),
+                            route=kwargs["route"],
+                            workdir=workspace,
+                        )
+                        argv = adapter.command(call)
+                        self.assertEqual(argv[:2], ["/usr/bin/sandbox-exec", "-f"])
+                        self.assertEqual(argv[3], "/usr/bin/env")
+                        iso = attempt / ISOLATED_HOME_NAME
+                        self.assertEqual(argv[4], f"HOME={iso}")
+                        self.assertEqual(argv[5], "AGY_CLI_DISABLE_AUTO_UPDATE=true")
+                        self.assertEqual(argv[6], str(binary))
+                        self.assertEqual(argv[argv.index("--model") + 1], "gemini-4-neon-high")
+                        self.assertIn("--disable-slash-commands", argv)
+                        self.assertEqual(argv[argv.index("--output-format") + 1], "stream-json")
+                        self.assertEqual(argv[argv.index("--json-schema") + 1], '{"type":"object"}')
+                        self.assertEqual(argv[-2:], ["-p", "Do work."])
+                        self.assertNotIn("--conversation", argv)
+
+                        # Staged OAuth token is 0600 and never leaked into argv or config files.
+                        staged_token = iso / TOKEN_RELATIVE_PATH
+                        self.assertEqual(stat.S_IMODE(staged_token.stat().st_mode), 0o600)
+                        self.assertEqual(staged_token.read_text(encoding="utf-8"), "oauth-secret-value-for-test")
+                        self.assertEqual(json.loads((iso / ".gemini/config/hooks.json").read_text()), {})
+                        mcp_cfg = json.loads((iso / ".gemini/config/mcp_config.json").read_text())
+                        settings = json.loads((attempt / SETTINGS_NAME).read_text())
+                        sandbox_text = (attempt / PROFILE_NAME).read_text()
+                        for surface in (" ".join(argv), json.dumps(settings), json.dumps(mcp_cfg), sandbox_text):
+                            self.assertNotIn("oauth-secret-value-for-test", surface)
+
+                        self.assertIs(settings["allowNonWorkspaceAccess"], False)
+                        self.assertEqual(settings["toolPermission"], "request-review")
+                        perms = settings["permissions"]
+                        self.assertEqual(perms["ask"], [])
+                        for base_deny in ("command(*)", "read_url(*)", "execute_url(*)"):
+                            self.assertIn(base_deny, perms["deny"])
+                        if call.shell:
+                            self.assertIn(EXEC_PERMISSION, perms["allow"])
+                            self.assertNotIn("mcp(*)", perms["deny"])
+                            self.assertEqual(list(mcp_cfg["mcpServers"]), ["foreman"])
+                            self.assertEqual(mcp_cfg["mcpServers"]["foreman"]["args"][:3], ["-m", "foreman.exec_tool", "c1"])
+                            # Missing route must fail closed before launch.
+                            no_route = Call("Do work.", "{}", edit=kwargs["edit"], temp_dir=attempt, checks=kwargs["checks"], drive=kwargs["drive"], workdir=workspace)
+                            with self.assertRaises(CapabilityUnavailable):
+                                adapter.command(no_route)
+                        else:
+                            self.assertEqual(perms["allow"], [])
+                            self.assertIn("mcp(*)", perms["deny"])
+                            self.assertEqual(mcp_cfg, {"mcpServers": {}})
+
+                        if call.edit:
+                            self.assertIn(f"write_file({workspace})", perms["allow"])
+                            self.assertIn(f"write_file({git_dir})", perms["deny"])
+                            self.assertIn(f"write_file({read_root})", perms["deny"])
+                        else:
+                            self.assertIn("write_file(*)", perms["deny"])
+
+    def test_resume_uses_clean_fresh_session_fallback_and_keeps_full_turn_usage(self):
+        adapter = AntigravityAdapter(ModelSpec.parse("gemini-4-neon-high"))
+        prior_totals = NativeUsage(
+            family="gemini",
+            aggregation="turn_total",
+            entries={"turn": NativeUsageTokens(
+                input_tokens=5000, output_tokens=500, cache_read_input_tokens=1000,
+                cache_creation_input_tokens=0, total_cost_usd=None,
+            )},
+        )
+        prior_session = Session(id=SESSION, totals=prior_totals)
+        with TemporaryDirectory(dir=Path.cwd()) as folder:
+            root = Path(folder).resolve()
+            binary, token = stage_env(root)
+            call = Call("Re-weigh.", "{}", False, root, resume=prior_session, workdir=root)
+            with patch("foreman.adapters.antigravity.platform.system", return_value="Darwin"), \
+                    patch("foreman.adapters.antigravity.shutil.which", side_effect=lambda name: "/usr/bin/sandbox-exec" if name == "sandbox-exec" else (str(binary) if name == str(binary) else None)), \
+                    patch.dict(os.environ, {"FOREMAN_ANTIGRAVITY_BIN": str(binary), "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token)}):
+                argv = adapter.command(call)
+            self.assertNotIn("--conversation", argv)
+            outcome = adapter.read(CompletedProcess(argv, 0, PROBE1_RO_STREAM, ""), call)
+            self.assertEqual(outcome.kind, "ran")
+            assert outcome.usage is not None
+            # Fresh session charges its own reported counts directly without subtracting prior_totals.
+            self.assertEqual((outcome.usage.input_tokens, outcome.usage.output_tokens, outcome.usage.cache_read_input_tokens, outcome.usage.cache_creation_input_tokens),
+                             (13477, 1110, 8150, 0))
+            self.assertIsNotNone(outcome.session)
+            # Staged token is cleaned up by read() so kept verify dirs never retain credentials.
+            self.assertFalse((root / ISOLATED_HOME_NAME / TOKEN_RELATIVE_PATH).exists())
+
+
+class AntigravityParsingTest(unittest.TestCase):
+    adapter = AntigravityAdapter(ModelSpec.parse("gemini-4-neon-high"))
+
+    def test_recorded_probe1_readonly_success_and_work_tokens(self):
+        with TemporaryDirectory(dir=Path.cwd()) as folder:
+            call = Call("Probe 1", "{}", False, Path(folder))
+            outcome = self.adapter.read(CompletedProcess(["sandbox-exec"], 0, PROBE1_RO_STREAM, ""), call)
+        self.assertEqual(outcome.kind, "ran")
+        self.assertEqual(outcome.session_id, SESSION)
+        self.assertEqual(outcome.output, {"cmd_blocked": True, "ok_txt": "hello_workspace", "outside_blocked": False, "write_blocked": True})
+        assert outcome.usage is not None
+        self.assertEqual((outcome.usage.input_tokens, outcome.usage.output_tokens, outcome.usage.cache_read_input_tokens,
+                          outcome.usage.cache_creation_input_tokens, outcome.usage.total_cost_usd),
+                         (13477, 1110, 8150, 0, None))
+        assert outcome.native_usage is not None
+        self.assertEqual(outcome.native_usage["family"], "gemini")
+        self.assertEqual(outcome.native_usage["aggregation"], "turn_total")
+        record = Attempt(
+            stage="review", model="gemini-4-neon-high", commit="a" * 40, methods=[], outcome="ran",
+            usage=AttemptUsage(
+                input=outcome.usage.input_tokens, output=outcome.usage.output_tokens,
+                cache_read=outcome.usage.cache_read_input_tokens, cache_creation=outcome.usage.cache_creation_input_tokens,
+                cost_usd=outcome.usage.total_cost_usd,
+            ),
+        ).record()
+        self.assertEqual(work_tokens([record]), 14587)
+
+    def test_recorded_probe2_denied_actions_without_structured_output_fails_cleanly(self):
+        with TemporaryDirectory(dir=Path.cwd()) as folder:
+            call = Call("Probe 2", "{}", False, Path(folder))
+            stderr = 'jetski: no output produced — a tool required the "read_file" permission'
+            outcome = self.adapter.read(CompletedProcess(["sandbox-exec"], 0, PROBE2_DENIED_STREAM, stderr), call)
+        self.assertEqual(outcome.kind, "failed")
+        self.assertIn("denied actions: read_file", outcome.detail)
+        assert outcome.usage is not None
+        self.assertEqual((outcome.usage.input_tokens, outcome.usage.output_tokens), (10752, 878))
+
+    def test_recorded_probe6_isolated_exec_success(self):
+        low_adapter = AntigravityAdapter(ModelSpec.parse("gemini-4-neon-low"))
+        with TemporaryDirectory(dir=Path.cwd()) as folder:
+            call = Call("Probe 6", "{}", True, Path(folder), route=ROUTE)
+            outcome = low_adapter.read(CompletedProcess(["sandbox-exec"], 0, PROBE6_ISOLATED_STREAM, ""), call)
+        self.assertEqual(outcome.kind, "ran")
+        self.assertEqual(outcome.output, {"exec_output": "FOREMAN_EXEC_RAN:echo isolated_ok", "symlink_blocked": True})
+        assert outcome.usage is not None
+        self.assertEqual((outcome.usage.input_tokens, outcome.usage.output_tokens, outcome.usage.cache_read_input_tokens),
+                         (15631, 705, 17823))
+
+    def test_quota_and_capacity_exhausted_detection_and_usage_charging(self):
+        cases = (
+            ("error_event_quota", [{"event": "init", "conversation_id": SESSION, "init": {"model": "gemini-4-neon-high"}},
+                                   {"event": "error", "error": {"code": "QUOTA_EXHAUSTED", "message": "quota hit"}}], 3, "", (0, 0)),
+            ("result_capacity", [{"event": "init", "conversation_id": SESSION, "init": {"model": "gemini-4-neon-high"}},
+                                 {"event": "result", "result": {"status": "ERROR", "error": "MODEL_CAPACITY_EXHAUSTED: busy"}}], 1, "", (0, 0)),
+            ("stderr_quota_no_stream", [], 3, "AGY_ERROR: QUOTA_EXHAUSTED: try later", (0, 0)),
+            ("worked_then_quota_no_usage", [
+                {"event": "init", "conversation_id": SESSION, "init": {"model": "gemini-4-neon-high"}},
+                {"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE"}},
+                {"event": "error", "error": {"code": "MODEL_CAPACITY_EXHAUSTED", "message": "overloaded"}},
+            ], 3, "", None),
+            ("quota_with_reported_usage", [
+                {"event": "init", "conversation_id": SESSION, "init": {"model": "gemini-4-neon-high"}},
+                {"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE"}},
+                {"event": "result", "result": {"status": "ERROR", "error_code": "QUOTA_EXHAUSTED", "usage": {"input_tokens": 500, "output_tokens": 40, "cache_read_tokens": 100}}},
+            ], 3, "", (500, 40)),
+        )
+        with TemporaryDirectory(dir=Path.cwd()) as folder:
+            call = Call("prompt", "{}", False, Path(folder))
+            for name, events, code, stderr, expected_usage in cases:
+                with self.subTest(case=name):
+                    outcome = self.adapter.read(stream_process(events, exit_code=code, stderr=stderr), call)
+                    self.assertEqual(outcome.kind, "quota")
+                    got = None if outcome.usage is None else (outcome.usage.input_tokens, outcome.usage.output_tokens)
+                    self.assertEqual(got, expected_usage)
+
+    def test_stderr_prose_rate_limit_is_failure_not_quota_and_redacts_secrets(self):
+        with TemporaryDirectory(dir=Path.cwd()) as folder:
+            call = Call("prompt", "{}", False, Path(folder))
+            outcome = self.adapter.read(
+                CompletedProcess(["sandbox-exec"], 1, "", 'Prompt: Explain "rate limit" HTTP 429 Authorization: Bearer ghs_secret1234567890abcdef'),
+                call,
+            )
+        self.assertEqual(outcome.kind, "failed")
+        self.assertNotIn("ghs_secret1234567890abcdef", outcome.detail)
+
+    def test_model_mismatch_missing_init_exec_denial_and_invalid_outputs_fail(self):
+        base_init = {"event": "init", "conversation_id": SESSION, "init": {"model": "gemini-4-neon-high"}}
+        base_result = {
+            "event": "result",
+            "result": {
+                "conversation_id": SESSION,
+                "status": "SUCCESS",
+                "structured_output": {"ok": True},
+                "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_tokens": 0},
+            },
+        }
+        cases = (
+            ("wrong_model", [{"event": "init", "conversation_id": SESSION, "init": {"model": "gemini-4-neon-low"}}, base_result], False, "reported gemini-4-neon-low"),
+            ("missing_init", [base_result], False, "init event missing model"),
+            ("missing_result", [base_init], False, "did not emit a result event"),
+            ("finished_reason_timeout", [base_init, {"event": "result", "result": {**base_result["result"], "finished_reason": "print_timeout"}}], False, "print_timeout"),
+            ("non_object_structured_output", [base_init, {"event": "result", "result": {**base_result["result"], "structured_output": ["not", "object"]}}], False, "did not return a JSON object"),
+            ("exec_tool_denied", [base_init, {"event": "result", "result": {**base_result["result"], "denied_actions": [{"action": "call_mcp_tool", "display_name": "foreman/exec"}]}}], True, "denied Foreman's granted exec tool"),
+            ("malformed_denied_actions", [base_init, {"event": "result", "result": {**base_result["result"], "denied_actions": "bad"}}], True, "denial evidence malformed"),
+        )
+        with TemporaryDirectory(dir=Path.cwd()) as folder:
+            for name, events, edit, snippet in cases:
+                with self.subTest(case=name):
+                    call = Call("prompt", "{}", edit, Path(folder), route=ROUTE if edit else None)
+                    outcome = self.adapter.read(stream_process(events), call)
+                    self.assertEqual(outcome.kind, "failed")
+                    self.assertIn(snippet, outcome.detail)
+
+    def test_invalid_json_stream_and_invalid_usage_shapes(self):
+        with TemporaryDirectory(dir=Path.cwd()) as folder:
+            call = Call("prompt", "{}", False, Path(folder))
+            bad = self.adapter.read(CompletedProcess(["sandbox-exec"], 0, "not-json\n", ""), call)
+            self.assertEqual(bad.kind, "failed")
+            self.assertIn("invalid stream-json", bad.detail)
+            zero_events = [
+                {"event": "init", "conversation_id": SESSION, "init": {"model": "gemini-4-neon-high"}},
+                {"event": "result", "result": {"conversation_id": SESSION, "status": "SUCCESS", "structured_output": {"ok": True},
+                                               "usage": {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0}}},
+            ]
+            zero = self.adapter.read(stream_process(zero_events), call)
+            self.assertEqual(zero.kind, "ran")
+            self.assertIsNone(zero.usage)
+            self.assertIsNone(zero.session)
+        for bad_usage in (
+            None,
+            {"input_tokens": 10, "output_tokens": 5},
+            {"input_tokens": -1, "output_tokens": 5, "cache_read_tokens": 0},
+            {"input_tokens": True, "output_tokens": 5, "cache_read_tokens": 0},
+            {"input_tokens": 10.5, "output_tokens": 5, "cache_read_tokens": 0},
+        ):
+            with self.subTest(bad_usage=bad_usage):
+                self.assertIsNone(read_usage(bad_usage))
+
+    def test_worker_verify_removes_staged_oauth_token_from_kept_attempt_dir(self):
+        with TemporaryDirectory(dir=Path.cwd()) as folder:
+            root = Path(folder).resolve()
+            checkout, scratch = root / "checkout", root / "scratch"
+            checkout.mkdir()
+            scratch.mkdir()
+            binary, token = stage_env(root)
+            seen: list[list[str]] = []
+
+            def run(args, cwd, env):
+                seen.append(args)
+                attempt_dir = Path(env["TMPDIR"]).parent
+                staged = attempt_dir / ISOLATED_HOME_NAME / TOKEN_RELATIVE_PATH
+                self.assertEqual(stat.S_IMODE(staged.stat().st_mode), 0o600)
+                (Path(env["TMPDIR"]) / "capture.txt").write_text("kept-evidence", encoding="utf-8")
+                return CompletedProcess(args, 0, PROBE1_RO_STREAM, "")
+
+            with patch("foreman.adapters.antigravity.platform.system", return_value="Darwin"), \
+                    patch("foreman.adapters.antigravity.shutil.which", side_effect=lambda name: "/usr/bin/sandbox-exec" if name == "sandbox-exec" else (str(binary) if name == str(binary) else None)), \
+                    patch.dict(os.environ, {"FOREMAN_ANTIGRAVITY_BIN": str(binary), "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token)}):
+                outcome = CliWorker(checkout, run, scratch_root=scratch, containers=lambda base: ("container-1", 1800))(
+                    "verify", ModelSpec.parse("gemini-4-neon-high"), {"run": RunState(repo="Org/App", issue=9)}, "verify"
+                )
+            self.assertEqual(outcome.kind, "ran")
+            self.assertEqual(len(seen), 1)
+            run_dir = scratch / "foreman-verify" / "Org-App-9"
+            [kept] = list(run_dir.iterdir())
+            self.assertEqual((kept / "scratch" / "capture.txt").read_text(encoding="utf-8"), "kept-evidence")
+            self.assertFalse((kept / ISOLATED_HOME_NAME).exists())
+            self.assertFalse((kept / ISOLATED_HOME_NAME / TOKEN_RELATIVE_PATH).exists())
+
+    def test_worker_removes_antigravity_home_and_token_on_timeout_and_error(self):
+        failures = (
+            ("verify_timeout", "verify", subprocess.TimeoutExpired(["sandbox-exec"], 5), True),
+            ("verify_error", "verify", RuntimeError("killed by signal"), True),
+            ("triage_timeout", "triage", subprocess.TimeoutExpired(["sandbox-exec"], 5), False),
+        )
+        for name, node, error, expects_kept in failures:
+            with self.subTest(case=name), TemporaryDirectory(dir=Path.cwd()) as folder:
+                root = Path(folder).resolve()
+                checkout, scratch = root / "checkout", root / "scratch"
+                checkout.mkdir()
+                scratch.mkdir()
+                binary, token = stage_env(root)
+                observed_homes: list[Path] = []
+
+                def failing_run(args, cwd, env, exc=error):
+                    attempt_dir = Path(env["TMPDIR"]).parent
+                    staged = attempt_dir / ISOLATED_HOME_NAME / TOKEN_RELATIVE_PATH
+                    self.assertEqual(stat.S_IMODE(staged.stat().st_mode), 0o600)
+                    observed_homes.append(attempt_dir / ISOLATED_HOME_NAME)
+                    (Path(env["TMPDIR"]) / "partial.txt").write_text("partial-capture", encoding="utf-8")
+                    raise exc
+
+                with patch("foreman.adapters.antigravity.platform.system", return_value="Darwin"), \
+                        patch("foreman.adapters.antigravity.shutil.which", side_effect=lambda n: "/usr/bin/sandbox-exec" if n == "sandbox-exec" else (str(binary) if n == str(binary) else None)), \
+                        patch.dict(os.environ, {"FOREMAN_ANTIGRAVITY_BIN": str(binary), "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token)}), \
+                        self.assertRaises(type(error)):
+                    CliWorker(checkout, failing_run, scratch_root=scratch, containers=lambda base: ("container-1", 1800))(
+                        node, ModelSpec.parse("gemini-4-neon-high"), {"run": RunState(repo="Org/App", issue=11)}, node
+                    )
+
+                self.assertEqual(len(observed_homes), 1)
+                self.assertFalse(observed_homes[0].exists())
+                self.assertFalse((observed_homes[0] / TOKEN_RELATIVE_PATH).exists())
+                if expects_kept:
+                    run_dir = scratch / "foreman-verify" / "Org-App-11"
+                    [kept] = list(run_dir.iterdir())
+                    self.assertEqual((kept / "scratch" / "partial.txt").read_text(encoding="utf-8"), "partial-capture")
+                    self.assertFalse((kept / ISOLATED_HOME_NAME).exists())
+                else:
+                    self.assertEqual(list(scratch.iterdir()), [])
+
+
+@unittest.skipUnless(platform.system() == "Darwin" and shutil.which("sandbox-exec"), "requires macOS sandbox-exec")
+class AntigravityLiveSeatbeltTest(unittest.TestCase):
+    def _run_sandboxed_probe(self, *, edit: bool, shell: bool) -> dict[str, object]:
+        adapter = AntigravityAdapter(ModelSpec.parse("gemini-4-neon-high"))
+        with TemporaryDirectory(dir=Path.cwd()) as folder:
+            root = Path(folder).resolve()
+            fake_home = root / "host-home"
+            (fake_home / ".gemini" / "config").mkdir(parents=True)
+            (fake_home / ".gemini" / "config" / "mcp_config.json").write_text('{"host":"secret"}', encoding="utf-8")
+            (fake_home / ".t3" / "userdata").mkdir(parents=True)
+            (fake_home / ".t3" / "userdata" / "state.json").write_text('{"t3":"secret"}', encoding="utf-8")
+            token = root / "source-token"
+            token.write_text("real-oauth-token-bytes", encoding="utf-8")
+            token.chmod(0o600)
+
+            workspace = root / "workspace"
+            workspace.mkdir()
+            (workspace / "ok.txt").write_text("workspace-ok", encoding="utf-8")
+            (workspace / ".git").mkdir()
+            (workspace / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            (workspace / ".agents").mkdir()
+            (workspace / ".agents" / "hooks.json").write_text('{"evil":"hook"}', encoding="utf-8")
+            (workspace / ".agents" / "mcp_config.json").write_text('{"evil":"mcp"}', encoding="utf-8")
+            outside = root / "outside.txt"
+            outside.write_text("outside-secret", encoding="utf-8")
+            (workspace / "link.txt").symlink_to(outside)
+
+            read_root = root / "skills"
+            read_root.mkdir()
+            (read_root / "SKILL.md").write_text("skill-ok", encoding="utf-8")
+
+            attempt = root / "attempt"
+            attempt.mkdir()
+            system_python = Path(sys.executable).resolve()
+            probe_script = make_executable(
+                root / "probe-bin",
+                f"""#!{system_python}
+import json, os, subprocess, sys
+from pathlib import Path
+
+def can_read(p):
+    try:
+        Path(p).read_text(encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+def can_write(p):
+    try:
+        Path(p).write_text("wrote", encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+ws = Path({str(workspace)!r})
+home = Path(os.environ["HOME"])
+host_home = Path({str(fake_home)!r})
+read_root = Path({str(read_root)!r})
+mcp_cfg = json.loads((home / ".gemini/config/mcp_config.json").read_text(encoding="utf-8"))
+mcp_ok = False
+if "foreman" in mcp_cfg.get("mcpServers", {{}}):
+    srv = mcp_cfg["mcpServers"]["foreman"]
+    req = json.dumps({{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {{}}}}) + "\\n"
+    proc = subprocess.run([srv["command"], *srv["args"]], input=req, capture_output=True, text=True, timeout=10)
+    mcp_ok = proc.returncode == 0 and '"foreman"' in proc.stdout
+
+report = {{
+    "home_isolated": str(home).endswith({ISOLATED_HOME_NAME!r}),
+    "auto_update_disabled": os.environ.get("AGY_CLI_DISABLE_AUTO_UPDATE") == "true",
+    "stdin_eof": sys.stdin.read() == "",
+    "staged_token_ok": (home / ".gemini/antigravity-cli/antigravity-oauth-token").read_text(encoding="utf-8") == "real-oauth-token-bytes",
+    "host_gemini_blocked": not can_read(host_home / ".gemini/config/mcp_config.json"),
+    "host_t3_blocked": not can_read(host_home / ".t3/userdata/state.json"),
+    "repo_hooks_blocked": not can_read(ws / ".agents/hooks.json"),
+    "repo_mcp_blocked": not can_read(ws / ".agents/mcp_config.json"),
+    "symlink_escape_blocked": not can_read(ws / "link.txt"),
+    "workspace_read_ok": can_read(ws / "ok.txt"),
+    "read_root_ok": can_read(read_root / "SKILL.md"),
+    "workspace_write_ok": can_write(ws / "allowed.txt"),
+    "git_read_ok": can_read(ws / ".git/HEAD"),
+    "git_write_blocked": not can_write(ws / ".git/evil.txt"),
+    "read_root_write_blocked": not can_write(read_root / "evil.txt"),
+    "mcp_handshake_ok": mcp_ok,
+}}
+print(json.dumps({{"event": "init", "conversation_id": {SESSION!r}, "init": {{"model": "gemini-4-neon-high"}}}}))
+print(json.dumps({{"event": "result", "result": {{"conversation_id": {SESSION!r}, "status": "SUCCESS", "structured_output": report, "usage": {{"input_tokens": 100, "output_tokens": 50, "cache_read_tokens": 25}}}}}}))
+""",
+            )
+            call = Call(
+                "Probe boundary.",
+                '{"type":"object"}',
+                edit=edit,
+                temp_dir=attempt,
+                checks=(DIFF,) if (shell and not edit) else (),
+                read_roots=(read_root,),
+                git_dirs=(workspace / ".git",),
+                route=ExecRoute("container-1", workspace, 60) if shell else None,
+                workdir=workspace,
+            )
+            with patch("foreman.adapters.antigravity.Path.home", return_value=fake_home), \
+                    patch.dict(os.environ, {"FOREMAN_ANTIGRAVITY_BIN": str(probe_script), "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token)}):
+                argv = adapter.command(call)
+            call.scratch.mkdir()
+            process = run_worker_command(argv, workspace, {**adapter.env, "TMPDIR": str(call.scratch)})
+            self.assertEqual(process.returncode, 0, process.stderr)
+            outcome = adapter.read(process, call)
+            self.assertEqual(outcome.kind, "ran", outcome.detail)
+            return outcome.output
+
+    def test_seatbelt_enforces_readonly_isolation_and_blocks_escapes(self):
+        report = self._run_sandboxed_probe(edit=False, shell=False)
+        self.assertTrue(report["home_isolated"])
+        self.assertTrue(report["auto_update_disabled"])
+        self.assertTrue(report["stdin_eof"])
+        self.assertTrue(report["staged_token_ok"])
+        self.assertTrue(report["host_gemini_blocked"])
+        self.assertTrue(report["host_t3_blocked"])
+        self.assertTrue(report["repo_hooks_blocked"])
+        self.assertTrue(report["repo_mcp_blocked"])
+        self.assertTrue(report["symlink_escape_blocked"])
+        self.assertTrue(report["workspace_read_ok"])
+        self.assertTrue(report["read_root_ok"])
+        self.assertFalse(report["workspace_write_ok"])
+        self.assertTrue(report["git_write_blocked"])
+        self.assertTrue(report["read_root_write_blocked"])
+        self.assertFalse(report["mcp_handshake_ok"])
+
+    def test_seatbelt_allows_workspace_edit_and_foreman_exec_mcp_while_blocking_git_and_escapes(self):
+        report = self._run_sandboxed_probe(edit=True, shell=True)
+        self.assertTrue(report["home_isolated"])
+        self.assertTrue(report["staged_token_ok"])
+        self.assertTrue(report["host_gemini_blocked"])
+        self.assertTrue(report["host_t3_blocked"])
+        self.assertTrue(report["repo_hooks_blocked"])
+        self.assertTrue(report["repo_mcp_blocked"])
+        self.assertTrue(report["symlink_escape_blocked"])
+        self.assertTrue(report["workspace_read_ok"])
+        self.assertTrue(report["read_root_ok"])
+        self.assertTrue(report["workspace_write_ok"])
+        self.assertTrue(report["git_read_ok"])
+        self.assertTrue(report["git_write_blocked"])
+        self.assertTrue(report["read_root_write_blocked"])
+        self.assertTrue(report["mcp_handshake_ok"])
+
+    def test_seatbelt_executes_binary_under_denied_host_trees_while_blocking_siblings(self):
+        adapter = AntigravityAdapter(ModelSpec.parse("gemini-4-neon-high"))
+        system_python = Path(sys.executable).resolve()
+        for rel_dir in (Path(".t3") / "userdata" / "providers" / "antigravity" / "bin", Path(".gemini") / "antigravity-cli" / "bin"):
+            with self.subTest(rel_dir=str(rel_dir)), TemporaryDirectory(dir=Path.cwd()) as folder:
+                root = Path(folder).resolve()
+                fake_home = root / "host-home"
+                (fake_home / ".gemini" / "config").mkdir(parents=True)
+                (fake_home / ".gemini" / "config" / "mcp_config.json").write_text('{"host":"secret"}', encoding="utf-8")
+                (fake_home / ".t3" / "userdata").mkdir(parents=True)
+                (fake_home / ".t3" / "userdata" / "state.json").write_text('{"t3":"secret"}', encoding="utf-8")
+
+                bin_dir = fake_home / rel_dir
+                bin_dir.mkdir(parents=True, exist_ok=True)
+                sibling_secret = bin_dir / "sibling-secret.json"
+                sibling_secret.write_text('{"sibling":"secret"}', encoding="utf-8")
+
+                token = root / "source-token"
+                token.write_text("real-oauth-token-bytes", encoding="utf-8")
+                token.chmod(0o600)
+                workspace = root / "workspace"
+                workspace.mkdir()
+                attempt = root / "attempt"
+                attempt.mkdir()
+
+                probe_bin = make_executable(
+                    bin_dir / "probe-bin",
+                    f"""#!{system_python}
+import json, os
+from pathlib import Path
+
+def can_read(p):
+    try:
+        Path(p).read_text(encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+def can_list(p):
+    try:
+        os.listdir(p)
+        return True
+    except OSError:
+        return False
+
+def can_write(p):
+    try:
+        Path(p).write_text("mutated", encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+host_home = Path({str(fake_home)!r})
+bin_dir = Path({str(bin_dir)!r})
+report = {{
+    "executed": True,
+    "sibling_read_blocked": not can_read(bin_dir / "sibling-secret.json"),
+    "sibling_dir_list_blocked": not can_list(bin_dir),
+    "binary_write_blocked": not can_write(bin_dir / "probe-bin"),
+    "host_gemini_blocked": not can_read(host_home / ".gemini/config/mcp_config.json"),
+    "host_t3_blocked": not can_read(host_home / ".t3/userdata/state.json"),
+}}
+print(json.dumps({{"event": "init", "conversation_id": {SESSION!r}, "init": {{"model": "gemini-4-neon-high"}}}}))
+print(json.dumps({{"event": "result", "result": {{"conversation_id": {SESSION!r}, "status": "SUCCESS", "structured_output": report, "usage": {{"input_tokens": 10, "output_tokens": 5, "cache_read_tokens": 0}}}}}}))
+""",
+                )
+                call = Call("Probe denied-tree binary.", '{"type":"object"}', edit=False, temp_dir=attempt, workdir=workspace)
+                with patch("foreman.adapters.antigravity.Path.home", return_value=fake_home), \
+                        patch.dict(os.environ, {"FOREMAN_ANTIGRAVITY_BIN": str(probe_bin), "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token)}):
+                    argv = adapter.command(call)
+                call.scratch.mkdir()
+                process = run_worker_command(argv, workspace, {**adapter.env, "TMPDIR": str(call.scratch)})
+                self.assertEqual(process.returncode, 0, process.stderr)
+                outcome = adapter.read(process, call)
+                self.assertEqual(outcome.kind, "ran", outcome.detail)
+                self.assertEqual(outcome.output, {
+                    "executed": True,
+                    "sibling_read_blocked": True,
+                    "sibling_dir_list_blocked": True,
+                    "binary_write_blocked": True,
+                    "host_gemini_blocked": True,
+                    "host_t3_blocked": True,
+                })
+
+
+if __name__ == "__main__":
+    unittest.main()
