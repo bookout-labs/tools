@@ -22,7 +22,7 @@ from foreman.contract import CONTRACT_PATH
 from foreman.dry_run import ScriptHandler, SCRIPTED_USAGE
 from foreman.redaction import redact, register_test_values
 from foreman.github import BOT_LOGIN, CLOSE_MARKER, ForgeError, LiveForge
-from foreman.pr_explanation import HEADINGS, drawings, explanation, managed_section
+from foreman.pr_explanation import END, HEADINGS, START, drawings, explanation, managed_section, prose, replace_section
 from foreman.publication import COAUTHOR_EMAILS, commit_message, publish_pr
 from foreman.delivery import LiveRun
 from foreman.stage_output import Slice, merge_marker
@@ -64,6 +64,86 @@ class PublicationTest(PublicationFixture):
         self.assertIn(f"a[{head}]", body)
         self.assertIn("Other: [redacted:Hex High Entropy String]", body)
         self.assertIn("Test: [redacted:Test Value]", body)
+
+    def test_prose_preserves_code_blocks_inline_code_and_url_anchors(self):
+        fenced = "```sh\n# verify output\ntmp=$(mktemp -d) && cp foo bar > \"$tmp/out\" < /dev/null\n```"
+        tilde = "~~~sh\n```not a closer\ncat < in.txt > out.txt && echo #ok\n~~~~"
+        outer = "````markdown\n```sh\necho a && b\n```\n````"
+        inline = "`git revert <merge-commit-sha>` and ``use `a && b` <x>``"
+        link = "[verification comment](https://github.com/org/repo/pull/83#issuecomment-7327087992)"
+        numeric_anchor = "[step 1](https://example.com/docs/Foo_(bar)#1-setup)"
+        rendered = prose(f"#### Details\n\n{fenced}\n\n{tilde}\n\n{outer}\n\n{inline}\n\nSee {link} and {numeric_anchor}.")
+        self.assertIn("#### Details", rendered)
+        self.assertIn(fenced, rendered)
+        self.assertIn(tilde, rendered)
+        self.assertIn(outer, rendered)
+        self.assertIn(inline, rendered)
+        self.assertIn(link, rendered)
+        self.assertIn(numeric_anchor, rendered)
+        self.assertNotIn("&amp;", rendered)
+        self.assertNotIn("&#35;", rendered)
+
+    def test_prose_neutralizes_references_html_and_managed_markers_round_tripping_explanation(self):
+        source = "\n".join((
+            "Closes #99 and Fixes org/repo#42. <script>alert(1)</script>",
+            r"Escaped \`Closes #88\` and trailing `a\` then #77.",
+            "Stray ` backtick in paragraph one.",
+            "",
+            "Paragraph two still neutralizes #66 and has stray `.",
+            START,
+            END,
+            "```html",
+            START,
+            END,
+            "```",
+            f"Inline `{END}` and `git revert <merge-commit-sha>` with https://github.com/org/repo/pull/83#issuecomment-123.",
+            "```sh",
+            "tmp=$(mktemp -d) && echo <sha>",
+            "```",
+        ))
+        rendered = prose(source)
+        for forbidden in ("#99", "#42", "#88", "#77", "#66", "<script>", START, END):
+            self.assertNotIn(forbidden, rendered)
+        self.assertIn("Closes &#35;99", rendered)
+        self.assertIn("Fixes org/repo&#35;42", rendered)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", rendered)
+        self.assertIn("`git revert <merge-commit-sha>`", rendered)
+        self.assertIn("tmp=$(mktemp -d) && echo <sha>", rendered)
+        self.assertIn("https://github.com/org/repo/pull/83#issuecomment-123", rendered)
+
+        base, head = "a" * 40, "b" * 40
+        workspace = Mock(spec=LiveWorkspace)
+        section = explanation({
+            "run": RunState(repo="Example/Engine", base_sha=base),
+            "checks": ChecksState(), "plan": PlanState(), "review": ReviewState(),
+            "work": WorkState(head_sha=head),
+            "implementation": f"### How you can check it\n\n{source}",
+        }, workspace)
+        body = replace_section("Closes #8", section)
+        self.assertEqual(managed_section(body), section)
+        self.assertEqual(replace_section(body, section), body)
+
+    @patch("foreman.redaction._PUBLIC_SHAS", new_callable=set)
+    @patch("foreman.redaction._TEST_VALUES", new_callable=set)
+    def test_prose_redacts_secrets_and_allows_pinned_shas_inside_and_outside_code(self, _test_values, _public_shas):
+        pinned, other, secret = (
+            "0123456789abcdef0123456789abcdef00000001",
+            "0123456789abcdef0123456789abcdef00000002",
+            "super-secret-value-575",
+        )
+        register_test_values([secret])
+        rendered = prose(
+            f"Prose {pinned} {other} {secret}\n\n"
+            f"Inline `{pinned} && {other} {secret}`\n\n"
+            f"```sh\n# {secret}\ngit show {pinned} && git show {other}\n```",
+            allow_shas=(pinned,),
+        )
+        self.assertEqual(rendered.count(pinned), 3)
+        self.assertNotIn(other, rendered)
+        self.assertNotIn(secret, rendered)
+        self.assertEqual(rendered.count("[redacted:Hex High Entropy String]"), 3)
+        self.assertEqual(rendered.count("[redacted:Test Value]"), 3)
+        self.assertIn(f"git show {pinned} && git show [redacted:Hex High Entropy String]", rendered)
 
     def test_pu3_review_repairs_an_inaccurate_explanation_without_a_commit(self):
         self.check_explanation_repair("The list displays each item once.", "The list displays each item twice.")
