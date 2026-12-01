@@ -183,7 +183,9 @@ def _stage_home(call: Call, token_source: Path, docker_host: str | None) -> Path
 
 
 def _build_settings(call: Call, workdir: Path) -> dict[str, object]:
-    allow: list[str] = []
+    allow: list[str] = [
+        f"read_file({path})" for path in _both((workdir, call.scratch, *call.read_roots, *call.git_dirs))
+    ]
     deny: list[str] = []
     if call.shell:
         allow.append(EXEC_PERMISSION)
@@ -199,7 +201,7 @@ def _build_settings(call: Call, workdir: Path) -> dict[str, object]:
     return {
         "agentMode": "",
         "toolPermission": "request-review",
-        "allowNonWorkspaceAccess": False,
+        "allowNonWorkspaceAccess": True,
         "enableTerminalSandbox": True,
         "permissions": {
             "allow": allow,

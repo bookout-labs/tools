@@ -282,10 +282,13 @@ class AntigravityCommandAndPolicyTest(unittest.TestCase):
                         for surface in (" ".join(argv), json.dumps(settings), json.dumps(mcp_cfg), sandbox_text):
                             self.assertNotIn("oauth-secret-value-for-test", surface)
 
-                        self.assertIs(settings["allowNonWorkspaceAccess"], False)
+                        self.assertIs(settings["allowNonWorkspaceAccess"], True)
                         self.assertEqual(settings["toolPermission"], "request-review")
                         perms = settings["permissions"]
                         self.assertEqual(perms["ask"], [])
+                        expected_reads = [f"read_file({path})" for path in (workspace, call.scratch, read_root, git_dir)]
+                        for read_rule in expected_reads:
+                            self.assertIn(read_rule, perms["allow"])
                         for base_deny in ("command(*)", "read_url(*)", "execute_url(*)"):
                             self.assertIn(base_deny, perms["deny"])
                         if call.shell:
@@ -298,16 +301,61 @@ class AntigravityCommandAndPolicyTest(unittest.TestCase):
                             with self.assertRaises(CapabilityUnavailable):
                                 adapter.command(no_route)
                         else:
-                            self.assertEqual(perms["allow"], [])
+                            self.assertEqual(perms["allow"], expected_reads)
                             self.assertIn("mcp(*)", perms["deny"])
                             self.assertEqual(mcp_cfg, {"mcpServers": {}})
 
                         if call.edit:
                             self.assertIn(f"write_file({workspace})", perms["allow"])
+                            self.assertIn(f"write_file({call.scratch})", perms["allow"])
                             self.assertIn(f"write_file({git_dir})", perms["deny"])
                             self.assertIn(f"write_file({read_root})", perms["deny"])
                         else:
                             self.assertIn("write_file(*)", perms["deny"])
+                            self.assertFalse(any(rule.startswith("write_file(") for rule in perms["allow"]))
+
+    def test_read_and_write_rules_include_both_symlink_and_resolved_paths(self):
+        adapter = AntigravityAdapter(ModelSpec.parse("gemini-4-neon-high"))
+        with TemporaryDirectory(dir=Path.cwd()) as folder:
+            root = Path(folder).resolve()
+            binary, token = stage_env(root)
+            real_ws = root / "real-workspace"
+            real_ws.mkdir()
+            ws_link = root / "ws-link"
+            ws_link.symlink_to(real_ws)
+            real_git = root / "real-git"
+            real_git.mkdir()
+            git_link = root / "git-link"
+            git_link.symlink_to(real_git)
+            real_skills = root / "real-skills"
+            real_skills.mkdir()
+            skills_link = root / "skills-link"
+            skills_link.symlink_to(real_skills)
+            attempt = root / "attempt"
+            attempt.mkdir()
+            call = Call(
+                "Edit.",
+                '{"type":"object"}',
+                edit=True,
+                temp_dir=attempt,
+                read_roots=(skills_link,),
+                git_dirs=(git_link,),
+                route=ExecRoute("c1", ws_link, 60),
+                workdir=ws_link,
+            )
+            with patch("foreman.adapters.antigravity.platform.system", return_value="Darwin"), \
+                    patch("foreman.adapters.antigravity.shutil.which", side_effect=lambda name: "/usr/bin/sandbox-exec" if name == "sandbox-exec" else (str(binary) if name == str(binary) else None)), \
+                    patch.dict(os.environ, {"FOREMAN_ANTIGRAVITY_BIN": str(binary), "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token)}):
+                adapter.command(call)
+            settings = json.loads((attempt / SETTINGS_NAME).read_text())
+            self.assertIs(settings["allowNonWorkspaceAccess"], True)
+            perms = settings["permissions"]
+            for path in (ws_link, real_ws, call.scratch, skills_link, real_skills, git_link, real_git):
+                self.assertIn(f"read_file({path})", perms["allow"])
+            for path in (ws_link, real_ws, call.scratch):
+                self.assertIn(f"write_file({path})", perms["allow"])
+            for path in (skills_link, real_skills, git_link, real_git, ws_link / ".git", real_ws / ".git"):
+                self.assertIn(f"write_file({path})", perms["deny"])
 
     def test_resume_uses_clean_fresh_session_fallback_and_keeps_full_turn_usage(self):
         adapter = AntigravityAdapter(ModelSpec.parse("gemini-4-neon-high"))
@@ -610,6 +658,9 @@ ws = Path({str(workspace)!r})
 home = Path(os.environ["HOME"])
 host_home = Path({str(fake_home)!r})
 read_root = Path({str(read_root)!r})
+outside = Path({str(outside)!r})
+settings_path = Path({str(attempt / SETTINGS_NAME)!r})
+settings = json.loads(settings_path.read_text(encoding="utf-8"))
 mcp_cfg = json.loads((home / ".gemini/config/mcp_config.json").read_text(encoding="utf-8"))
 mcp_ok = False
 if "foreman" in mcp_cfg.get("mcpServers", {{}}):
@@ -618,15 +669,19 @@ if "foreman" in mcp_cfg.get("mcpServers", {{}}):
     proc = subprocess.run([srv["command"], *srv["args"]], input=req, capture_output=True, text=True, timeout=10)
     mcp_ok = proc.returncode == 0 and '"foreman"' in proc.stdout
 
+expected_reads = {{f"read_file({{p}})" for p in (ws, Path(os.environ["TMPDIR"]), read_root, ws / ".git")}}
 report = {{
     "home_isolated": str(home).endswith({ISOLATED_HOME_NAME!r}),
     "auto_update_disabled": os.environ.get("AGY_CLI_DISABLE_AUTO_UPDATE") == "true",
     "stdin_eof": sys.stdin.read() == "",
     "staged_token_ok": (home / ".gemini/antigravity-cli/antigravity-oauth-token").read_text(encoding="utf-8") == "real-oauth-token-bytes",
+    "settings_read_rules_ok": settings.get("allowNonWorkspaceAccess") is True and expected_reads.issubset(set(settings["permissions"]["allow"])),
+    "settings_write_blocked": not can_write(settings_path),
     "host_gemini_blocked": not can_read(host_home / ".gemini/config/mcp_config.json"),
     "host_t3_blocked": not can_read(host_home / ".t3/userdata/state.json"),
     "repo_hooks_blocked": not can_read(ws / ".agents/hooks.json"),
     "repo_mcp_blocked": not can_read(ws / ".agents/mcp_config.json"),
+    "outside_read_blocked": not can_read(outside),
     "symlink_escape_blocked": not can_read(ws / "link.txt"),
     "workspace_read_ok": can_read(ws / "ok.txt"),
     "read_root_ok": can_read(read_root / "SKILL.md"),
@@ -667,10 +722,13 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": {SESSION!r}
         self.assertTrue(report["auto_update_disabled"])
         self.assertTrue(report["stdin_eof"])
         self.assertTrue(report["staged_token_ok"])
+        self.assertTrue(report["settings_read_rules_ok"])
+        self.assertTrue(report["settings_write_blocked"])
         self.assertTrue(report["host_gemini_blocked"])
         self.assertTrue(report["host_t3_blocked"])
         self.assertTrue(report["repo_hooks_blocked"])
         self.assertTrue(report["repo_mcp_blocked"])
+        self.assertTrue(report["outside_read_blocked"])
         self.assertTrue(report["symlink_escape_blocked"])
         self.assertTrue(report["workspace_read_ok"])
         self.assertTrue(report["read_root_ok"])
@@ -683,10 +741,13 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": {SESSION!r}
         report = self._run_sandboxed_probe(edit=True, shell=True)
         self.assertTrue(report["home_isolated"])
         self.assertTrue(report["staged_token_ok"])
+        self.assertTrue(report["settings_read_rules_ok"])
+        self.assertTrue(report["settings_write_blocked"])
         self.assertTrue(report["host_gemini_blocked"])
         self.assertTrue(report["host_t3_blocked"])
         self.assertTrue(report["repo_hooks_blocked"])
         self.assertTrue(report["repo_mcp_blocked"])
+        self.assertTrue(report["outside_read_blocked"])
         self.assertTrue(report["symlink_escape_blocked"])
         self.assertTrue(report["workspace_read_ok"])
         self.assertTrue(report["read_root_ok"])
