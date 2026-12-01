@@ -37,6 +37,7 @@ ISOLATED_HOME_NAME = "antigravity-home"
 SETTINGS_NAME = "antigravity-settings.json"
 PROFILE_NAME = "antigravity-sandbox.sb"
 DENIED_ROOTS = ("/Users", "/tmp", "/private/tmp", "/var/folders", "/private/var/folders")
+MAX_SYMLINK_HOPS = 40
 
 
 class DeniedAction(BaseModel):
@@ -51,6 +52,47 @@ DENIED_ACTIONS = TypeAdapter(list[DeniedAction])
 def _both(paths: Iterable[Path]) -> list[str]:
     """Each path as given and as resolved, so allow and deny rules hold across symlinks."""
     return list(dict.fromkeys(str(form) for path in paths for form in (path.absolute(), path.resolve())))
+
+
+def _symlink_chain(paths: Iterable[Path]) -> list[str]:
+    """Each path as given, every intermediate symlink hop (directory or leaf), and its resolved target."""
+    collected: list[str] = []
+    for path in paths:
+        absolute = path.absolute()
+        collected.append(str(absolute))
+        current = Path(absolute.anchor or "/")
+        pending = list(absolute.parts[1:])
+        seen: set[tuple[Path, tuple[str, ...]]] = set()
+        hops = 0
+        while pending:
+            part = pending.pop(0)
+            if part in ("", "."):
+                continue
+            if part == "..":
+                current = current.parent
+                continue
+            candidate = current / part
+            if candidate.is_symlink():
+                collected.append(str(candidate))
+                state = (candidate, tuple(pending))
+                if state in seen or hops >= MAX_SYMLINK_HOPS:
+                    break
+                seen.add(state)
+                hops += 1
+                try:
+                    target = Path(os.readlink(candidate))
+                except OSError:
+                    break
+                if target.is_absolute():
+                    current = Path(target.anchor or "/")
+                    pending = [*target.parts[1:], *pending]
+                else:
+                    pending = [*target.parts, *pending]
+            else:
+                current = candidate
+        else:
+            collected.append(str(current))
+    return list(dict.fromkeys(collected))
 
 
 def _sbpl_quote(path: str) -> str:
@@ -141,12 +183,14 @@ def _docker_endpoint(real_home: Path) -> tuple[str | None, Path | None]:
 
 def _python_exec_roots() -> list[Path]:
     executable = Path(sys.executable)
+    foreman_file = Path(foreman.__file__)
     return [
         executable.parent,
         executable.resolve().parent,
         Path(sys.prefix),
         Path(sys.base_prefix),
-        Path(foreman.__file__).resolve().parent.parent,
+        foreman_file.parent.parent,
+        foreman_file.resolve().parent.parent,
     ]
 
 
@@ -235,7 +279,8 @@ def _build_seatbelt_profile(
     settings_path: Path,
     docker_sock: Path | None,
 ) -> str:
-    rw_subpaths = _both((isolated_home, call.scratch, *((workdir,) if call.edit else ())))
+    rw_paths: list[Path] = [isolated_home, call.scratch, *((workdir,) if call.edit else ())]
+    rw_subpaths = _both(rw_paths)
     ro_paths: list[Path] = [
         *([] if call.edit else [workdir]),
         *call.read_roots,
@@ -244,10 +289,19 @@ def _build_seatbelt_profile(
     if call.shell:
         ro_paths.extend(_python_exec_roots())
     ro_subpaths = _both(ro_paths)
-    ro_literals = _both((settings_path, *((docker_sock,) if docker_sock is not None else ())))
-    rw_literals = _both((docker_sock,)) if docker_sock is not None else []
+    subpaths = set(rw_subpaths) | set(ro_subpaths)
+    docker_chain = _symlink_chain((docker_sock,)) if docker_sock is not None else []
+    literal_paths: list[Path] = [settings_path]
+    if call.shell:
+        literal_paths.extend((Path(sys.executable), Path(foreman.__file__)))
+    ro_literals = list(dict.fromkeys((
+        *_symlink_chain(literal_paths),
+        *docker_chain,
+        *(path for path in _symlink_chain((*rw_paths, *ro_paths)) if path not in subpaths),
+    )))
+    rw_literals = list(dict.fromkeys((docker_chain[0], docker_chain[-1]))) if docker_chain else []
     ancestors = _ancestors((*rw_subpaths, *ro_subpaths, *ro_literals))
-    binary_literals = _both((binary,))
+    binary_literals = _symlink_chain((binary,))
     binary_ancestors = _ancestors(binary_literals)
 
     denied_write_subpaths = _both((*call.git_dirs, workdir / ".git", *call.read_roots, settings_path))
