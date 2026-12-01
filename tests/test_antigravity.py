@@ -489,6 +489,10 @@ class AntigravityParsingTest(unittest.TestCase):
 
             def run(args, cwd, env):
                 seen.append(args)
+                attempt_dir = Path(env["TMPDIR"]).parent
+                staged = attempt_dir / ISOLATED_HOME_NAME / TOKEN_RELATIVE_PATH
+                self.assertEqual(stat.S_IMODE(staged.stat().st_mode), 0o600)
+                (Path(env["TMPDIR"]) / "capture.txt").write_text("kept-evidence", encoding="utf-8")
                 return CompletedProcess(args, 0, PROBE1_RO_STREAM, "")
 
             with patch("foreman.adapters.antigravity.platform.system", return_value="Darwin"), \
@@ -501,7 +505,51 @@ class AntigravityParsingTest(unittest.TestCase):
             self.assertEqual(len(seen), 1)
             run_dir = scratch / "foreman-verify" / "Org-App-9"
             [kept] = list(run_dir.iterdir())
+            self.assertEqual((kept / "scratch" / "capture.txt").read_text(encoding="utf-8"), "kept-evidence")
+            self.assertFalse((kept / ISOLATED_HOME_NAME).exists())
             self.assertFalse((kept / ISOLATED_HOME_NAME / TOKEN_RELATIVE_PATH).exists())
+
+    def test_worker_removes_antigravity_home_and_token_on_timeout_and_error(self):
+        failures = (
+            ("verify_timeout", "verify", subprocess.TimeoutExpired(["sandbox-exec"], 5), True),
+            ("verify_error", "verify", RuntimeError("killed by signal"), True),
+            ("triage_timeout", "triage", subprocess.TimeoutExpired(["sandbox-exec"], 5), False),
+        )
+        for name, node, error, expects_kept in failures:
+            with self.subTest(case=name), TemporaryDirectory(dir=Path.cwd()) as folder:
+                root = Path(folder).resolve()
+                checkout, scratch = root / "checkout", root / "scratch"
+                checkout.mkdir()
+                scratch.mkdir()
+                binary, token = stage_env(root)
+                observed_homes: list[Path] = []
+
+                def failing_run(args, cwd, env, exc=error):
+                    attempt_dir = Path(env["TMPDIR"]).parent
+                    staged = attempt_dir / ISOLATED_HOME_NAME / TOKEN_RELATIVE_PATH
+                    self.assertEqual(stat.S_IMODE(staged.stat().st_mode), 0o600)
+                    observed_homes.append(attempt_dir / ISOLATED_HOME_NAME)
+                    (Path(env["TMPDIR"]) / "partial.txt").write_text("partial-capture", encoding="utf-8")
+                    raise exc
+
+                with patch("foreman.adapters.antigravity.platform.system", return_value="Darwin"), \
+                        patch("foreman.adapters.antigravity.shutil.which", side_effect=lambda n: "/usr/bin/sandbox-exec" if n == "sandbox-exec" else (str(binary) if n == str(binary) else None)), \
+                        patch.dict(os.environ, {"FOREMAN_ANTIGRAVITY_BIN": str(binary), "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token)}), \
+                        self.assertRaises(type(error)):
+                    CliWorker(checkout, failing_run, scratch_root=scratch, containers=lambda base: ("container-1", 1800))(
+                        node, ModelSpec.parse("gemini-4-neon-high"), {"run": RunState(repo="Org/App", issue=11)}, node
+                    )
+
+                self.assertEqual(len(observed_homes), 1)
+                self.assertFalse(observed_homes[0].exists())
+                self.assertFalse((observed_homes[0] / TOKEN_RELATIVE_PATH).exists())
+                if expects_kept:
+                    run_dir = scratch / "foreman-verify" / "Org-App-11"
+                    [kept] = list(run_dir.iterdir())
+                    self.assertEqual((kept / "scratch" / "partial.txt").read_text(encoding="utf-8"), "partial-capture")
+                    self.assertFalse((kept / ISOLATED_HOME_NAME).exists())
+                else:
+                    self.assertEqual(list(scratch.iterdir()), [])
 
 
 @unittest.skipUnless(platform.system() == "Darwin" and shutil.which("sandbox-exec"), "requires macOS sandbox-exec")
@@ -647,6 +695,90 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": {SESSION!r}
         self.assertTrue(report["git_write_blocked"])
         self.assertTrue(report["read_root_write_blocked"])
         self.assertTrue(report["mcp_handshake_ok"])
+
+    def test_seatbelt_executes_binary_under_denied_host_trees_while_blocking_siblings(self):
+        adapter = AntigravityAdapter(ModelSpec.parse("gemini-4-neon-high"))
+        system_python = Path(sys.executable).resolve()
+        for rel_dir in (Path(".t3") / "userdata" / "providers" / "antigravity" / "bin", Path(".gemini") / "antigravity-cli" / "bin"):
+            with self.subTest(rel_dir=str(rel_dir)), TemporaryDirectory(dir=Path.cwd()) as folder:
+                root = Path(folder).resolve()
+                fake_home = root / "host-home"
+                (fake_home / ".gemini" / "config").mkdir(parents=True)
+                (fake_home / ".gemini" / "config" / "mcp_config.json").write_text('{"host":"secret"}', encoding="utf-8")
+                (fake_home / ".t3" / "userdata").mkdir(parents=True)
+                (fake_home / ".t3" / "userdata" / "state.json").write_text('{"t3":"secret"}', encoding="utf-8")
+
+                bin_dir = fake_home / rel_dir
+                bin_dir.mkdir(parents=True, exist_ok=True)
+                sibling_secret = bin_dir / "sibling-secret.json"
+                sibling_secret.write_text('{"sibling":"secret"}', encoding="utf-8")
+
+                token = root / "source-token"
+                token.write_text("real-oauth-token-bytes", encoding="utf-8")
+                token.chmod(0o600)
+                workspace = root / "workspace"
+                workspace.mkdir()
+                attempt = root / "attempt"
+                attempt.mkdir()
+
+                probe_bin = make_executable(
+                    bin_dir / "probe-bin",
+                    f"""#!{system_python}
+import json, os
+from pathlib import Path
+
+def can_read(p):
+    try:
+        Path(p).read_text(encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+def can_list(p):
+    try:
+        os.listdir(p)
+        return True
+    except OSError:
+        return False
+
+def can_write(p):
+    try:
+        Path(p).write_text("mutated", encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+host_home = Path({str(fake_home)!r})
+bin_dir = Path({str(bin_dir)!r})
+report = {{
+    "executed": True,
+    "sibling_read_blocked": not can_read(bin_dir / "sibling-secret.json"),
+    "sibling_dir_list_blocked": not can_list(bin_dir),
+    "binary_write_blocked": not can_write(bin_dir / "probe-bin"),
+    "host_gemini_blocked": not can_read(host_home / ".gemini/config/mcp_config.json"),
+    "host_t3_blocked": not can_read(host_home / ".t3/userdata/state.json"),
+}}
+print(json.dumps({{"event": "init", "conversation_id": {SESSION!r}, "init": {{"model": "gemini-4-neon-high"}}}}))
+print(json.dumps({{"event": "result", "result": {{"conversation_id": {SESSION!r}, "status": "SUCCESS", "structured_output": report, "usage": {{"input_tokens": 10, "output_tokens": 5, "cache_read_tokens": 0}}}}}}))
+""",
+                )
+                call = Call("Probe denied-tree binary.", '{"type":"object"}', edit=False, temp_dir=attempt, workdir=workspace)
+                with patch("foreman.adapters.antigravity.Path.home", return_value=fake_home), \
+                        patch.dict(os.environ, {"FOREMAN_ANTIGRAVITY_BIN": str(probe_bin), "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token)}):
+                    argv = adapter.command(call)
+                call.scratch.mkdir()
+                process = run_worker_command(argv, workspace, {**adapter.env, "TMPDIR": str(call.scratch)})
+                self.assertEqual(process.returncode, 0, process.stderr)
+                outcome = adapter.read(process, call)
+                self.assertEqual(outcome.kind, "ran", outcome.detail)
+                self.assertEqual(outcome.output, {
+                    "executed": True,
+                    "sibling_read_blocked": True,
+                    "sibling_dir_list_blocked": True,
+                    "binary_write_blocked": True,
+                    "host_gemini_blocked": True,
+                    "host_t3_blocked": True,
+                })
 
 
 if __name__ == "__main__":

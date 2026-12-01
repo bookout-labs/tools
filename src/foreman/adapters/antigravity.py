@@ -238,9 +238,11 @@ def _build_seatbelt_profile(
     if call.shell:
         ro_paths.extend(_python_exec_roots())
     ro_subpaths = _both(ro_paths)
-    ro_literals = _both((binary, settings_path, *((docker_sock,) if docker_sock is not None else ())))
+    ro_literals = _both((settings_path, *((docker_sock,) if docker_sock is not None else ())))
     rw_literals = _both((docker_sock,)) if docker_sock is not None else []
     ancestors = _ancestors((*rw_subpaths, *ro_subpaths, *ro_literals))
+    binary_literals = _both((binary,))
+    binary_ancestors = _ancestors(binary_literals)
 
     denied_write_subpaths = _both((*call.git_dirs, workdir / ".git", *call.read_roots, settings_path))
     repo_roots = (workdir, *call.read_roots)
@@ -271,6 +273,9 @@ def _build_seatbelt_profile(
         # Final denies always override earlier allows for git dirs, read roots, host state, and repo hook/MCP configs.
         block("deny file-write*", [f"(subpath {_sbpl_quote(path)})" for path in denied_write_subpaths]),
         block("deny file-read* file-write*", [f"(subpath {_sbpl_quote(path)})" for path in denied_both_subpaths]),
+        # Re-allow only the literal CLI binary and ancestor metadata traversal when it lives under a denied host tree.
+        block("allow file-read-metadata", [f"(literal {_sbpl_quote(path)})" for path in binary_ancestors]),
+        block("allow file-read*", [f"(literal {_sbpl_quote(path)})" for path in binary_literals]),
     ]
     return "\n".join(section for section in sections if section) + "\n"
 
@@ -451,8 +456,8 @@ class AntigravityAdapter:
         ]
 
     def read(self, process: CompletedProcess[str], call: Call) -> Outcome:
-        # Remove the staged OAuth token copy so kept verify attempt directories never retain credentials.
-        (call.temp_dir / ISOLATED_HOME_NAME / TOKEN_RELATIVE_PATH).unlink(missing_ok=True)
+        # Remove the isolated HOME so direct callers and kept verify directories never retain credentials.
+        shutil.rmtree(call.temp_dir / ISOLATED_HOME_NAME, ignore_errors=True)
 
         turn = AntigravityTurn()
         try:

@@ -22,7 +22,7 @@ from pydantic import TypeAdapter
 from pydantic_core import to_jsonable_python
 
 from foreman.adapters import Call, CapabilityUnavailable, CliAdapter, ExecRoute, Outcome
-from foreman.adapters.antigravity import AntigravityAdapter
+from foreman.adapters.antigravity import AntigravityAdapter, ISOLATED_HOME_NAME
 from foreman.adapters.claude import ClaudeAdapter
 from foreman.adapters.codex import CodexAdapter
 from foreman.adapters.grok import GrokAdapter
@@ -282,6 +282,8 @@ class CliWorker:
                 # Kept only once the CLI launches; every earlier exit removes it.
                 stack.callback(lambda: launched or shutil.rmtree(kept))
             directory = kept or Path(stack.enter_context(TemporaryDirectory(prefix="foreman-worker-", dir=self.scratch_root)))
+            if model.family == "gemini":
+                stack.callback(shutil.rmtree, directory / ISOLATED_HOME_NAME, ignore_errors=True)
             cwd = directory if node in {"trace_write", "trace_check"} else self.cwd
             try:
                 call = Call(prompt, schema, edit=edit, checks=checks, drive=drive,
