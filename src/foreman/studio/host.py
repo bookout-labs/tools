@@ -15,7 +15,7 @@ from foreman.studio import TOOLS
 from foreman.studio.journal import Envelope
 
 LOCAL = "127.0.0.1"
-ACTIVE_PORT = 8788
+ACTIVE_PORT = 8791
 CANDIDATE_PORT = 8789
 START_TIMEOUT = 180
 STOP_GRACE = 2

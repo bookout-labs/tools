@@ -187,7 +187,7 @@ class CodexAdapter:
         # resumes; `exec resume` has no --color.
         session = [call.resume["id"]] if call.resume else []
         return ["codex", "exec", *(["resume"] if session else []), "-m", self.model.model_id, *effort,
-                "--json", "--output-schema", str(schema_path),
+                "--json", "--output-schema", str(schema_path), "--skip-git-repo-check",
                 *([] if session else ["--color", "never"]), *policy, *session, call.prompt]
 
     def read(self, process: CompletedProcess[str], call: Call) -> Outcome:

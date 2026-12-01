@@ -1,6 +1,6 @@
 # Studio releases
 
-The Studio LaunchAgent owns the signed webhook inbox on port 8787, where Tailscale Funnel already sends GitHub deliveries. It runs two private receivers: active on 8788 and candidate on 8789. Only the smoke repositories go to the candidate during the release smoke. The production receipt is local on port 8790.
+The Studio LaunchAgent owns the signed webhook inbox on port 8787, where Tailscale Funnel already sends GitHub deliveries. It runs two private receivers: active on 8791 and candidate on 8789. Only the smoke repositories go to the candidate during the release smoke. The production receipt is local on port 8790.
 
 ## Bootstrap the LaunchAgent
 

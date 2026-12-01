@@ -22,7 +22,7 @@ import httpx
 from foreman.receiver import listener as receiver, signature_for
 from foreman.smoke import RELEASE_PROOF, SMOKE_TARGETS, release_smoke_passed, t1_unavailable
 from foreman.state import CheckpointVersionError
-from foreman.studio import TOOLS
+from foreman.studio import PORT, PRODUCTION_PORT, TOOLS
 from foreman.studio.controller import Controller
 from foreman.studio.host import ACTIVE_PORT, CANDIDATE_PORT, Health, Host, Worker
 from foreman.studio.intake import Intake
@@ -201,6 +201,9 @@ class ControllerTest(unittest.TestCase):
         if port == ACTIVE_PORT:
             self.active = worker.health
         return worker
+
+    def test_studio_ports_avoid_8788_and_stay_distinct(self):
+        self.assertEqual((PORT, ACTIVE_PORT, CANDIDATE_PORT, PRODUCTION_PORT), (8787, 8791, 8789, 8790))
 
     def test_passing_smoke_waits_for_queue_at_switch_then_is_reused(self):
         self.publisher.batch.side_effect = [batch(queue=1), batch(), batch(), batch(queue=1), batch(), batch(), batch()]

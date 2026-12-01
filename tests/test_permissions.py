@@ -17,7 +17,7 @@ import subprocess
 from subprocess import CompletedProcess
 from unittest.mock import Mock, patch
 
-from foreman.adapters import Call, CapabilityUnavailable, ExecRoute, Outcome
+from foreman.adapters import Call, CapabilityUnavailable, ExecRoute, Outcome, Session
 from foreman.adapters.claude import EXEC_TOOL, ClaudeAdapter
 from foreman.adapters.codex import CodexAdapter
 from foreman.adapters.grok import GrokAdapter
@@ -34,7 +34,7 @@ from foreman.workspace import LiveWorkspace
 from container_double import HostContainers
 from skill_fixture import skill_fixture, verify_checkout
 from test_adapters import codex_events, codex_process, fixture_process
-from publication_fixture import contract_text
+from publication_fixture import TOTALS, contract_text
 from test_runner import EMPTY_SLICE, FakeGitHub
 
 
@@ -385,17 +385,23 @@ class PermissionsTest(unittest.TestCase):
             def invoke(args, cwd, env):
                 self.assertTrue(cwd.is_relative_to(Path(scratch)))
                 self.assertNotIn(checkout, " ".join(args))
-                self.assertNotIn("--add-dir", args)
-                self.assertNotIn("--resume", args)
-                self.assertNotIn("--mcp-config", args)
-                self.assertEqual(args[args.index("--tools") + 1], "Read,Glob,Grep")
+                if args[0] == "claude":
+                    self.assertNotIn("--add-dir", args)
+                    self.assertNotIn("--resume", args)
+                    self.assertNotIn("--mcp-config", args)
+                    self.assertEqual(args[args.index("--tools") + 1], "Read,Glob,Grep")
+                else:
+                    self.assertEqual(args[:2], ["codex", "exec"])
+                    self.assertNotIn("resume", args[:3])
+                    self.assertIn("--skip-git-repo-check", args[2:-1])
                 roots.append(cwd)
                 return CompletedProcess(args, 1, "", "scripted exit")
 
             worker = CliWorker(Path(checkout), invoke, scratch_root=Path(scratch))
-            for stage in ("trace_write", "trace_check"):
-                worker(stage, ModelSpec.parse("claude-opus-5-5-high"), {}, "Use the pinned inputs.")
-            self.assertEqual(len(set(roots)), 2)
+            for model in ("claude-opus-5-5-high", "gpt-6.1-sol-high"):
+                for stage in ("trace_write", "trace_check"):
+                    worker(stage, ModelSpec.parse(model), {}, "Use the pinned inputs.")
+            self.assertEqual(len(set(roots)), 4)
 
     def test_the_container_holds_no_credential_and_the_cli_reaches_it_only_through_the_exec_tool(self):
         """docker run gets the checkout, Git's directory read-only and the run's scratch, and the names of the contract's test
@@ -501,8 +507,9 @@ class PermissionsTest(unittest.TestCase):
             for stage in ('implement', 'verify', 'review', 'triage'):
                 for roots in ((), (root / 'methods-🦊',)):
                     def run(args, cwd, env):
-                        for flag in ('--ignore-user-config', '--ignore-rules'):
-                            self.assertIn(flag, args)
+                        options = args[3:-2] if args[:3] == ['codex', 'exec', 'resume'] else args[2:-1]
+                        for flag in ('--skip-git-repo-check', '--ignore-user-config', '--ignore-rules'):
+                            self.assertIn(flag, options)
                         overrides = [args[i + 1] for i, arg in enumerate(args) if arg == '-c']
                         self.assertIn('approval_policy=never', overrides)
                         self.assertIn('default_permissions=foreman', overrides)
@@ -540,6 +547,10 @@ class PermissionsTest(unittest.TestCase):
                     args = adapter.command(Call('probe', '{}', stage == 'implement', root, read_roots=roots, drive=stage == 'verify',
                                                 checks=(DIFF,) if stage == 'review' else (), route=ROUTE))
                     run(args, root, {'TMPDIR': str(root / 'scratch')})
+                    resumed = adapter.command(Call('probe', '{}', stage == 'implement', root, read_roots=roots, drive=stage == 'verify',
+                                                   checks=(DIFF,) if stage == 'review' else (), route=ROUTE,
+                                                   resume=Session(id='00000000-0000-4000-8000-000000000001', totals=TOTALS)))
+                    run(resumed, root, {'TMPDIR': str(root / 'scratch')})
 
     def test_codex_exec_wait_follows_the_contract(self):
         adapter = CodexAdapter(ModelSpec.parse('gpt-6.1-sol-high'))
