@@ -291,6 +291,9 @@ class AntigravityCommandAndPolicyTest(unittest.TestCase):
                             self.assertIn(read_rule, perms["allow"])
                         for base_deny in ("command(*)", "read_url(*)", "execute_url(*)"):
                             self.assertIn(base_deny, perms["deny"])
+                        for state_dir in (iso / ".gemini/antigravity-cli", iso / ".gemini/config"):
+                            self.assertIn(f"read_file({state_dir})", perms["deny"])
+                            self.assertIn(f"write_file({state_dir})", perms["deny"])
                         if call.shell:
                             self.assertIn(EXEC_PERMISSION, perms["allow"])
                             self.assertNotIn("mcp(*)", perms["deny"])

@@ -182,11 +182,15 @@ def _stage_home(call: Call, token_source: Path, docker_host: str | None) -> Path
     return isolated_home
 
 
-def _build_settings(call: Call, workdir: Path) -> dict[str, object]:
+def _build_settings(call: Call, workdir: Path, isolated_home: Path) -> dict[str, object]:
     allow: list[str] = [
         f"read_file({path})" for path in _both((workdir, call.scratch, *call.read_roots, *call.git_dirs))
     ]
-    deny: list[str] = []
+    isolated_state = _both((isolated_home / ".gemini" / "antigravity-cli", isolated_home / ".gemini" / "config"))
+    deny: list[str] = [
+        *(f"read_file({path})" for path in isolated_state),
+        *(f"write_file({path})" for path in isolated_state),
+    ]
     if call.shell:
         allow.append(EXEC_PERMISSION)
     if call.edit:
@@ -415,7 +419,7 @@ class AntigravityAdapter:
         docker_host, docker_sock = _docker_endpoint(real_home) if call.shell else (None, None)
         isolated_home = _stage_home(call, token_source, docker_host)
         settings_path = call.temp_dir / SETTINGS_NAME
-        settings_path.write_text(json.dumps(_build_settings(call, workdir)), encoding="utf-8")
+        settings_path.write_text(json.dumps(_build_settings(call, workdir, isolated_home)), encoding="utf-8")
         profile_path = call.temp_dir / PROFILE_NAME
         profile_path.write_text(
             _build_seatbelt_profile(
