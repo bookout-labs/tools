@@ -5,11 +5,13 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import socket
 import stat
 import subprocess
 from subprocess import CompletedProcess
 import sys
 from tempfile import TemporaryDirectory
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -21,6 +23,7 @@ from foreman.adapters.antigravity import (
     PROFILE_NAME,
     SETTINGS_NAME,
     TOKEN_RELATIVE_PATH,
+    _symlink_chain,
     read_usage,
 )
 from foreman.budget import work_tokens
@@ -359,6 +362,109 @@ class AntigravityCommandAndPolicyTest(unittest.TestCase):
                 self.assertIn(f"write_file({path})", perms["allow"])
             for path in (skills_link, real_skills, git_link, real_git, ws_link / ".git", real_ws / ".git"):
                 self.assertIn(f"write_file({path})", perms["deny"])
+
+    def test_seatbelt_emits_intermediate_symlink_hops_for_python_binary_and_docker_sock(self):
+        adapter = AntigravityAdapter(ModelSpec.parse("gemini-4-neon-high"))
+        with TemporaryDirectory(dir=Path.cwd()) as folder:
+            root = Path(folder).resolve()
+            token = root / "oauth-token"
+            token.write_text("oauth-secret-value-for-test", encoding="utf-8")
+            token.chmod(0o600)
+
+            uv_cache_bin = root / "cache" / "uv" / "archive-v0" / "abc123" / "bin"
+            uv_cache_bin.mkdir(parents=True)
+            uv_py_root = root / "local" / "share" / "uv" / "python"
+            real_py_dir = uv_py_root / "cpython-3.14.7-macos-aarch64-none"
+            (real_py_dir / "bin").mkdir(parents=True)
+            real_py_bin = make_executable(real_py_dir / "bin" / "python3.14")
+            dir_symlink = uv_py_root / "cpython-3.14-macos-aarch64-none"
+            dir_symlink.symlink_to("cpython-3.14.7-macos-aarch64-none")
+            mid_python = uv_cache_bin / "python"
+            mid_python.symlink_to(dir_symlink / "bin" / "python3.14")
+            entry_python = uv_cache_bin / "python3"
+            entry_python.symlink_to("python")
+
+            real_bin_dir = root / "real-antigravity"
+            real_bin_dir.mkdir()
+            real_bin = make_executable(real_bin_dir / "antigravity")
+            bin_dir_link = root / "bin-dir-link"
+            bin_dir_link.symlink_to(real_bin_dir)
+            bin_alias_dir = root / "bin-alias"
+            bin_alias_dir.mkdir()
+            bin_entry = bin_alias_dir / "agy"
+            bin_entry.symlink_to(bin_dir_link / "antigravity")
+
+            real_sock_dir = root / "real-docker-run"
+            real_sock_dir.mkdir()
+            real_sock = real_sock_dir / "docker.sock"
+            real_sock.write_text("", encoding="utf-8")
+            sock_dir_link = root / "sock-dir-link"
+            sock_dir_link.symlink_to(real_sock_dir)
+            sock_entry_dir = root / "sock-entry"
+            sock_entry_dir.mkdir()
+            sock_entry = sock_entry_dir / "docker.sock"
+            sock_entry.symlink_to(sock_dir_link / "docker.sock")
+
+            workspace = root / "workspace"
+            workspace.mkdir()
+            attempt = root / "attempt"
+            attempt.mkdir()
+            call = Call(
+                "Verify.",
+                '{"type":"object"}',
+                edit=False,
+                drive=True,
+                temp_dir=attempt,
+                route=ExecRoute("c1", workspace, 60),
+                workdir=workspace,
+            )
+            with patch("foreman.adapters.antigravity.platform.system", return_value="Darwin"), \
+                    patch("foreman.adapters.antigravity.shutil.which", side_effect=lambda name: "/usr/bin/sandbox-exec" if name == "sandbox-exec" else (str(bin_entry) if name == str(bin_entry) else None)), \
+                    patch("foreman.adapters.antigravity.sys.executable", str(entry_python)), \
+                    patch("foreman.adapters.antigravity.sys.prefix", str(uv_cache_bin.parent)), \
+                    patch("foreman.adapters.antigravity.sys.base_prefix", str(real_py_dir)), \
+                    patch.dict(os.environ, {
+                        "FOREMAN_ANTIGRAVITY_BIN": str(bin_entry),
+                        "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token),
+                        "DOCKER_HOST": f"unix://{sock_entry}",
+                    }):
+                adapter.command(call)
+
+            profile = (attempt / PROFILE_NAME).read_text(encoding="utf-8")
+            settings = json.loads((attempt / SETTINGS_NAME).read_text(encoding="utf-8"))
+
+            for literal in (
+                entry_python,
+                mid_python,
+                dir_symlink,
+                real_py_bin,
+                uv_py_root,
+                bin_entry,
+                bin_dir_link,
+                real_bin,
+                real_bin_dir,
+                sock_entry,
+                sock_dir_link,
+                real_sock,
+                real_sock_dir,
+            ):
+                self.assertIn(f'(literal "{literal}")', profile)
+
+            for narrow in (root / "cache" / "uv", root / "local" / "share" / "uv", uv_py_root, real_bin_dir, real_sock_dir):
+                self.assertNotIn(f'(subpath "{narrow}")', profile)
+
+            self.assertIn("write_file(*)", settings["permissions"]["deny"])
+            self.assertFalse(any(rule.startswith("write_file(") for rule in settings["permissions"]["allow"]))
+
+            loop_a = root / "loop-a"
+            loop_b = root / "loop-b"
+            loop_a.symlink_to(loop_b)
+            loop_b.symlink_to(loop_a)
+            self.assertEqual(_symlink_chain((loop_a,)), [str(loop_a), str(loop_b)])
+
+            grow = root / "grow"
+            grow.symlink_to(grow / "sub")
+            self.assertEqual(_symlink_chain((grow,)), [str(grow)])
 
     def test_resume_uses_clean_fresh_session_fallback_and_keeps_full_turn_usage(self):
         adapter = AntigravityAdapter(ModelSpec.parse("gemini-4-neon-high"))
@@ -843,6 +949,174 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": {SESSION!r}
                     "host_gemini_blocked": True,
                     "host_t3_blocked": True,
                 })
+
+    def test_seatbelt_executes_multihop_symlinked_python_binary_and_docker_sock_while_denying_siblings(self):
+        adapter = AntigravityAdapter(ModelSpec.parse("gemini-4-neon-high"))
+        venv_python = Path(sys.executable)
+        real_python = venv_python.resolve()
+        with TemporaryDirectory(dir=Path.cwd(), prefix="t") as folder:
+            root = Path(folder).resolve()
+            fake_home = root / "host-home"
+            (fake_home / ".gemini" / "config").mkdir(parents=True)
+            (fake_home / ".t3" / "userdata").mkdir(parents=True)
+            token = root / "source-token"
+            token.write_text("real-oauth-token-bytes", encoding="utf-8")
+            token.chmod(0o600)
+
+            uv_cache_root = root / "uv-cache" / "archive-v0"
+            uv_cache_bin = uv_cache_root / "hash123" / "bin"
+            uv_cache_bin.mkdir(parents=True)
+            uv_cache_sibling = uv_cache_root / "other-secret.txt"
+            uv_cache_sibling.write_text("cache-secret", encoding="utf-8")
+
+            uv_py_root = root / "uv-share" / "python"
+            real_py_dir = uv_py_root / "cpython-3.14.7-macos-aarch64-none"
+            (real_py_dir / "bin").mkdir(parents=True)
+            uv_py_sibling = uv_py_root / "other-python-secret.txt"
+            uv_py_sibling.write_text("python-secret", encoding="utf-8")
+            make_executable(real_py_dir / "bin" / "python3.14", f"#!/bin/sh\nexec \"{venv_python}\" \"$@\"\n")
+            py_dir_symlink = uv_py_root / "cpython-3.14-macos-aarch64-none"
+            py_dir_symlink.symlink_to("cpython-3.14.7-macos-aarch64-none")
+            mid_python = uv_cache_bin / "python"
+            mid_python.symlink_to(py_dir_symlink / "bin" / "python3.14")
+            entry_python = uv_cache_bin / "python3"
+            entry_python.symlink_to("python")
+
+            real_bin_dir = fake_home / ".t3" / "userdata" / "real-bin"
+            real_bin_dir.mkdir(parents=True)
+            bin_sibling = real_bin_dir / "sibling-secret.json"
+            bin_sibling.write_text('{"secret":true}', encoding="utf-8")
+            bin_dir_link = fake_home / ".t3" / "userdata" / "bin-link"
+            bin_dir_link.symlink_to("real-bin")
+            bin_entry_dir = root / "bin-entry"
+            bin_entry_dir.mkdir()
+            bin_entry = bin_entry_dir / "agy"
+            bin_entry.symlink_to(bin_dir_link / "probe-bin")
+
+            # macOS AF_UNIX paths are capped at 104 bytes, so keep the socket subdir short.
+            real_sock_dir = root / "sd"
+            real_sock_dir.mkdir()
+            sock_sibling = real_sock_dir / "s.txt"
+            sock_sibling.write_text("sock-secret", encoding="utf-8")
+            real_sock = real_sock_dir / "d.sock"
+            sock_dir_link = root / "sl"
+            sock_dir_link.symlink_to("sd")
+            sock_entry = root / "d.sock"
+            sock_entry.symlink_to(sock_dir_link / "d.sock")
+
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(str(real_sock))
+            server.listen(1)
+            server.settimeout(10)
+
+            def serve_once() -> None:
+                try:
+                    conn, _ = server.accept()
+                except OSError:
+                    return
+                with conn:
+                    conn.sendall(b"DOCKER_SOCK_OK")
+
+            thread = threading.Thread(target=serve_once, daemon=True)
+            thread.start()
+
+            workspace = root / "workspace"
+            workspace.mkdir()
+            attempt = root / "attempt"
+            attempt.mkdir()
+            make_executable(
+                real_bin_dir / "probe-bin",
+                f"""#!{real_python}
+import json, os, socket, subprocess
+from pathlib import Path
+
+def can_read(p):
+    try:
+        Path(p).read_text(encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+def can_list(p):
+    try:
+        os.listdir(p)
+        return True
+    except OSError:
+        return False
+
+home = Path(os.environ["HOME"])
+mcp_cfg = json.loads((home / ".gemini/config/mcp_config.json").read_text(encoding="utf-8"))
+srv = mcp_cfg["mcpServers"]["foreman"]
+req = json.dumps({{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {{}}}}) + "\\n"
+proc = subprocess.run([srv["command"], *srv["args"]], input=req, capture_output=True, text=True, timeout=10)
+mcp_ok = proc.returncode == 0 and '"foreman"' in proc.stdout
+
+sock_reply = ""
+try:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(5)
+        client.connect({str(sock_entry)!r})
+        sock_reply = client.recv(64).decode("utf-8")
+except OSError:
+    sock_reply = ""
+
+report = {{
+    "mcp_command_matches_symlink": srv["command"] == {str(entry_python)!r},
+    "mcp_handshake_ok": mcp_ok,
+    "docker_sock_ok": sock_reply == "DOCKER_SOCK_OK",
+    "uv_py_sibling_blocked": not can_read({str(uv_py_sibling)!r}),
+    "uv_py_dir_list_blocked": not can_list({str(uv_py_root)!r}),
+    "uv_cache_sibling_blocked": not can_read({str(uv_cache_sibling)!r}),
+    "bin_sibling_blocked": not can_read({str(bin_sibling)!r}),
+    "bin_dir_list_blocked": not can_list({str(real_bin_dir)!r}),
+    "bin_link_list_blocked": not can_list({str(bin_dir_link)!r}),
+    "sock_sibling_blocked": not can_read({str(sock_sibling)!r}),
+    "sock_dir_list_blocked": not can_list({str(real_sock_dir)!r}),
+}}
+print(json.dumps({{"event": "init", "conversation_id": {SESSION!r}, "init": {{"model": "gemini-4-neon-high"}}}}))
+print(json.dumps({{"event": "result", "result": {{"conversation_id": {SESSION!r}, "status": "SUCCESS", "structured_output": report, "usage": {{"input_tokens": 10, "output_tokens": 5, "cache_read_tokens": 0}}}}}}))
+""",
+            )
+            try:
+                call = Call(
+                    "Probe multi-hop symlinks.",
+                    '{"type":"object"}',
+                    edit=False,
+                    drive=True,
+                    temp_dir=attempt,
+                    route=ExecRoute("container-1", workspace, 60),
+                    workdir=workspace,
+                )
+                with patch("foreman.adapters.antigravity.Path.home", return_value=fake_home), \
+                        patch("foreman.adapters.antigravity.sys.executable", str(entry_python)), \
+                        patch("foreman.adapters.sys.executable", str(entry_python)), \
+                        patch.dict(os.environ, {
+                            "FOREMAN_ANTIGRAVITY_BIN": str(bin_entry),
+                            "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token),
+                            "DOCKER_HOST": f"unix://{sock_entry}",
+                        }):
+                    argv = adapter.command(call)
+                call.scratch.mkdir()
+                process = run_worker_command(argv, workspace, {**adapter.env, "TMPDIR": str(call.scratch)})
+                self.assertEqual(process.returncode, 0, process.stderr)
+                outcome = adapter.read(process, call)
+                self.assertEqual(outcome.kind, "ran", outcome.detail)
+                self.assertEqual(outcome.output, {
+                    "mcp_command_matches_symlink": True,
+                    "mcp_handshake_ok": True,
+                    "docker_sock_ok": True,
+                    "uv_py_sibling_blocked": True,
+                    "uv_py_dir_list_blocked": True,
+                    "uv_cache_sibling_blocked": True,
+                    "bin_sibling_blocked": True,
+                    "bin_dir_list_blocked": True,
+                    "bin_link_list_blocked": True,
+                    "sock_sibling_blocked": True,
+                    "sock_dir_list_blocked": True,
+                })
+            finally:
+                server.close()
+                thread.join(timeout=2)
 
 
 if __name__ == "__main__":
