@@ -36,10 +36,10 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             stop["lane_build"] = build.model_copy(update={"wave": []})
         return stop
     work, checks, target = state.get("work", WorkState()), state["checks"], state["run"]
-    if checks.verify_failures >= run.max_rounds:
+    if (failures := run.failed_checks(checks)) >= run.max_rounds:
         # A failed Verify criterion counted the round that reached the cap, and Implement owns it (:530, :541).
         failed = "; ".join(item["criterion"] for item in state.get("verify", VerifyState()).criteria if item["result"] == "failed")
-        return stopped(Halt.failed_check_cap, f"The checks failed {checks.verify_failures} times. Verify last failed: {failed}")
+        return stopped(Halt.failed_check_cap, f"The checks failed {failures} times. Verify last failed: {failed}")
     workspace = run.workspace
     large = bool(batch(state))
     try:
@@ -178,8 +178,8 @@ def tests(state: DeliveryState, run: StageRun, *, receipt: DispatchResult | None
     ran = f"\n\nCheck {checks.check!r} {ended(checked.exit)} with the tests.\n\n{output.text}" if checked else ""
     checks = checks.model_copy(update={"verify": "weakened" if weakness else "", "verify_failures": checks.verify_failures + 1,
                                        "failure_output": evidence + ran})
-    if checks.verify_failures >= run.max_rounds:
-        detail = f"The acceptance tests were rejected {checks.verify_failures} times. {evidence}"
+    if lane is None and (failures := run.failed_checks(checks)) >= run.max_rounds:
+        detail = f"The acceptance tests were rejected {failures} times. {evidence}"
         return {**update, **stopped(Halt.failed_check_cap, detail), "work": work, "checks": checks}
     return {**update, "work": work, "checks": checks}
 
@@ -291,8 +291,8 @@ def edit(state: DeliveryState, run: StageRun, *, receipt: DispatchResult | None 
                else output.text if exit_code else "The check passed but changed the candidate tree. Make the check leave the tree unchanged.")
     checks = checks.model_copy(update={"verify": "weakened" if weakness else "fail", "check_exit_code": exit_code,
                                        "failure_output": failure, "verify_failures": checks.verify_failures + 1})
-    if checks.verify_failures >= run.max_rounds:
-        detail = (f"Verification failed after {checks.verify_failures} rounds. "
+    if lane is None and (failures := run.failed_checks(checks)) >= run.max_rounds:
+        detail = (f"Verification failed after {failures} rounds. "
                   + (weakness or f"Check {checks.check or '(none)'} failed."))
         return finish(stopped(Halt.failed_check_cap, detail))
     return finish({})
@@ -304,8 +304,8 @@ def mutate(state: DeliveryState, run: StageRun, *, attempt_parent: str | None = 
         checks = survived(run.workspace, state, output=CheckOutput(run.check_log), attempt_parent=attempt_parent)
     except (ContainerUnavailable, WorkspaceError) as exc:
         return stopped(Halt.env_unavailable if isinstance(exc, ContainerUnavailable) else Halt.git_failed, str(exc))
-    if checks.verify == "survived" and checks.verify_failures >= run.max_rounds:
-        detail = f"Mutations survived {checks.verify_failures} rounds. {checks.failure_output}"
+    if attempt_parent is None and checks.verify == "survived" and (failures := run.failed_checks(checks)) >= run.max_rounds:
+        detail = f"Mutations survived {failures} rounds. {checks.failure_output}"
         return {**stopped(Halt.failed_check_cap, detail), "checks": checks}
     return {"checks": checks}
 

@@ -18,7 +18,7 @@ from foreman.config import family, load_config
 from foreman.delivery import LiveRun, compile_delivery
 from foreman.dry_run import DryRun
 from foreman.lane_wave import prepare_wave, run_wave
-from foreman.outcomes import HALTS, Halt
+from foreman.outcomes import HALTS, RESUMABLE_HALTS, Halt
 from foreman.stages import STAGES
 
 if __package__:
@@ -196,7 +196,7 @@ def project():
         "modules": module_inventory(ROOT),
         "policies": {f"nodes.{name}": [model.name for model in row.models] for name, row in config.nodes.items()},
         "pstack_revision": config.pstack.commit,
-        "halts": {halt.value: HALTS[halt].recovery if halt in HALTS else None for halt in set(Halt) | HALTS.keys()},
+        "halts": {halt.value: ("retry" if halt in RESUMABLE_HALTS else "terminal") if halt in HALTS else None for halt in set(Halt) | HALTS.keys()},
     }
 
 

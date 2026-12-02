@@ -32,7 +32,7 @@ from foreman.process_group import signals_end_foreman
 from foreman.redaction import redact
 from foreman.outcomes import PAUSES, Halt, exit_code
 from foreman.runner import (AnswerError, CheckpointRuns, IssueLocked, RunPresentation, call_left_running, ended_cancelled,
-                            issue_lock, issue_thread, open_run, production_confirmation, ready_resumes,
+                            issue_lock, issue_thread, open_run, production_confirmation, ready_action_for,
                             record_escapes, released_issues, run_live_delivery, saved_workspace)
 from foreman.worker import CliWorker, CommandRunner, run_worker_command
 from foreman.workspace import ContainerUnavailable, LiveWorkspace, WorkspaceError, commit_sha, head_mismatch_detail
@@ -383,11 +383,13 @@ def main(
                     print(f"not waiting {thread}")
                     return 0
                 saved = saved_workspace(store, thread)
-                if args.command == "start" and saved is not None and not ready_resumes(store, thread):
-                    if not ended_cancelled(store, thread):
+                if args.command == "start" and saved is not None:
+                    action = ready_action_for(store, thread)
+                    if action is None:
                         print(f"already started {thread}")
                         return 0
-                    saved = None  # A start after cancellation needs a fresh checkout.
+                    if action == "fresh":
+                        saved = None
                 # Ready added again resumes a halted or interrupted run in its saved checkout. The runner reads the repository's settings.
                 workspace = LiveWorkspace.for_run(state_home(), args.repo, args.issue, saved=saved)
                 if args.command == "wake":
@@ -495,8 +497,6 @@ def started_by(answer: Accepted, forge: Forge, store: Path) -> list[str]:
 
 def run_exit_code(result: DeliveryResult) -> int:
     stop = result.get("stop")
-    if stop == Halt.skill_missing and not result["run"].base_sha:
-        return 1
     if stop == "needs_human":
         return 3
     if stop in PAUSES:

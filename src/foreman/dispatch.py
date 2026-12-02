@@ -29,7 +29,7 @@ from foreman.state import DeliveryState, StartSettings
 from foreman.stages import STAGES
 from foreman.usd import BudgetUsd, usd_text
 from foreman.worker import AttemptJournal, WorkerResult
-from foreman.workspace import WorkState, Workspace, WorkspaceError, WorktreeState, dirty_report
+from foreman.workspace import UnrecognizedCheckout, WorkState, Workspace, WorkspaceError, WorktreeState, dirty_report
 
 
 class Handler(Protocol):
@@ -140,7 +140,8 @@ class DispatchRun:
         except ReviewMoved:
             raise
         except (SkillMissing, ForgeError, WorkspaceError) as exc:
-            return {"halt": Halt.skill_missing if isinstance(exc, SkillMissing) else Halt.git_failed, "detail": str(exc)}
+            return {"halt": Halt.skill_missing if isinstance(exc, SkillMissing) else Halt.dirty_worktree if isinstance(exc, UnrecognizedCheckout) else Halt.git_failed,
+                    "detail": str(exc)}
         def invoke() -> WorkerResult:
             outcome = self.clean(self.handler(stage, model, worker_state, worker_plan.get("weigh") or worker_plan["instruction"]))
             try:
@@ -148,7 +149,6 @@ class DispatchRun:
             except WorkspaceError:
                 fingerprint = None
             return WorkerResult(outcome, fingerprint)
-
         return invoke
 
     def launch(self, state: DispatchState, reservation: Reservation, model: ModelSpec) -> WorkerResult | DispatchFailure:
@@ -213,7 +213,7 @@ class DispatchRun:
         except ReviewMoved:
             raise
         except (ForgeError, WorkspaceError) as exc:
-            return {"halt": Halt.git_failed, "detail": str(exc)}
+            return {"halt": Halt.dirty_worktree if isinstance(exc, UnrecognizedCheckout) else Halt.git_failed, "detail": str(exc)}
         return DispatchQuote(plan, index, fingerprint)
 
     def skill_quote(self, quote: DispatchQuote) -> DispatchQuote | DispatchFailure:

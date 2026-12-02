@@ -145,7 +145,7 @@ def protected_base_drift(workspace: "Workspace", pinned: str, head: str, checks:
                    or (path in named and (protected(path, checks.verify_skill) or path in checks.acceptance_tests)))
     if drift:
         return (f"The base head {head} changed {', '.join(drift)} from the pinned base {pinned}. Nothing was merged.\n\n"
-                "Adding Ready checks the base again without calling a worker, and halts again while the base still differs. "
+                "Adding Ready runs implement.prepare, which checks the base again without calling a worker, and halts again while the base still differs. "
                 "To start over, post a foreman stop comment, which ends this run cancelled and closes its pull request. "
                 "Once the issue shows the Done label, add Ready to admit a new run with the base's current contract and "
                 "its own budget. If the Done label does not come, post the stop again.")
@@ -154,7 +154,7 @@ def protected_base_drift(workspace: "Workspace", pinned: str, head: str, checks:
     except InvalidVerifySkill as exc:
         return (f"The base head {head} has an invalid verify skill at {checks.verify_skill}. Nothing was merged. Foreman found that {exc}.\n\n"
                 "Restore the verify skill on the base branch and then add Ready. "
-                "Prepare checks the base again without calling a worker. Starting over would not help.")
+                "implement.prepare checks the base again without calling a worker. Starting over would not help.")
     return ""
 
 

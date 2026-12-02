@@ -114,7 +114,8 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     # a drivable criterion that is unverified stops the run. Missing proof is unverified, never passed.
     checks, plan = state["checks"], state["plan"]
     if any(item["result"] == "failed" for item in verify.criteria):
-        return {"stop": "failed", "verify": posted, "checks": checks.model_copy(update={"verify_failures": checks.verify_failures + 1})}
+        failures = checks.verify_failures + int(verify.outcome != "posted")
+        return {"stop": "failed", "verify": posted, "checks": checks.model_copy(update={"verify_failures": failures})}
     reported, blocked = {item["criterion"]: item for item in verify.criteria}, list[str]()
     if LargePlan.from_request(state["run"].request):
         # The synthetic audit is head-bound evidence. The saved slice criteria still decide Verify's route.

@@ -164,6 +164,21 @@ class MutationTest(PublicationFixture):
         self.assertEqual(len(self.builders()), cap)
         self.assertEqual(self.created, [])
 
+    def test_im14_ready_reenters_edit_after_a_surviving_mutation_cap(self):
+        cap = load_config().max_review_rounds
+        halted = self.deliver([(["items.txt"], [])] * cap)
+        self.assertEqual((halted["stop"], halted["steps"][-1]), ("failed_check_cap", "implement.mutate"))
+        self.assertIn("retry `implement.edit` with the saved failure evidence", self.status)
+        self.labels = ["slice", "Ready"]
+        self.ready_id += 1
+        resumed = self.deliver([(["kills.txt"], [])])
+        self.assertEqual(resumed["stop"], "merged", resumed.get("halt_detail"))
+        self.assertEqual(resumed["checks"].verify_failures, cap)
+        self.assertEqual(resumed["start"].failed_checks_at_start, cap)
+        self.assertEqual(self.builders()[-1].mutations, halted["checks"].mutations)
+        self.assertEqual(resumed["steps"][len(halted["steps"]):][:2], ["implement.prepare", "implement.edit"])
+        self.assertEqual(resumed["attempts"][:len(halted["attempts"])], halted["attempts"])
+
     def test_IM12_an_equivalent_claim_leaves_the_sample_goes_to_review_and_a_rejected_one_samples_again(self):
         # The repair addresses the finding with an edit, whose own line is sampled too.
         result = self.deliver([(["items.txt"], []), ([], [FLIP]), (["notes.txt"], []), (["kills.txt"], [])],

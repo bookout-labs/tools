@@ -97,7 +97,8 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         if index is not None and len(index.get("lanes", [])) > 1 and exc.reason["kind"] == "file_path":
             return stopped(Halt.invalid_output, str(exc))
         return reject_candidate(plan, spec_digest([target, plan.spec, plan.work_kind, pending, plan.assumptions]), str(exc),
-                                run.max_rounds, exc.reason)
+                                run.max_rounds, exc.reason,
+                                spec_rejections_at_start=run.start.spec_rejections_at_start if run.start else 0)
     except InvalidOutput as exc:
         return stopped(Halt.invalid_output, str(exc))
     except WorkspaceError as exc:
@@ -118,7 +119,7 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             return stopped(Halt.git_failed, str(exc))
         if expected != slices:
             return reject_candidate(plan, spec_digest([target, plan.spec, pending]), "Use the exact slices in the pinned plan index.",
-                                    run.max_rounds)
+                                    run.max_rounds, spec_rejections_at_start=run.start.spec_rejections_at_start if run.start else 0)
         if len(assignments) == 1:
             by_title = {item["title"]: item for item in slices}
             slices = [by_title[title] for title in assignments[0].slices]
@@ -292,7 +293,8 @@ def compile_stage(run: StageRun) -> CompiledStateGraph[DeliveryState, None, Stag
             return "foreign_repository" if state.get("halt_detail", "").startswith("foreign_repository") else "exhausted"
         if state.get("stop") == "cancelled":
             return "cancelled"
-        return "valid" if state["plan"].spec_candidate is not None else "repair"
+        plan = state["plan"]
+        return "valid" if plan.spec_candidate is not None and plan.spec_rejection is None else "repair"
 
     def after_check(state: DeliveryState) -> str:
         if stop := ended(state):

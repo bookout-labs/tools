@@ -88,6 +88,9 @@ class StageRun:
     merged_pr: int | None = None
     for_lane: Callable[[str, str], "StageRun"] | None = None
 
+    def failed_checks(self, checks: ChecksState) -> int:
+        return checks.verify_failures - (self.start.failed_checks_at_start if self.start else 0)
+
     def compile(
         self, stage: str, graph: StateGraph[DeliveryState, None, StageInput, DeliveryState],
         declarations: Mapping[str, object],

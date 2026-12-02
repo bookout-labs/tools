@@ -7,6 +7,7 @@ from contextlib import ExitStack
 from functools import wraps
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 import re
 import subprocess
@@ -1141,6 +1142,100 @@ class PublicationTest(PublicationFixture):
                 self.assertEqual(self.git("ls-remote", "origin", self.ref), "")
                 self.assertEqual(self.created, [])
                 self.assertEqual((self.checkout / "draft.txt").read_text(), f"draft {cap}\n")
+
+    def test_im14_ready_retries_a_failed_edit_on_the_owned_tree(self):
+        self.reset_fixture(check=CHECK)
+        edits = []
+
+        def edit():
+            path = self.checkout / "draft.txt"
+            edits.append(path.read_text() if path.exists() else "")
+            path.write_text(f"draft {len(edits)}\n")
+
+        halted = self.walk(edit)
+        cap = halted["checks"].verify_failures
+        self.assertEqual(halted["stop"], "failed_check_cap")
+        self.assertIn("retry `implement.edit` with the saved failure evidence", self.status)
+        before = self.git("rev-parse", "HEAD")
+        resumed = self.walk(edit)
+        self.assertEqual(resumed["stop"], "failed_check_cap", resumed.get("halt_detail"))
+        self.assertEqual(resumed["start"].failed_checks_at_start, cap)
+        self.assertEqual(resumed["checks"].verify_failures, cap * 2)
+        self.assertEqual(edits[cap], f"draft {cap}\n")
+        self.assertEqual(resumed["attempts"][:len(halted["attempts"])], halted["attempts"])
+        self.assertEqual(resumed["steps"][len(halted["steps"]):][:2], ["implement.prepare", "implement.edit"])
+        self.assertEqual(self.git("rev-parse", "HEAD"), before)
+        self.assertEqual(self.git("ls-remote", "origin", self.ref), "")
+
+    def test_im24_posted_verify_failure_resumes_prepare_without_a_duplicate_post(self):
+        script = ScriptHandler.__call__
+        configuration = replace(load_config(), max_review_rounds=1, pstack=self.pin,
+                                matt_skills=self.pin.model_copy(update={"directory": "skills"}))
+
+        def failed(handler, node, model, state, instruction):
+            outcome = script(handler, node, model, state, instruction)
+            if node == "verify":
+                outcome.output["criteria"][0]["result"] = "failed"
+            return outcome
+
+        with (patch("foreman.runner.load_config", return_value=configuration),
+              patch.object(ScriptHandler, "__call__", failed)):
+            halted = self.walk()
+        self.assertEqual((halted["stop"], halted["steps"][-1]), ("failed_check_cap", "implement.prepare"))
+        self.assertEqual(halted["checks"].verify_failures, 1)
+        self.assertEqual(len(self.pr_comments), 1)
+        self.assertIn("Prepare reconciles the candidate before any worker call.", self.status)
+        posted = self.pr_comments[0]
+        seen = []
+
+        def repair():
+            seen.extend(self.pr_comments)
+            (self.checkout / "items.txt").write_text("one, fixed\n")
+
+        resumed = self.walk(repair)
+        self.assertEqual(resumed["stop"], "merged", resumed.get("halt_detail"))
+        self.assertEqual(seen, [posted])
+        self.assertEqual(self.pr_comments.count(posted), 1)
+        self.assertEqual(resumed["checks"].verify_failures, 1)
+        self.assertEqual(resumed["steps"][len(halted["steps"])], "implement.prepare")
+        self.assertEqual(resumed["attempts"][:len(halted["attempts"])], halted["attempts"])
+
+    def test_im24_ready_checks_saved_publication_model_before_any_write(self):
+        from langgraph.checkpoint.sqlite import SqliteSaver
+        from foreman.delivery import shape, stage_update
+        from foreman.state import checkpoint_serializer
+
+        accepted = []
+
+        def without_builder(name, *args, **kwargs):
+            update = stage_update(name, *args, **kwargs)
+            if name == "implement" and update.get("models_used"):
+                accepted.append(update["models_used"]["implement"])
+                del update["models_used"]["implement"]
+            return update
+
+        with patch("foreman.delivery.stage_update", side_effect=without_builder):
+            halted = self.walk()
+        self.assertEqual((halted["stop"], halted["steps"][-1]), ("publication_model_missing", "implement.commit"))
+        self.assertIn("Foreman checks the saved builder model before publication without calling a worker.", self.status)
+        head = self.git("rev-parse", "HEAD")
+        second = self.walk(self.no_worker)
+        self.assertEqual(second["stop"], "publication_model_missing")
+        self.assertEqual(second["attempts"], halted["attempts"])
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(self.git("ls-remote", "origin", self.ref), "")
+        self.assertFalse(self.created)
+
+        with SqliteSaver.from_conn_string(str(self.checkpoint)) as saver:
+            saver.serde = checkpoint_serializer()
+            shape(saver).update_state({"configurable": {"thread_id": issue_thread(REPO, 8)}},
+                                      {"models_used": {"implement": accepted[-1]}}, as_node="implement")
+        delivered = self.walk(self.no_worker)
+        self.assertEqual(delivered["stop"], "merged", delivered.get("halt_detail"))
+        self.assertEqual(delivered["models_used"]["implement"], accepted[-1])
+        self.assertEqual([row for row in delivered["attempts"] if row["stage"] == "implement"],
+                         [row for row in halted["attempts"] if row["stage"] == "implement"])
+        self.assertNotEqual(self.git("rev-parse", "HEAD"), head)
 
     def test_implement_question_waits_for_a_posted_answer_or_cancel(self):
         for reply in ("Active items only.", "cancel"):

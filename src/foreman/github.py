@@ -9,7 +9,7 @@ import logging
 import re
 import subprocess
 from time import sleep
-from typing import TYPE_CHECKING, Generic, Iterator, Literal, Protocol, TypeVar
+from typing import runtime_checkable, TYPE_CHECKING, Generic, Iterator, Literal, Protocol, TypeVar
 from typing_extensions import TypedDict, NotRequired
 from urllib.parse import quote
 
@@ -245,6 +245,7 @@ class EventLabel(BaseModel, strict=True):
 
 
 class IssueEvent(BaseModel, strict=True):
+    id: PositiveInt | None = None
     event: str
     created_at: AwareDatetime
     label: EventLabel | None = None
@@ -403,6 +404,11 @@ class QueuedPullRequest(BaseModel, strict=True):
 
 class RepositoryPermission(BaseModel, strict=True):
     permission: Permission
+
+
+@runtime_checkable
+class ReadyEvents(Protocol):
+    def ready_event_id(self, repo: str, number: int) -> int | None: ...
 
 
 class Forge(Protocol):
@@ -892,9 +898,20 @@ class LiveForge:
 
     def ready_labeled_at(self, repo: str, number: int) -> AwareDatetime | None:
         """When the issue's latest Ready label event happened, or None when it never had one."""
+        event = self._latest_ready(repo, number)
+        return event.created_at if event is not None else None
+
+    def ready_event_id(self, repo: str, number: int) -> int:
+        event = self._latest_ready(repo, number, events=("labeled", "unlabeled"))
+        if event is None or event.event != "labeled" or event.id is None:
+            raise ForgeError("GitHub has not reported the Ready label event ID yet.")
+        return event.id
+
+    def _latest_ready(self, repo: str, number: int, *, events: tuple[str, ...] = ("labeled",)) -> IssueEvent | None:
         pages = self._pages(repo, IssueEventPages, f"repos/{repo}/issues/{number}/events?per_page=100")
-        return max((event.created_at for page in pages.root for event in page
-                    if event.event == "labeled" and event.label is not None and event.label.name == READY_LABEL), default=None)
+        return max((event for page in pages.root for event in page
+                    if event.event in events and event.label is not None and event.label.name == READY_LABEL),
+                   key=lambda event: (event.created_at, event.id or 0), default=None)
 
     def marked_issues(self, repo: str, marker: str) -> list[int]:
         pages = self._pages(repo, OpenIssuePages, f"repos/{repo}/issues?state=all&per_page=100")

@@ -13,7 +13,8 @@ from foreman.lanes import LanePlan
 from foreman.redaction import redact
 from foreman.slices import batch
 from foreman.github import DOING_LABEL, DONE_LABEL, NEEDS_ANSWER_LABEL, RUN_LABELS, STOPPED_LABEL, Forge, owned_comments, run_label
-from foreman.outcomes import HALTS, PAUSES, Halt
+from foreman.outcomes import HALTS, PAUSES, Halt, ready_step
+from foreman.readiness import MergeState, Observation
 from foreman.stage_output import HumanPrompt
 from foreman.state import DeliveryResult, DeliveryState
 
@@ -60,25 +61,118 @@ def not_continued(failed: str, answer: str, refused_app: bool, held: Literal["ha
     return Status(current.label, f"{report}\n\n{current.text}", current.facts, current.report)
 
 
-def status_of(result: DeliveryResult, stage: str | None, prompt: HumanPrompt | None) -> Status | None:
+WORKER_STEPS = frozenset({
+    "triage.route", "research.answer", "spec.draft", "spec.check", "implement.tests", "implement.edit",
+    "verify.drive", "review.inspect", "implement.lane_wave",
+})
+PREPARE_EFFECT = "Prepare reconciles the candidate before any worker call. Later repair calls use the remaining run budget."
+LOCAL_EFFECT = "This step calls no worker."
+
+
+def ready_action(result: DeliveryResult, code: Halt, step: str) -> str:
+    effect = (PREPARE_EFFECT if step == "implement.prepare" else
+              "This step can call a worker after its checks pass and while the run has budget left."
+              if step in WORKER_STEPS else LOCAL_EFFECT)
+    named = f"`{step}`"
+    match code:
+        case Halt.spec_cap:
+            return ("Add Ready to start again at `spec.draft` with a fresh plan revision allowance. "
+                    "The draft calls a worker if the run has budget left. Foreman keeps every rejected plan digest.")
+        case Halt.failed_check_cap:
+            followup = {
+                "implement.edit": "The repair calls a worker if the checkout reconciles and the run has budget left.",
+                "implement.tests": "The acceptance-test writer can run if the checkout reconciles and the run has budget left.",
+            }.get(step, PREPARE_EFFECT)
+            return f"Add Ready to retry {named} with the saved failure evidence and a fresh failed-check allowance. {followup}"
+        case Halt.review_cap:
+            return ("Add Ready to run `review.route` with a fresh review round allowance. "
+                    "It sends the posted findings back to Implement without calling a reviewer. "
+                    "The builder repair uses the remaining run budget.")
+        case Halt.skill_missing:
+            if not result["run"].base_sha:
+                return ("Restore the required skill, then remove and add Ready to retry admission at `triage.admit`. "
+                        "Foreman checks the configured skill pins before it calls a worker.")
+            return (f"Add Ready to retry {named} with the saved skill version. Foreman checks the skill before it sends a worker call. "
+                    "If the skill is still missing, the retry stops here without a paid call.")
+        case Halt.missing_slice:
+            return ("Fix the issue's slice, then remove and add Ready. "
+                    "`triage.admit` rereads the issue and validates the slice without calling a worker.")
+        case Halt.model_dependency_missing:
+            return (f"Add Ready to retry {named}. Dispatch checks the installed model policy and the run's saved model evidence "
+                    "before it sends a worker call. If the dependency is still missing, the retry stops without a paid call.")
+        case Halt.publication_model_missing:
+            return (f"Add Ready to retry {named}. Foreman checks the saved builder model before publication without calling a worker. "
+                    "If the record still lacks the model, fix the cause, post `foreman stop`, wait for Done, then add Ready to start a new run.")
+        case Halt.merged_unreviewed:
+            merge = result.get("merge", MergeState())
+            number = f" #{Observation.model_validate(merge.observation).pr.number}" if merge.observation else ""
+            return (f"Adding Ready rereads PR{number} without calling a worker. The merge is final and this run stays Stopped. "
+                    f"A person must review the merged head {merge.observed_head} and decide whether to revert it.")
+        case Halt.not_ready:
+            return ("Fix the requirement above, then remove and add Ready. "
+                    "Foreman checks admission again before it calls any worker.")
+        case Halt.worker_unavailable:
+            return (f"Once a qualified worker is available, add Ready to retry {named}. "
+                    "Dispatch can make the blocked call under the remaining run budget.")
+        case Halt.invalid_output:
+            if step in WORKER_STEPS:
+                effect = "A worker call gets its one repair turn and uses the remaining run budget."
+            return f"Add Ready to retry {named}. {effect}"
+        case Halt.dirty_worktree:
+            return f"Restore the expected checkout, then add Ready to retry {named}. {effect}"
+        case Halt.env_unavailable:
+            return f"Fix the reported setup problem, then add Ready to retry {named}. {effect}"
+        case Halt.git_failed:
+            return f"Fix the reported Git or GitHub failure, then add Ready to retry {named}. {effect}"
+        case Halt.review_not_posted:
+            return ("Add Ready to retry `review.post`. Foreman checks the head and the posting marker before it posts "
+                    f"the saved review. {LOCAL_EFFECT}")
+        case Halt.merge_held:
+            return "Clear the repository hold, then add Ready to retry `merge.arm`. This step rereads GitHub and calls no worker."
+        case Halt.merge_not_armed | Halt.readiness_unavailable:
+            return f"Add Ready to retry {named}. Foreman checks the saved PR and its current readiness. {LOCAL_EFFECT}"
+        case Halt.budget_exceeded:
+            start = result.get("start")
+            if start and batch(result) and reservation_with_known_charges(
+                    start.max_tokens, start.max_budget_usd, result.get("attempts", [])[start.budget_attempt_offset:],
+                    result.get("halt_detail", "")):
+                return f"Add Ready to the parent issue to start the next budget run at {named}. Dispatch can then make the blocked paid call."
+            return (f"Raise each blocking cap named below, then add Ready to retry {named}. "
+                    "Dispatch can make the blocked paid call when enough allowance remains.")
+        case Halt.publish_failed | Halt.publication_unreconciled:
+            return f"Add Ready to retry {named}. Foreman checks for the existing write before it attempts another. {LOCAL_EFFECT}"
+        case Halt.implementation_rejected:
+            return f"Resolve the reported candidate problem, then add Ready to retry {named}. {effect}"
+        case Halt.base_check_failed:
+            return "Fix the failing base check, then add Ready to retry `implement.prepare`. Prepare reruns the check without calling a worker."
+        case Halt.base_protected_changed:
+            return ""
+        case Halt.production_unconfirmed:
+            return ("Add Ready to retry `merge.confirm`. Foreman reruns the production check for the saved merge without calling a worker.")
+        case Halt.criterion_unverified:
+            return ("After fixing a cause outside the pinned inputs, add Ready to retry `verify.drive`. "
+                    "It can call the verifier under the remaining run budget. If the fix changes the pinned skill, contract, or plan proof, "
+                    "post `foreman stop`, wait for Done, then add Ready to admit a new run.")
+
+
+def status_of(result: DeliveryResult, stage: str | None, prompt: HumanPrompt | None, *, entry: str = "") -> Status | None:
     """The status a finished invocation leaves on the issue, or None when the issue stays unadmitted."""
     stop, detail = result["stop"], result.get("halt_detail", "")
     if stop in ("", "blocked"):
         return None  # An unfinished invocation keeps the stage's Doing, and an unadmitted issue keeps Ready.
     if (code := result.get("halt")) is not None:
-        policy = HALTS[Halt(code)]
-        start = result.get("start")
-        if code == Halt.budget_exceeded and start and batch(result) and reservation_with_known_charges(
-                start.max_tokens, start.max_budget_usd, result.get("attempts", [])[start.budget_attempt_offset:], detail):
-            step = next(iter(result.get("steps", [])[-1:]), "the current step")
-            return Status(STOPPED_LABEL, f"Foreman halted with {code} before the next paid call at {step}. "
-                          f"Add Ready to the parent issue to start the next budget run.\n\n{detail}")
-        resumable = (policy.recovery == "retry" and code != Halt.base_protected_changed
-                     and (code != Halt.skill_missing or bool(result["run"].base_sha)))
-        retry = " Remove and add Ready to resume at the halted step." if resumable else ""
-        # Before admission Foreman owns no label, so Ready stays for the next start that admits the issue.
+        reason = Halt(code)
+        last = next(iter(result.get("steps", [])[-1:]), "triage.admit")
+        step = entry or ready_step(reason, last, lane=last == "implement.lane_wave")
+        action = ready_action(result, reason, step)
+        if step == "implement.prepare" and (build := result.get("lane_build")) is not None:
+            affected = [f"Lane {lane} at {cursor.next.step}." for lane, cursor in build.cursors.items()
+                        if cursor.halt is not None and cursor.halt.code == reason]
+            detail = "\n".join([*affected, detail])
         label = STOPPED_LABEL if result["run"].base_sha else None
-        return Status(label, f"Foreman halted with {code}. {policy.reason}{retry}\n\n{detail}")
+        summary = f"Foreman halted with {code}. {HALTS[reason].reason}"
+        paragraphs = (summary, detail, action) if reason == Halt.not_ready else (summary, action, detail)
+        return Status(label, "\n\n".join(filter(None, paragraphs)))
     if stop == "needs_human":
         # A pending question carries its reply line. A question saved without one shows its recorded text.
         question, facts = (prompt.question, [prompt.reply] if prompt.revision else []) if prompt else (detail, [])

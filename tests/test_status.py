@@ -61,11 +61,47 @@ class StatusTest(unittest.TestCase):
                 self.assertEqual(admitted.label, STOPPED_LABEL)
                 self.assertIn(f"Foreman halted with {code}. {HALTS[code].reason}", admitted.text)
                 self.assertIn("Synthetic detail.", admitted.text)
-                generic_retry = HALTS[code].recovery == "retry" and code != Halt.base_protected_changed
-                self.assertEqual("Remove and add Ready to resume at the halted step." in admitted.text, generic_retry)
+                if code != Halt.base_protected_changed:
+                    self.assertIn("Ready", admitted.text)
                 self.assertEqual(admitted.facts, [])
                 # Before admission Foreman owns no label.
                 self.assertIsNone(status_of(result(code.value, base="", halt=code.value, halt_detail="Synthetic detail."), "triage", None).label)
+
+    def test_ready_guidance_names_the_resolved_step_and_its_effect(self):
+        cases = (
+            (Halt.spec_cap, "spec.validate", True, "spec.draft", "fresh plan revision allowance"),
+            (Halt.failed_check_cap, "implement.mutate", True, "implement.edit", "The repair calls a worker"),
+            (Halt.failed_check_cap, "implement.tests", True, "implement.tests", "The acceptance-test writer can run"),
+            (Halt.failed_check_cap, "implement.lane_wave", True, "implement.prepare", "Prepare reconciles the candidate"),
+            (Halt.review_cap, "review.route", True, "review.route", "without calling a reviewer"),
+            (Halt.dirty_worktree, "review.inspect", True, "review.inspect", "This step can call a worker"),
+            (Halt.dirty_worktree, "review.demonstrate", True, "review.demonstrate", "This step calls no worker"),
+            (Halt.skill_missing, "verify.drive", True, "verify.drive", "with the saved skill version"),
+            (Halt.skill_missing, "triage.admit", False, "triage.admit", "checks the configured skill pins"),
+            (Halt.missing_slice, "triage.admit", False, "triage.admit", "validates the slice without calling a worker"),
+            (Halt.model_dependency_missing, "research.answer", True, "research.answer", "installed model policy"),
+            (Halt.publication_model_missing, "implement.commit", True, "implement.commit", "saved builder model before publication"),
+            (Halt.publication_model_missing, "implement.lane_wave", True, "implement.prepare", "saved builder model before publication"),
+            (Halt.git_failed, "verify.post", True, "verify.post", "This step calls no worker"),
+            (Halt.invalid_output, "spec.validate", True, "spec.validate", "This step calls no worker"),
+            (Halt.invalid_output, "spec.draft", True, "spec.draft", "gets its one repair turn"),
+            (Halt.readiness_unavailable, "merge.observe", True, "merge.arm", "current readiness"),
+            (Halt.criterion_unverified, "verify.post", True, "verify.drive", "remaining run budget"),
+            (Halt.budget_exceeded, "implement.edit", True, "implement.edit", "Raise each blocking cap named below"),
+        )
+        for code, halted, admitted, entry, effect in cases:
+            with self.subTest(code=code, halted=halted, admitted=admitted):
+                forge = FakeGitHub()
+                state = result(code, base=("b" * 40 if admitted else ""), halt=code, steps=[halted], halt_detail="Saved evidence.")
+                shown = status_of(state, None, None)
+                self.assertEqual(shown.label, STOPPED_LABEL if admitted else None)
+                self.assertIn(f"`{entry}`", shown.text)
+                self.assertIn(effect, shown.text)
+                self.assertLess(shown.text.index(effect), shown.text.index("Saved evidence."))
+                write_status(forge, "Example/Engine", 8, shown)
+                write_status(forge, "Example/Engine", 8, shown)
+                self.assertEqual(forge.status["Example/Engine", 8].count(STATUS_MARKER), 1)
+                self.assertEqual(len(forge.status_writes), 1)
 
     def test_outcomes_carry_their_links(self):
         evidence = "https://github.com/Example/Engine/pull/12#issuecomment-91"
@@ -132,6 +168,8 @@ class StatusTest(unittest.TestCase):
                 result = {"permission": "write", "role_name": "write"}
             elif "/rules/branches/" in endpoint:
                 result = [{"type": "merge_queue", "parameters": {"merge_method": "SQUASH"}}]
+            elif endpoint.startswith("repos/Example/Engine/issues/8/events?"):
+                result = [[{"id": 1, "event": "labeled", "created_at": "2026-11-21T09:00:00Z", "label": {"name": "Ready"}}]]
             elif endpoint.endswith("/dependencies/blocked_by"):
                 result = [[]]
             else:
@@ -387,6 +425,8 @@ class RunReportTest(WakeTest):
         shown = self.github.status["Example/Engine", 8]
         self.assertTrue(shown.startswith("Foreman did not resume this run (not_ready)."), shown)
         self.assertNotIn("Run report", shown)
+        self.assertIn("before it resumes at `implement.prepare`", shown)
+        self.assertIn("Fix the reported setup problem, then add Ready", shown)
         del self.github.settings["FOREMAN_MAX_BUDGET_USD"]
         self.assertEqual(self.walk([BUILT, APPROVE])["stop"], "merged")
         self.assertIn("Run report", self.github.status["Example/Engine", 8])

@@ -59,50 +59,60 @@ def stopped(reason: Halt, detail: str) -> "DeliveryUpdate":
 @dataclass(frozen=True)
 class Policy:
     reason: str
-    recovery: Literal["terminal", "retry"]
 
 
 HALTS: Final[Mapping[Halt, Policy]] = {
-    Halt.invalid_output: Policy("The step's answer was not in the required format.", "retry"),
-    Halt.failed_check_cap: Policy("The checks still fail at the failed-check cap.", "terminal"),
-    Halt.review_cap: Policy("Review still blocks at the attempt cap.", "terminal"),
-    Halt.spec_cap: Policy("The slice plan still fails at the attempt cap.", "terminal"),
-    Halt.dirty_worktree: Policy("The workspace does not match the expected clean tree.", "retry"),
-    Halt.missing_slice: Policy("The issue has no loadable slice.", "terminal"),
-    Halt.review_not_posted: Policy("The accepted review could not be posted.", "retry"),
-    Halt.git_failed: Policy("A Git or GitHub operation failed.", "retry"),
-    Halt.skill_missing: Policy("A required instruction file is unavailable at the selected version.", "retry"),
-    Halt.merge_held: Policy("Repository policy holds merge arming.", "retry"),
-    Halt.merge_not_armed: Policy("Auto-merge is not switched on for the reviewed version.", "retry"),
-    Halt.readiness_unavailable: Policy("Merge readiness cannot be established.", "retry"),
-    Halt.merged_unreviewed: Policy("GitHub merged the pull request at a head Foreman did not review.", "terminal"),
+    Halt.invalid_output: Policy("The step's answer was not in the required format."),
+    Halt.failed_check_cap: Policy("The checks still fail at the failed-check cap."),
+    Halt.review_cap: Policy("Review still blocks at the attempt cap."),
+    Halt.spec_cap: Policy("The slice plan still fails at the attempt cap."),
+    Halt.dirty_worktree: Policy("The workspace does not match the expected clean tree."),
+    Halt.missing_slice: Policy("The issue has no loadable slice."),
+    Halt.review_not_posted: Policy("The accepted review could not be posted."),
+    Halt.git_failed: Policy("A Git or GitHub operation failed."),
+    Halt.skill_missing: Policy("A required instruction file is unavailable at the selected version."),
+    Halt.merge_held: Policy("Repository policy holds merge arming."),
+    Halt.merge_not_armed: Policy("Auto-merge is not switched on for the reviewed version."),
+    Halt.readiness_unavailable: Policy("Merge readiness cannot be established."),
+    Halt.merged_unreviewed: Policy("GitHub merged the pull request without the required review or authorization."),
     Halt.budget_exceeded: Policy(
-        "The run reached its token or dollar budget. Raise the FOREMAN_MAX_TOKENS or FOREMAN_MAX_BUDGET_USD variable before resuming.",
-        "retry"),
-    Halt.worker_unavailable: Policy("No qualified model for this call has quota or an installed CLI.", "retry"),
-    Halt.env_unavailable: Policy("The attempt container is unavailable.", "retry"),
-    Halt.publish_failed: Policy("The branch or pull request could not be published.", "retry"),
-    Halt.implementation_rejected: Policy("The code changes did not match what the step reported.", "retry"),
-    Halt.publication_unreconciled: Policy("A push or pull request write may have landed and GitHub could not confirm it.", "retry"),
+        "The run reached its token or dollar budget."),
+    Halt.worker_unavailable: Policy("No qualified model for this call has quota or an installed CLI."),
+    Halt.env_unavailable: Policy("The attempt container is unavailable."),
+    Halt.publish_failed: Policy("The branch or pull request could not be published."),
+    Halt.implementation_rejected: Policy("The code changes did not match what the step reported."),
+    Halt.publication_unreconciled: Policy("A push or pull request write may have landed and GitHub could not confirm it."),
     Halt.model_dependency_missing: Policy(
-        "This step needs a model from an earlier step that never ran. Fix models.toml.", "terminal"),
+        "The model policy cannot select a model for this call."),
     Halt.publication_model_missing: Policy(
-        "No model was recorded for the build step, so the commit cannot credit it. Fix models.toml.", "terminal"),
-    Halt.not_ready: Policy("The target repository is not ready for Foreman.", "terminal"),
+        "The accepted build has no recorded model for publication."),
+    Halt.not_ready: Policy("The target repository is not ready for Foreman."),
     Halt.base_check_failed: Policy(
-        "The repository's check fails at the base, so the candidate has nothing passing to be compared with. Fix the base branch.",
-        "retry"),
-    Halt.base_protected_changed: Policy("Prepare could not merge the base head.", "retry"),
+        "The repository's check fails at the base, so the candidate has nothing passing to be compared with."),
+    Halt.base_protected_changed: Policy("Prepare could not merge the base head."),
     Halt.production_unconfirmed: Policy(
-        "The production check did not confirm the merge commit. Foreman filed no revert.", "retry"),
-    Halt.criterion_unverified: Policy(
-        "Verify could not prove a drivable criterion. If the fix changes the verify skill, the contract, or the plan's proof, "
-        "post a foreman stop comment, which ends this run cancelled and closes its pull request. Once the issue shows the Done "
-        "label, add Ready, which admits a new run on the current base. For a cause outside those files, fix it first.", "retry"),
+        "The production check did not confirm the merge commit. Foreman filed no revert."),
+    Halt.criterion_unverified: Policy("Verify could not prove a drivable criterion."),
 }
 
-RESUMABLE_HALTS = frozenset(code for code, row in HALTS.items() if row.recovery != "terminal")
+RESUMABLE_HALTS = frozenset(Halt) - {Halt.not_ready, Halt.merged_unreviewed}
+ReadyAction = Literal["fresh", "resume", "readback"]
+
+
+def ready_step(reason: Halt, halted_step: str, *, lane: bool = False) -> str:
+    """The graph entry for Ready, including the reconciliation of a saved halt."""
+    if lane:
+        return "implement.prepare"
+    if reason == Halt.spec_cap:
+        return "spec.draft"
+    if reason == Halt.failed_check_cap and halted_step == "implement.mutate":
+        return "implement.edit"
+    if reason == Halt.criterion_unverified:
+        return "verify.drive"
+    if reason != Halt.merged_unreviewed and halted_step == "merge.observe":
+        return "merge.arm"
+    return halted_step
 
 
 def exit_code(code: str | None) -> int:
-    return 1 if code is None or HALTS[Halt(code)].recovery == "terminal" else 75
+    return 75 if code is not None and Halt(code) in RESUMABLE_HALTS else 1
