@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import httpx
 from cryptography.hazmat.primitives import serialization
@@ -123,7 +123,9 @@ class StartTest(unittest.TestCase):
         self.assertEqual((start.max_tokens, start.max_budget_usd), (900000, "3"))
         calls = self.worker_calls
         # A repeated delivery for a finished run is a no-op.
-        self.assertEqual(self.start(variables)[:2], (0, f"already started {THREAD}\n"))
+        with patch.object(self.forge, "load_issue") as read:
+            self.assertEqual(self.start(variables)[:2], (0, f"already started {THREAD}\n"))
+        read.assert_not_called()
         self.assertEqual(self.worker_calls, calls)
 
     def test_a_started_run_resumes_and_run_takes_no_check_option(self):
@@ -269,10 +271,71 @@ class StartTest(unittest.TestCase):
             self.assertEqual(self.start({})[0], 1)
         self.assertEqual(len(self.forge.status_writes), 1)
 
-    def test_a_stale_delivery_without_ready_is_not_commented(self):
+    def assert_start_only_reads_ready(self, *, code=0):
+        with patch.object(self, "forge", MagicMock(spec=FakeGitHub, wraps=self.forge)) as forge:
+            result = self.start(None)
+        self.assertEqual(result[0], code, result)
+        self.assertEqual(forge.mock_calls, [call.load_issue("Example/Engine", 8, retry=False)])
+        return result[1:]
+
+    def test_tr23_new_issue_without_ready_starts_nothing(self):
         self.forge = FakeGitHub(["slice"])
-        self.start({})
-        self.assertEqual((self.forge.status, self.forge.label_calls, self.worker_calls), ({}, [], 0))
+        self.assertEqual(self.assert_start_only_reads_ready(), (f"not requested {THREAD}\n", ""))
+        self.assertEqual(self.worker_calls, 0)
+        self.assertFalse(self.store.exists())
+
+    def test_tr23_halted_run_without_ready_stays_halted(self):
+        code, out, err = self.start({**SETTINGS, "FOREMAN_MAX_TOKENS": "1"}, [{"triage": "plan"}])
+        self.assertEqual(code, 75, out + err)
+        self.assertIn("budget_exceeded", out)
+        self.forge.ready_again(8)
+        code, out, err = self.start({**SETTINGS, "FOREMAN_MAX_TOKENS": "1"})
+        self.assertEqual(code, 75, out + err)
+        self.assertIn("budget_exceeded", out)
+        before, calls = self.store.read_bytes(), self.worker_calls
+        self.assertEqual(self.assert_start_only_reads_ready(), (f"not requested {THREAD}\n", ""))
+        self.assertEqual((self.store.read_bytes(), self.worker_calls), (before, calls))
+
+    def test_tr23_cancelled_run_without_ready_keeps_its_checkpoint(self):
+        self.forge.ruling("foreman stop")
+        code, out, err = self.start()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("done cancelled", out)
+        before = self.store.read_bytes()
+        self.assertEqual(self.assert_start_only_reads_ready(), (f"not requested {THREAD}\n", ""))
+        self.assertEqual((self.store.read_bytes(), self.worker_calls), (before, 0))
+
+    def test_tr23_unavailable_ready_read_exits_without_a_report(self):
+        for error in ("Resource not accessible by integration (HTTP 403)", "Server Error (HTTP 502)"):
+            with self.subTest(error=error):
+                read, requests = self.github_answers("load_issue", f"gh: {error}")
+                with read, patch("foreman.github_http.sleep") as retry_wait:
+                    out, err = self.assert_start_only_reads_ready(code=1)
+                self.assertEqual(out, "")
+                self.assertIn(error.partition(" (HTTP ")[1].rstrip(")"), err)
+                self.assertEqual((requests, self.worker_calls), ([("Example/Engine", 8)], 0))
+                retry_wait.assert_not_called()
+                self.assertFalse(self.store.exists())
+
+    def test_start_reports_doctor_failure_after_its_one_ready_read(self):
+        for missing in (None, "gh: Server Error (HTTP 502)"):
+            with self.subTest(missing=missing):
+                self.forge = FakeGitHub()
+                failure, _ = self.github_answers("has_label", missing) if missing else (
+                    patch.object(self.forge, "has_label", return_value=False), None)
+
+                def issue(repo, number, *, retry=True):
+                    live = load(repo, number)
+                    self.forge.labels.remove("Ready")
+                    return live
+
+                load = self.forge.load_issue
+                with failure, patch.object(self.forge, "load_issue", side_effect=issue) as read:
+                    code, out, err = self.start(None)
+                read.assert_called_once_with("Example/Engine", 8, retry=False)
+                self.assertEqual(code, 75 if missing else 1, out + err)
+                self.assertIn("git_failed" if missing else "not_ready", self.forge.status["Example/Engine", 8])
+                self.assertEqual((self.forge.label_calls, self.worker_calls), ([], 0))
 
     def test_a_duplicate_ready_gives_one_checkpoint_and_the_issue_shows_doing(self):
         self.forge.queue_merges = False
@@ -566,8 +629,10 @@ class InterruptedRunTest(WakeTest):
         self.github.ready_again(8)
         self.assertEqual(self.deliver("issues", READY), "start Example/Engine#8")
         builds = self.builds()
+        skills = MagicMock(side_effect=SkillMissing(self.pin))
         with patch("foreman.runner.repository", wraps=repository) as doctor:
-            _, _, resumed = self.start()
+            _, _, resumed = self.start(skills=skills)
+        skills.assert_not_called()
         self.assertEqual((doctor.call_count, builds), (1, []))
         self.assertEqual(resumed["start"], StartSettings(human_login="someone-else", max_tokens=DEFAULT_TOKEN_CAP, max_budget_usd="3"))
         self.github.settings["FOREMAN_HUMAN_LOGIN"] = "fixture-owner"
@@ -741,7 +806,6 @@ class InterruptedRunTest(WakeTest):
             "not_ready": (patch.dict(self.github.settings, {"FOREMAN_HUMAN_LOGIN": ""}), None),
             "git_failed": (patch.object(self.github, "variables", side_effect=ForgeError("GitHub is down.", 502)), None),
             "origin": (patch.object(FakeWorkspace, "validate_origin", side_effect=WorkspaceError("origin moved")), None),
-            "skill_missing": (contextlib.nullcontext(), MagicMock(side_effect=SkillMissing(self.pin))),
         }
         for name, (refusal, skills) in refusals.items():
             with self.subTest(refusal=name):
@@ -753,6 +817,27 @@ class InterruptedRunTest(WakeTest):
         self.github.ready_again(8)
         _, _, merged = self.start([{"implementation": "built"}, APPROVE])
         self.assertEqual((merged["stop"], merged["start"].max_tokens), ("merged", 990000000), merged.get("halt_detail"))
+
+    def test_interrupted_resume_charges_the_cut_off_call_before_skills_export(self):
+        self.killed_in_repair()
+        before = saved_run(self.checkpoint, THREAD).result["attempts"]
+        journal = self.saved()[1]
+        skills = MagicMock(side_effect=SkillMissing(self.pin))
+        self.github.settings.update(RAISED)
+        self.github.ready_again(8)
+        _, _, halted = self.start(skills=skills)
+        self.assertEqual(halted["stop"], "skill_missing")
+        self.assertEqual(halted["start"].max_tokens, int(RAISED["FOREMAN_MAX_TOKENS"]))
+        self.assertEqual(halted["attempts"][:-1], before)
+        cut_off = halted["attempts"][-1]
+        self.assertEqual((cut_off["outcome"], cut_off["work_charge"]), ("interrupted", DEFAULT_TOKEN_CAP - work_tokens(before)))
+        self.assertEqual(self.saved()[1], journal)
+        skills.assert_called_once()
+
+        self.github.ready_again(8)
+        _, _, merged = self.start([{"implementation": "built"}, APPROVE])
+        self.assertEqual(merged["stop"], "merged")
+        self.assertEqual([row for row in merged["attempts"] if row["outcome"] == "interrupted"], [cut_off])
 
     def test_after_an_interrupted_resume_under_raised_caps_a_gate_answer_is_admitted_under_them(self):
         """The call made again asks a question. The answer, from the login the start read, wakes the run, and its call is
@@ -789,23 +874,44 @@ class InterruptedRunTest(WakeTest):
         made = [attempt["outcome"] for attempt in stopped["attempts"] if attempt["attempt_id"] == killed[0]]
         self.assertEqual((len(builds), made, stopped["stop"], stopped["start"].max_tokens), (1, ["ran"], "budget_exceeded", 1))
 
-    def test_ready_resumes_a_run_killed_before_its_reserved_call_was_sent_and_makes_the_call_once(self):
-        """A run killed after dispatch saved the repair's reservation and before the call was sent spent nothing on it. Ready
-        resumes it at that call, which is made and charged once, and the run merges."""
-        send, killed = AttemptJournal.send, []
+    def test_ready_keeps_a_never_sent_repair_turn_when_its_skills_export_fails(self):
+        send, reply = AttemptJournal.send, FakeWorkspace.reply
+        killed = []
+        invalid = {"implementation": 7}
+        invalid_returned = False
+
+        def observe(workspace, args, output):
+            nonlocal invalid_returned
+            invalid_returned |= output is invalid
+            return reply(workspace, args, output)
 
         def kill(journal, attempt_id):
-            if len(self.github.reviews) == 1 and not killed:
+            if invalid_returned and not killed:
                 killed.append(attempt_id)
                 raise KeyboardInterrupt("Foreman's process was killed.")
             return send(journal, attempt_id)
-        with patch.object(AttemptJournal, "send", kill), self.assertRaises(KeyboardInterrupt):
-            self.walk([{"triage": "plan"}, {"implementation": "built"}, {**APPROVE, "findings": [FINDING]}])
+
+        with (patch.object(FakeWorkspace, "reply", observe), patch.object(AttemptJournal, "send", kill),
+              self.assertRaises(KeyboardInterrupt)):
+            self.walk([{"triage": "plan"}, {"implementation": "built"}, {**APPROVE, "findings": [FINDING]}, invalid])
         self.assertTrue(ready_resumes(self.checkpoint, THREAD))
+        before = self.saved()[1]
+        self.assertIn((killed[0], None), before)
+
         self.github.ready_again(8)
+        _, _, halted = self.start(skills=MagicMock(side_effect=SkillMissing(self.pin)))
+        self.assertEqual(halted["stop"], "skill_missing")
+        self.assertEqual(self.saved()[1], before)
+        self.assertNotIn(killed[0], [row["attempt_id"] for row in halted["attempts"]])
+
+        self.github.ready_again(8)
+        builds = self.builds()
         _, _, merged = self.start([{"implementation": "built"}, APPROVE])
         made = [(attempt["stage"], attempt["outcome"]) for attempt in merged["attempts"] if attempt["attempt_id"] == killed[0]]
         self.assertEqual((merged["stop"], made), ("merged", [("implement", "ran")]))
+        (args, _, _), = builds
+        self.assertFalse(fresh(args))
+        self.assertNotIn("Delivery state:", args[-1])
 
     def test_a_never_sent_call_whose_checkout_changed_stops_dirty_worktree_until_it_is_restored(self):
         """No worker of this run wrote after the reservation was saved, so edits found then are not the run's. Ready stops

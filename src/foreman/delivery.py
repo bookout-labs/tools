@@ -3,6 +3,7 @@
 from uuid import uuid4
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from functools import cache
 from pathlib import Path
 from typing import Protocol
 
@@ -111,13 +112,23 @@ def compile_delivery(
     checkpointer: BaseCheckpointSaver[str] | None = None,
     resumed_step: StepResume | None = None,
     slice_count: int = 1,
+    admitting: bool = False,
 ) -> CompiledStateGraph[DeliveryState, LiveRun, DeliveryGraphState, DeliveryResult]:
     missing = [name for name in MODEL_STAGES if name not in config.nodes]
     if missing:
         raise ValueError(f"delivery config is missing {', '.join(missing)}")
-    methods_root = run.skills(config.pstack, config.matt_skills, scratch) if scratch is not None else None
-    if methods_root is not None:
-        run.workspace.skill_mounts = (methods_root, PACKAGE_SKILLS)
+    @cache
+    def export() -> Path:
+        assert scratch is not None
+        return run.skills(config.pstack, config.matt_skills, scratch)
+
+    if scratch is not None:
+        # Prepare the read-only bind mount before any step can create a container.
+        mount = (scratch / "skills").resolve()
+        mount.mkdir(parents=True, exist_ok=True)
+        run.workspace.skill_mounts = (mount, PACKAGE_SKILLS)
+        if admitting:
+            export()
     prompts = {name: stage_text(name) for name in (*MODEL_STAGES, "spec_check", "implement_tests")}
 
     def with_run_id(state: DeliveryState) -> DeliveryState:
@@ -129,15 +140,24 @@ def compile_delivery(
         def prepare_plan() -> DispatchPlanRecord:
             models = STAGES[name].models(name, state, config)
             prepared = STAGES[name].prepare(state, workspace, run.forge)
-            methods_text, methods, read_roots = stage_methods(name, state, methods_root, workspace) if methods_root is not None else ("", [], [])
             # Related checkouts are read-only. The trace dispatch narrows the plan to its pinned inputs.
-            read_roots += [*(str(root) for root in prepared.read_roots), *(related.checkout for related in state.get("related", []))]
+            read_roots = [*(str(root) for root in prepared.read_roots), *(related.checkout for related in state.get("related", []))]
             instruction = prompts.get(name) or stage_text(name)
-            if methods_text:
-                instruction += f"\n\nApply the methods listed below. Do not start subagents.\n\n{methods_text}"
             return DispatchPlan(models=[model.name for model in models], instruction=instruction + prepared.instruction,
-                                methods=methods, read_roots=read_roots, target=prepared.target,
+                                methods=[], read_roots=read_roots, target=prepared.target,
                                 scope=prepared.scope.record() if prepared.scope else None).record()
+
+        def with_skills(plan: DispatchPlanRecord) -> DispatchPlanRecord:
+            root = export() if any(rule.skill.kind in {"skill", "leaf_prompt"} and rule.applies(state)
+                                   for rule in STAGES[name].skills) else None
+            methods_text, methods, read_roots = stage_methods(name, state, root, workspace)
+            instruction = plan["instruction"]
+            if methods_text:
+                prompt = prompts.get(name) or stage_text(name)
+                instruction = (f"{prompt}\n\nApply the methods listed below. Do not start subagents.\n\n"
+                               f"{methods_text}{instruction.removeprefix(prompt)}")
+            return {**plan, "instruction": instruction, "methods": methods,
+                    "read_roots": [*read_roots, *plan.get("read_roots", [])]}
 
         def validate(plan: DispatchPlanRecord, model: str, output: dict[str, object]) -> None:
             try:
@@ -148,7 +168,7 @@ def compile_delivery(
         assert run.start is not None
         return DispatchRun(handler, workspace, run.journal, config.pstack.commit,
                            name == "implement" or (name == "implement_tests" and isinstance(workspace, LaneWorkspace)), prepare_plan, validate,
-                           run.start, owned)
+                           run.start, owned, with_skills if scratch is not None else None)
 
     def answer(name: DispatchStage, state: DeliveryState, model: str | None, output: dict[str, object],
                attempt: AttemptRecord | None = None, *, workspace: Workspace = run.workspace) -> DeliveryUpdate:
@@ -304,7 +324,7 @@ def run_delivery(
         saver = InMemorySaver(serde=checkpoint_serializer())
         dispatcher = dry.builder(dispatcher)
         graph = compile_delivery(dispatcher, config, run=LiveRun(forge=dry, workspace=dry, skills=skills, start=state["start"]),
-                                 scratch=scratch, checkpointer=saver)
+                                 scratch=scratch, checkpointer=saver, admitting=True)
     except SkillMissing as exc:
         return read_delivery_state({**state, **halted(Halt.skill_missing, str(exc)), "stop": exc.halt, "steps": ["triage.admit"],
                                     "skill_reason": exc.reason})
