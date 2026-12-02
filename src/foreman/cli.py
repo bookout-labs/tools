@@ -495,6 +495,8 @@ def started_by(answer: Accepted, forge: Forge, store: Path) -> list[str]:
 
 def run_exit_code(result: DeliveryResult) -> int:
     stop = result.get("stop")
+    if stop == Halt.skill_missing and not result["run"].base_sha:
+        return 1
     if stop == "needs_human":
         return 3
     if stop in PAUSES:

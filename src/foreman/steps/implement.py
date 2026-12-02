@@ -32,6 +32,8 @@ VERDICTS = {"edit": ({"pass": "checked", "weakened": "checks_weakened"}, "check_
             "mutate": ({"survived": "mutation_survived"}, "mutations_caught")}
 def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     if (stop := human_stop(state, run)).get("stop"):
+        if stop.get("stop") == "cancelled" and (build := state.get("lane_build")) is not None and build.wave:
+            stop["lane_build"] = build.model_copy(update={"wave": []})
         return stop
     work, checks, target = state.get("work", WorkState()), state["checks"], state["run"]
     if checks.verify_failures >= run.max_rounds:

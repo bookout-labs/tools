@@ -80,9 +80,9 @@ def export_skills(pin: SkillPin, matt_skills: SkillPin, scratch: Path) -> Path:
     for name, source in pins.items():
         checkout, archive = scratch / f"{name}-source", scratch / f"{name}.tar"
         destination = root if name == "pstack" else root / name
-        checkout.mkdir()
-        destination.mkdir()
         try:
+            checkout.mkdir()
+            destination.mkdir(exist_ok=True)
             git(checkout, "init", "--quiet")
             git(checkout, "fetch", "--quiet", "--no-tags", "--depth=1", "--", source.repository, source.commit)
             git(checkout, "archive", "--format=tar", f"--output={archive.resolve()}", f"FETCH_HEAD:{source.directory}")
@@ -91,7 +91,8 @@ def export_skills(pin: SkillPin, matt_skills: SkillPin, scratch: Path) -> Path:
         except (OSError, subprocess.CalledProcessError, tarfile.TarError) as exc:
             raise SkillMissing(source, source=name) from exc
 
-    for rule in (rule for stage in STAGES.values() for rule in stage.skills if rule.skill.kind != "target_skill"):
+    for rule in (rule for stage in STAGES.values() for rule in stage.skills
+                 if rule.skill.kind in {"skill", "leaf_prompt"}):
         method = rule.skill
         pin, name = pins[method.repository], method.path
         try:
@@ -138,7 +139,7 @@ def target_skills(workspace: str, path: str) -> list[Path]:
     return list(found.values())
 
 
-def stage_methods(stage: str, state: "DeliveryState", root: Path, workspace: Workspace) -> tuple[str, list[str], list[str]]:
+def stage_methods(stage: str, state: "DeliveryState", root: Path | None, workspace: Workspace) -> tuple[str, list[str], list[str]]:
     from foreman.stages import STAGES, VERIFY_SKILL
 
     instructions: list[str] = []
@@ -170,8 +171,10 @@ def stage_methods(stage: str, state: "DeliveryState", root: Path, workspace: Wor
                 methods.append(found.relative_to(checkout).as_posix())
                 instructions.append(f"Read {found} in full and follow it to verify the change.")
             continue
-        path = method.source(root)
-        read_root = str((PACKAGE_SKILLS if method.kind == "repository_skill" else root).resolve())
+        directory = PACKAGE_SKILLS if method.kind == "repository_skill" else root
+        assert directory is not None
+        path = method.source(directory)
+        read_root = str(directory.resolve())
         if read_root not in roots:
             roots.append(read_root)
         methods.append(method.path)

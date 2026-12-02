@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from functools import cached_property
 import operator
-from typing import Annotated, NotRequired, Protocol, TypedDict
+from typing import Annotated, Protocol, TypedDict
 from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
@@ -22,7 +22,8 @@ from foreman.finding import reported_findings, weighing_prompt
 from foreman.github import ForgeError, ReviewMoved
 from foreman.outcomes import Halt
 from foreman.redaction import redact
-from foreman.stage_output import (Attempt, AttemptRecord, AttemptUsage, DispatchContinuation, DispatchPlanRecord,
+from foreman.skill_rules import SkillMissing
+from foreman.stage_output import (Attempt, AttemptRecord, AttemptUsage, DispatchContinuation, DispatchPlanRecord, DispatchResume,
                                   Reservation, spec_digest)
 from foreman.state import DeliveryState, StartSettings
 from foreman.stages import STAGES
@@ -35,7 +36,7 @@ class Handler(Protocol):
     def __call__(self, node: str, model: ModelSpec | None, state: DeliveryState, instruction: str, /) -> Outcome: ...
 
 
-class DispatchInput(DispatchContinuation):
+class DispatchInput(DispatchResume):
     caller: DeliveryState
     stage: str
 
@@ -49,7 +50,7 @@ class DispatchResult(DispatchContinuation, total=False):
 
 
 class DispatchState(DispatchInput, DispatchResult):
-    reservation: NotRequired[Reservation | None]
+    pass
 
 
 class DispatchUpdate(DispatchResult, total=False):
@@ -79,10 +80,15 @@ class DispatchRun:
     validate: Callable[[DispatchPlanRecord, str, dict[str, object]], None]  # The stage's schema and own checks of an answer.
     start: StartSettings  # The login and caps of the run's start, for every call, in-flight or new.
     owned: str = ""
+    with_skills: Callable[[DispatchPlanRecord], DispatchPlanRecord] | None = None
 
     @cached_property
     def plan(self) -> DispatchPlanRecord:
         return self.prepare()
+
+    @cached_property
+    def worker_plan(self) -> DispatchPlanRecord:
+        return self.with_skills(self.plan) if self.with_skills is not None else self.plan
 
     def fingerprint(self, tree: WorktreeState | None = None) -> str:
         if not self.edits:
@@ -107,13 +113,13 @@ class DispatchRun:
         """Resume a follow-up or the builder's conversation on its saved checkout (D5)."""
         if (turn := state.get("followup")) and turn["session"]:
             answer = turn["answer"]
-            plan: DispatchPlanRecord = {**self.plan, "resume": turn["session"]}
+            plan: DispatchPlanRecord = {**self.worker_plan, "resume": turn["session"]}
             return ({**plan, "repair": answer} if isinstance(answer, str) else
                     {**plan, "weigh": weighing_prompt(reported_findings(state["stage"], answer))})
         if (self.edits and turn is None and all(attempt["outcome"] != "interrupted" for attempt in state.get("attempts", []))
                 and (saved := state["caller"].get("builder_session")) and (saved["model"], saved["fingerprint"]) == (model.name, reservation["fingerprint"])):
-            return {**self.plan, "resume": saved["session"]}
-        return {**self.plan}
+            return {**self.worker_plan, "resume": saved["session"]}
+        return self.worker_plan.copy()
 
     def prepare_launch(self, state: DispatchState, reservation: Reservation,
                        model: ModelSpec) -> Callable[[], WorkerResult] | DispatchFailure:
@@ -133,8 +139,8 @@ class DispatchRun:
             return {"halt": Halt.invalid_output, "detail": str(exc)}
         except ReviewMoved:
             raise
-        except (ForgeError, WorkspaceError) as exc:
-            return {"halt": Halt.git_failed, "detail": str(exc)}
+        except (SkillMissing, ForgeError, WorkspaceError) as exc:
+            return {"halt": Halt.skill_missing if isinstance(exc, SkillMissing) else Halt.git_failed, "detail": str(exc)}
         def invoke() -> WorkerResult:
             outcome = self.clean(self.handler(stage, model, worker_state, worker_plan.get("weigh") or worker_plan["instruction"]))
             try:
@@ -182,7 +188,6 @@ class DispatchRun:
             record["detail"] = f"usage_unknown: {state['stage']} {model.name} did not report usage; charged the remaining allowance."
         return record
 
-
     def quote(self, state: DispatchState) -> DispatchQuote | DispatchFailure | None:
         caller, stage = state["caller"], state["stage"]
         attempts = caller.get("attempts", []) + state.get("attempts", [])
@@ -191,6 +196,7 @@ class DispatchRun:
             plan = state.get("plan") or self.plan
             if index >= len(plan["models"]):
                 return None if plan["models"] else {"halt": Halt.model_dependency_missing, "detail": f"No model is configured for {stage}. Fix models.toml."}
+            _ = self.plan  # Validate today's plan before preparing its methods.
             fingerprint = self.fingerprint()
             # A checkout this dispatch or the attempt already owns continues as it is, worker commits included.
             if self.edits and fingerprint not in (saved := {state.get("fingerprint"), self.owned} - {None, ""}):
@@ -210,6 +216,12 @@ class DispatchRun:
             return {"halt": Halt.git_failed, "detail": str(exc)}
         return DispatchQuote(plan, index, fingerprint)
 
+    def skill_quote(self, quote: DispatchQuote) -> DispatchQuote | DispatchFailure:
+        try:
+            return replace(quote, plan={**self.worker_plan, "models": quote.plan["models"],
+                                       "target": quote.plan["target"], "scope": quote.plan["scope"]})
+        except (SkillMissing, WorkspaceError) as exc:
+            return {"halt": Halt.skill_missing if isinstance(exc, SkillMissing) else Halt.git_failed, "detail": str(exc)}
 
     def reserve_share(self, state: DispatchState, plan: DispatchPlanRecord, index: int,
                       fingerprint: str, tokens: int, budget: str) -> Reservation:
@@ -225,12 +237,15 @@ class DispatchRun:
 
 def reserve(state: DispatchState, runtime: Runtime[DispatchRun]) -> DispatchUpdate:
     run, caps = runtime.context, runtime.context.start
+    if state.get("reservation") is not None:
+        return {}  # This call already has its saved allowance.
     charged = (state["caller"].get("attempts", []) + state.get("attempts", []))[caps.budget_attempt_offset:]
     if detail := budget_stop(caps.max_tokens, caps.max_budget_usd, charged):
         return {"halt": Halt.budget_exceeded, "detail": detail}
     prepared = run.quote(state)
     if prepared is None:
         return {"reservation": None}
+    prepared = run.skill_quote(prepared) if isinstance(prepared, DispatchQuote) else prepared
     if not isinstance(prepared, DispatchQuote):
         return {**prepared}
     plan, index = prepared.plan, prepared.index
@@ -251,7 +266,7 @@ def reconcile(state: DispatchState, runtime: Runtime[DispatchRun]) -> DispatchUp
     if evidence is True:
         evidence = run.launch(state, reservation, ModelSpec.parse(reservation["model"]))
         if not isinstance(evidence, WorkerResult):
-            return {**evidence, "reservation": None}
+            return {**evidence} if evidence["halt"] == Halt.skill_missing else {**evidence, "reservation": None}
     return settle(state, run, reservation, evidence if isinstance(evidence, WorkerResult) else None)
 
 
@@ -269,8 +284,7 @@ def compile_dispatch() -> CompiledStateGraph[DispatchState, DispatchRun, Dispatc
             .compile().with_config({"metadata": {"contract_id": "dispatch", "stage_declarations": DECLARATIONS}}))
 
 
-DECLARATIONS = {"halts": [Halt.budget_exceeded, Halt.worker_unavailable, Halt.invalid_output, Halt.git_failed, Halt.model_dependency_missing, Halt.dirty_worktree],
+DECLARATIONS = {"halts": [Halt.budget_exceeded, Halt.worker_unavailable, Halt.invalid_output, Halt.git_failed, Halt.model_dependency_missing, Halt.dirty_worktree, Halt.skill_missing],
                 "retries": {"provider_fallback": "eligible configured model order and remaining allowance", "quota_resume": "Ready added again once a qualified model is available, and remaining allowance",
                             "invalid_answer": "one repair turn in the same session with the exact validation error", "budget_resume": "Ready after a qualifying large-plan reservation halt, or after the operator raises the blocking caps"}}
-# Calling steps hold this one compiled graph, so introspection finds it nested under each caller.
 DISPATCH = compile_dispatch()

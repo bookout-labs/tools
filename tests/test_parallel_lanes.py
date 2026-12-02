@@ -36,6 +36,8 @@ from foreman.receiver import receive
 from foreman.replay_rig import ReplayRig
 from foreman.report import run_report
 from foreman.runner import CheckpointRuns, IssueLocked, _reported_heads, calls_under_way, issue_lock, run_live_delivery, saved_run
+from foreman.skill_rules import SkillMissing
+from foreman.config import load_config
 from foreman.stage_output import ImplementOutput, LARGE_PLAN_TRACE, spec_digest
 from foreman.state import (SCHEMA_VERSION, ChecksState, DeliveryState, LaneBuild, LaneCursor, LaneHalt, LaneNext, PlanState, ReviewState, RunState,
                            StartSettings, TraceCursor, WorkState, checkpoint_serializer)
@@ -282,6 +284,21 @@ class WaveTest(TestCase):
         self.assertIs(self.journal.read(beta.reservation["id"]), True)
         self.assertEqual(self.advanced, ["alpha"])
         self.assertEqual(self.prepare(replayed)["halt"], Halt.budget_exceeded)
+
+    def test_skills_failure_preserves_the_unsent_wave_without_charging_it(self):
+        ready = self.prepare(self.state())
+        wave = ready["lane_build"].wave
+        reservations = [turn.call.reservation["id"] for turn in wave]
+        missing = Mock(side_effect=SkillMissing(load_config().pstack))
+        blocked = replace(self.steps, dispatch=lambda *args: replace(self.dispatch(*args), with_skills=missing))
+        failed = run_wave(ready, self.run, PLAN, blocked)
+        self.assertEqual(failed["halt"], Halt.skill_missing)
+        self.assertEqual(failed["lane_build"].wave, wave)
+        self.assertEqual(self.calls, [])
+        self.assertTrue(all(self.journal.read(attempt) is True for attempt in reservations))
+
+        resumed = self.execute({**ready, "lane_build": failed["lane_build"]})
+        self.assertEqual([row["attempt_id"] for row in resumed["attempts"]], reservations)
 
     def test_recovery_charges_sent_and_durable_results_once(self):
         state = self.prepare(self.state())
