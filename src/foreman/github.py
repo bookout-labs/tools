@@ -32,6 +32,7 @@ ISSUE_BODY_LIMIT = 65_536  # GitHub's limit for both issue bodies and comments.
 MERGE_HOLD_VARIABLE = "FOREMAN_MERGE_HOLD"
 # A Ready label event starts an issue run, so Spec releases the children it files by adding it.
 READY_LABEL = "Ready"
+SLICE_LABEL, SMOKE_LABEL = "slice", "smoke"
 # The run labels, one at a time on an issue: the run's checkpoint decides, and a label never grants authority.
 DOING_LABEL, NEEDS_ANSWER_LABEL, STOPPED_LABEL, DONE_LABEL = "Doing", "Needs answer", "Stopped", "Done"
 # Foreman's one comment on a pull request it closes.
@@ -743,10 +744,10 @@ class LiveForge:
                 "labels": [label.name for label in issue.labels], "author": issue.user.login}
 
     def smoke_issues(self, repo: str) -> list[SmokeIssue]:
-        pages = self._pages(repo, SmokeIssuePages, f"repos/{repo}/issues?state=all&labels=smoke&per_page=100")
+        pages = self._pages(repo, SmokeIssuePages, f"repos/{repo}/issues?state=all&labels={SMOKE_LABEL}&per_page=100")
         return [item for page in pages.root for item in page if "pull_request" not in item.model_fields_set
                 and item.repository_url.lower() == f"https://api.github.com/repos/{repo.lower()}"
-                and any(label.name.lower() == "smoke" for label in item.labels)]
+                and any(label.name.lower() == SMOKE_LABEL for label in item.labels)]
 
     def smoke_pull_requests(self, repo: str) -> list[SmokeOpenPull]:
         owner, name = repo.split("/", 1)

@@ -1,4 +1,5 @@
 /docs/graph/ @jbookout
+/glossary.toml @jbookout
 /.github/CODEOWNERS @jbookout
 /.github/workflows/ @jbookout
 /pyproject.toml @jbookout

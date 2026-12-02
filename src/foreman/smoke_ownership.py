@@ -8,7 +8,7 @@ import re
 import subprocess
 from uuid import uuid4
 
-from foreman.github import BOT_LOGIN, READY_LABEL, ForgeError, LiveForge, SmokeIssue
+from foreman.github import BOT_LOGIN, READY_LABEL, SMOKE_LABEL, ForgeError, LiveForge, SmokeIssue
 from foreman.state import checkpoint_store
 
 _RUN = re.compile(r"<!-- foreman-smoke-run: [0-9a-f]{4}(?:-[0-9a-f]{4}){7} -->")
@@ -46,7 +46,7 @@ def _markers(body: str | None) -> list[str]:
 def owned(issue: SmokeIssue, repo: str) -> bool:
     return (issue.repository_url.lower() == f"https://api.github.com/repos/{repo.lower()}"
             and bool(issue.user and issue.user.login == BOT_LOGIN)
-            and any(label.name.lower() == "smoke" for label in issue.labels)
+            and any(label.name.lower() == SMOKE_LABEL for label in issue.labels)
             and "pull_request" not in issue.model_fields_set and len(_markers(issue.body)) == 1)
 
 
@@ -74,7 +74,7 @@ def create_smoke_issue(forge: LiveForge, repo: str) -> int:
             "Change no existing files. The only other files you may add are new acceptance tests.")
     try:
         # Ready comes later, from the human login, so that its label delivery is the human's and starts the run.
-        return forge.create_issue(repo, "Smoke fixture", body, ["smoke"], marker=marker)
+        return forge.create_issue(repo, "Smoke fixture", body, [SMOKE_LABEL], marker=marker)
     except ForgeError:
         matches = [issue.number for issue in forge.smoke_issues(repo)
                    if issue.state == "open" and owned(issue, repo) and _markers(issue.body) == [marker]]
