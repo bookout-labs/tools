@@ -14,9 +14,9 @@ from foreman.lanes import pinned_lanes
 from foreman.lane_workspace import LaneProof, slice_edit_problem
 from foreman.github import ForgeError
 from foreman.outcomes import Halt, stopped
-from foreman.proof import digest, needs_tests, protected_drift, recorded_batch_tests, red_proof, survived, weakened, weakened_paths
+from foreman.proof import digest, needs_tests, protected_base_drift, recorded_batch_tests, red_proof, survived, weakened, weakened_paths
 from foreman.publication import commit_message, publish_delivery
-from foreman.redaction import redact
+from foreman.redaction import redact, register_public_shas
 from foreman.verify_evidence import checked_trace, pinned_rig
 from foreman.slices import active, batch, only, through
 from foreman.review_round import history
@@ -32,6 +32,8 @@ VERDICTS = {"edit": ({"pass": "checked", "weakened": "checks_weakened"}, "check_
             "mutate": ({"survived": "mutation_survived"}, "mutations_caught")}
 def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     if (stop := human_stop(state, run)).get("stop"):
+        if stop.get("stop") == "cancelled" and (build := state.get("lane_build")) is not None and build.wave:
+            stop["lane_build"] = build.model_copy(update={"wave": []})
         return stop
     work, checks, target = state.get("work", WorkState()), state["checks"], state["run"]
     if checks.verify_failures >= run.max_rounds:
@@ -108,15 +110,15 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         # A run keeps the contract it was admitted with, and the check runs at the base head before the merge starts, so
         # either stop leaves nothing half-merged.
         head = workspace.base_head(target.base_branch)
-        if drift := protected_drift(workspace.changed_files(target.base_sha, head), checks, state["plan"]):
-            return stopped(Halt.base_protected_changed, f"The base head {head} changed {', '.join(drift)} from the pinned base "
-                           f"{target.base_sha}. Nothing was merged.")
+        register_public_shas((head,))
+        if detail := protected_base_drift(workspace, target.base_sha, head, checks, state["plan"]):
+            return stopped(Halt.base_protected_changed, detail)
         output = CheckOutput(run.check_log)
         checked = workspace.check(base=target.base_sha, log=output, commit=head)
         if result := checked.exit:
             return stopped(Halt.base_check_failed, f"Check {checks.check!r} {ended(result)} at the base head {head}. "
                            f"Nothing was merged.\n\n{output.text}")
-        checks = checks.model_copy(update={"base_tests": checked.report()})
+        checks = checks.model_copy(update={"merged_base": head, "base_tests": checked.report()})
         unmerged = workspace.merge(head)
         # The fingerprint is taken after the merge starts, so a resume owns the merge instead of reading it as someone else's edits.
         attempt = attempt.model_copy(update={"base_merge": BaseMerge(head=head, unmerged=unmerged), "built": not unmerged,
@@ -152,7 +154,7 @@ def tests(state: DeliveryState, run: StageRun, *, receipt: DispatchResult | None
     checked = None
     try:
         work = work.model_copy(update={"owned": run.dispatch("implement", state, "").fingerprint()})
-        base = work.base_merge.head if work.base_merge else state["run"].base_sha
+        base = checks.candidate_base(state["run"].base_sha)
         child = active(workspace, state)
         weakness = weakened_paths(workspace, prior if child else checks, workspace.changed_files(base, workspace.tree(None)))
         if lane:
@@ -227,12 +229,13 @@ def edit(state: DeliveryState, run: StageRun, *, receipt: DispatchResult | None 
         checks = checks.model_copy(update={"verify": "", "failure_output": "", "check_exit_code": None, "checked_tree": ""})
     try:
         candidate = work.candidate
+        base = work.attempt_head if lane else checks.candidate_base(state["run"].base_sha)
         if unchanged:
             candidate = {"tree": workspace.tree(work.attempt_head)}
             work = work.model_copy(update={"candidate": candidate})
         if candidate is None:
-            candidate = workspace.reconcile(work.attempt_head, work.branch, work.base,
-                                            base=work.attempt_head if lane else work.base_merge.head if work.base_merge else None)
+            candidate = workspace.reconcile(work.attempt_head, work.branch, base,
+                                            allow_moved_head=lane is not None or work.base_merge is not None)
             candidate = {"tree": workspace.tree(work.head_sha)} if work.head_sha else candidate
             if candidate is None:
                 # The builder returned edits that are gone, so a resumed edit asks the builder again.
@@ -243,7 +246,6 @@ def edit(state: DeliveryState, run: StageRun, *, receipt: DispatchResult | None 
         tree = workspace.tree(None)
         if tree != candidate["tree"]:
             return finish(stopped(Halt.dirty_worktree, "The edits changed after reconciliation. They are preserved."))
-        base = work.attempt_head if lane else work.base_merge.head if work.base_merge else state["run"].base_sha
         changed = workspace.changed_files(base, tree)
         weakness = (slice_edit_problem(workspace, lane.item, work.attempt_head, tree, checks, lane.prior.paths)
                     if lane else weakened_paths(workspace, checks, changed, state["plan"]))

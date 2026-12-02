@@ -12,7 +12,7 @@ from foreman.lane_questions import lane_drawing, lane_questions
 from foreman.lanes import LanePlan
 from foreman.redaction import redact
 from foreman.slices import batch
-from foreman.github import DOING_LABEL, DONE_LABEL, NEEDS_ANSWER_LABEL, READY_LABEL, RUN_LABELS, STOPPED_LABEL, Forge, owned_comments, run_label
+from foreman.github import DOING_LABEL, DONE_LABEL, NEEDS_ANSWER_LABEL, RUN_LABELS, STOPPED_LABEL, Forge, owned_comments, run_label
 from foreman.outcomes import HALTS, PAUSES, Halt
 from foreman.stage_output import HumanPrompt
 from foreman.state import DeliveryResult, DeliveryState
@@ -73,7 +73,9 @@ def status_of(result: DeliveryResult, stage: str | None, prompt: HumanPrompt | N
             step = next(iter(result.get("steps", [])[-1:]), "the current step")
             return Status(STOPPED_LABEL, f"Foreman halted with {code} before the next paid call at {step}. "
                           f"Add Ready to the parent issue to start the next budget run.\n\n{detail}")
-        retry = " Remove and add Ready to resume at the halted step." if policy.recovery == "retry" else ""
+        resumable = (policy.recovery == "retry" and code != Halt.base_protected_changed
+                     and (code != Halt.skill_missing or bool(result["run"].base_sha)))
+        retry = " Remove and add Ready to resume at the halted step." if resumable else ""
         # Before admission Foreman owns no label, so Ready stays for the next start that admits the issue.
         label = STOPPED_LABEL if result["run"].base_sha else None
         return Status(label, f"Foreman halted with {code}. {policy.reason}{retry}\n\n{detail}")
@@ -120,12 +122,9 @@ def shows(forge: Forge, repo: str, number: int, label: str) -> bool:
 
 def write_status(forge: Forge, repo: str, number: int, status: Status) -> None:
     """Converge the issue on the status, writing only what differs. Other labels stay."""
-    if (labels := _run_labels(forge, repo, number)) is None:
-        return  # Another issue never takes this run's status.
-    if status.label is None:
-        if READY_LABEL not in map(run_label, labels):
-            return  # A delivery that outlived its label leaves the issue alone.
-    else:
+    if status.label is not None:
+        if (labels := _run_labels(forge, repo, number)) is None:
+            return
         add = [] if status.label in map(run_label, labels) else [status.label]
         remove = [name for name in labels if run_label(name) != status.label]
         if add:

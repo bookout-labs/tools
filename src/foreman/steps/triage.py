@@ -6,7 +6,7 @@ from langgraph.graph.state import CompiledStateGraph
 from foreman.contracts import InvalidOutput
 from foreman.dispatch import DISPATCH
 from foreman.doctor import NotReady, admitted
-from foreman.github import BOT_LOGIN, READY_LABEL, ForgeError, is_batch_child, reread_git, unmet_prerequisites
+from foreman.github import BOT_LOGIN, ForgeError, is_batch_child, reread_git, unmet_prerequisites
 from foreman.outcomes import Halt, stopped
 from foreman.stage_output import load_stored_slice, merge_marker
 from foreman.state import DeliveryState, DeliveryUpdate
@@ -34,8 +34,6 @@ def admit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         app_filed = issue["author"].casefold() == BOT_LOGIN.casefold()
         if is_batch_child(issue["author"], issue["body"]):
             return {"stop": "blocked", "halt_detail": f"#{number} is built by its parent run."}
-        if READY_LABEL not in issue["labels"]:
-            return {"stop": "blocked", "halt_detail": f"#{number} does not carry the {READY_LABEL} label."}
         plan = state["plan"].model_copy(update={"issue_kind": "slice" if "slice" in issue["labels"] else "parent"})
         if LargePlan.from_body(issue["body"]):
             assert run.start is not None

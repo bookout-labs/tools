@@ -215,6 +215,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
                 self.assertEqual((state["stop"], state["start"].max_budget_usd), ("worker_unavailable", stored or "3"))
                 # Ready after the halt is a start, so it reads the cap again (#379).
                 before = len(calls)
+                forge.ready_again(8)
                 state = run_live_delivery(**kwargs)
                 self.assertGreater(len(calls), before)
                 self.assertEqual((state["stop"], state["start"].max_budget_usd), ("worker_unavailable", "2"))
@@ -255,6 +256,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
                 graph.update_state(THREAD, {"review": ReviewState(), "schema_version": SCHEMA_VERSION, "run": RunState(repo="a/b", request="x"), "start": StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"), "halt": "env_unavailable", "stop": "env_unavailable",
                                             "steps": ["implement.edit"], "plan": PlanState()}, as_node="research")
             with patch("foreman.runner.compile_delivery", wraps=compile_delivery) as compile_graph:
+                kwargs["run"].forge.ready_again(8)
                 with self.assertRaisesRegex(ValueError, "schema_version.*started nothing"):
                     run_live_delivery(**kwargs, checkpoint=historical)
                 compile_graph.assert_called_once()
@@ -308,6 +310,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
                 self.assertEqual([a["usage"]["cost_usd"] for a in implement], [5.0])
                 workspace.fail = False
                 dispatched = len(calls)
+                forge.ready_again(8)
                 if case == "non_prefix":
                     with SqliteSaver.from_conn_string(str(checkpoint)) as saver:
                         saver.serde = checkpoint_serializer()

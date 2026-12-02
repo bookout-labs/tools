@@ -26,13 +26,13 @@ from foreman.delivery import GRAPH_NAME, LiveRun, diagram, run_delivery, run_tok
 from foreman.diagrams import write_diagrams
 from foreman.doctor import FULL, QUICK, REQUIREMENTS, GreenChecks, Requirement, NotReady, ReadFailed, contract, contract_digest, full, repository
 from foreman.dry_run import ScriptHandler
-from foreman.github import READY_LABEL, Forge, ForgeError, LiveForge, open_dependents, run_label
+from foreman.github import Forge, ForgeError, LiveForge, open_dependents
 from foreman.pointer import PointerError, load_pointer
 from foreman.process_group import signals_end_foreman
 from foreman.redaction import redact
 from foreman.outcomes import PAUSES, Halt, exit_code
 from foreman.runner import (AnswerError, CheckpointRuns, IssueLocked, RunPresentation, call_left_running, ended_cancelled,
-                            forget_run, issue_lock, issue_thread, open_run, production_confirmation, ready_resumes,
+                            issue_lock, issue_thread, open_run, production_confirmation, ready_resumes,
                             record_escapes, released_issues, run_live_delivery, saved_workspace)
 from foreman.worker import CliWorker, CommandRunner, run_worker_command
 from foreman.workspace import ContainerUnavailable, LiveWorkspace, WorkspaceError, commit_sha, head_mismatch_detail
@@ -196,10 +196,12 @@ def main(
     run = commands.add_parser("run", help="walk a graph")
     run.add_argument("graph")
     run.add_argument("--repo", required=True)
-    run.add_argument("--issue", type=int)
+    run.add_argument("--issue", "--i", type=int)
     run.add_argument("--request")
     run.add_argument("--dry-run", action="store_true")
     run.add_argument("--answer")
+    run.add_argument("--input", type=Path, help="JSON input for a shared graph")
+    run.add_argument("--publish", action="store_true", help="allow a shared graph to publish its result")
 
     start = commands.add_parser("start", help="start an issue's run from Ready with its repository's settings")
     start.add_argument("--repo", required=True)
@@ -224,6 +226,18 @@ def main(
     receive.add_argument("--managed", action="store_true", help="wait for delivery completion on the Studio's private listener")
 
     args = parser.parse_args(argv)
+    if args.command == "run":
+        if args.graph == GRAPH_NAME:
+            if args.input is not None or args.publish:
+                run.error("delivery does not accept --input or --publish")
+        else:
+            if any(value is not None for value in (args.issue, args.request, args.answer)):
+                run.error("shared graphs do not accept --issue, --request or --answer")
+            if args.publish and "--publish" not in (sys.argv[1:] if argv is None else argv):
+                run.error("spell out --publish to allow publication")
+            from foreman.graphs.runtime import run_shared
+            return run_shared(args.graph, args.repo, input_path=args.input, publish=args.publish,
+                              dry_run=args.dry_run, worker_runner=worker_runner)
     store = checkpoint or checkpoint_store()
     if args.command == "smoke":
         from foreman.smoke_command import smoke_command
@@ -306,9 +320,6 @@ def main(
                 server.serve_forever()
             except KeyboardInterrupt:
                 return 0
-    if args.command == "run" and args.graph != GRAPH_NAME:
-        print(f"unknown graph {args.graph}", file=sys.stderr)
-        return 2
     presentation = RunPresentation()
 
     def live(repo: str, issue: int, workspace: LiveWorkspace, *, answer: str | None = None, request: str | None = None,
@@ -322,7 +333,6 @@ def main(
         try:
             # Each worker call keeps its attempt scratch in the run's scratch directory, which the attempt container mounts.
             scratch = workspace.scratch or store.parent
-            scratch.mkdir(parents=True, exist_ok=True)
             dispatcher = CliWorker(target.workspace.root, worker_runner, scratch_root=scratch, containers=target.workspace.container_route)
             with signals_end_foreman():
                 try:
@@ -349,6 +359,9 @@ def main(
         except (AnswerError, ContainerUnavailable, CredentialFailure, ForgeError, OSError, ValueError) as exc:
             _write_run_log(str(exc), file=sys.stderr)
             return 1
+        if result is None:
+            print(f"not requested {issue_thread(repo, issue)}")
+            return 0
         return run_exit_code(result)
 
     if args.command == "escape":
@@ -369,7 +382,6 @@ def main(
         thread = issue_thread(args.repo, args.issue)
         try:
             # Unattended runs act only as the App installed on the repository, never as a personal gh login.
-            # The App's token request is doctor's first read, so it is reported on the issue like the others.
             if not credentials.configured:
                 raise CredentialFailure(f"Configure FOREMAN_APP_ID before foreman {args.command}.")
             if args.command == "wake":
@@ -381,17 +393,12 @@ def main(
                     # other than a halt reads nothing and writes nothing.
                     print(f"not waiting {thread}")
                     return 0
-                if args.command == "start" and saved_workspace(store, thread) is not None and not ready_resumes(store, thread):
-                    # A repeated delivery never resumes a run, except one on a resumable halt or one interrupted, whose step
-                    # was under way while no process held this lock. Ready added again after a run ended cancelled admits a
-                    # new run (intake.policy). The cancelled run's Done label replaced Ready, so a stale delivery finds the
-                    # issue without it.
-                    target = live_run.forge if live_run is not None else LiveForge()
-                    if not ended_cancelled(store, thread) or READY_LABEL not in map(run_label, target.load_issue(args.repo, args.issue)["labels"]):
+                saved = saved_workspace(store, thread)
+                if args.command == "start" and saved is not None and not ready_resumes(store, thread):
+                    if not ended_cancelled(store, thread):
                         print(f"already started {thread}")
                         return 0
-                    forget_run(store, thread)
-                saved = saved_workspace(store, thread)
+                    saved = None  # A start after cancellation needs a fresh checkout.
                 # Ready added again resumes a halted or interrupted run in its saved checkout. The runner reads the repository's settings.
                 workspace = LiveWorkspace.for_run(state_home(), args.repo, args.issue, saved=saved)
                 if args.command == "wake":
@@ -425,7 +432,7 @@ def main(
     try:
         with issue_lock(thread):
             # A resume uses its checkout from start, even before admission created it.
-            saved = saved_workspace(store, thread)
+            saved = None if args.answer is None and ended_cancelled(store, thread) else saved_workspace(store, thread)
             workspace = LiveWorkspace.for_run(state_home(), args.repo, args.issue, saved=saved, source=Path.cwd())
             return live(args.repo, args.issue, workspace, answer=args.answer, request=args.request)
     except (IssueLocked, CheckpointVersionError) as exc:
@@ -499,6 +506,8 @@ def started_by(answer: Accepted, forge: Forge, store: Path) -> list[str]:
 
 def run_exit_code(result: DeliveryResult) -> int:
     stop = result.get("stop")
+    if stop == Halt.skill_missing and not result["run"].base_sha:
+        return 1
     if stop == "needs_human":
         return 3
     if stop in PAUSES:

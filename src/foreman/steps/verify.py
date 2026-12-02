@@ -46,7 +46,7 @@ def drive(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     try:
         # A resumed dispatch can reuse its saved prompt and read roots.
         if path := state["checks"].verify_skill:
-            run.workspace.pin_verify_skill(state["run"].base_sha, path)
+            run.workspace.pin_verify_skill(state["checks"].candidate_base(state["run"].base_sha), path)
         # The verifier drives in the run's container, built again from the contract at the pinned base when the run has none.
         run.workspace.prepare_container(base=state["run"].base_sha, log=run.check_log)
     except ContainerUnavailable as exc:
