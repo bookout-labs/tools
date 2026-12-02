@@ -7,6 +7,7 @@ import json
 import unittest
 from dataclasses import replace
 from functools import partial
+from itertools import product
 from unittest.mock import patch
 
 from pydantic import ValidationError
@@ -64,7 +65,7 @@ class CandidateTests(unittest.TestCase):
         )
 
     def test_spec_publishes_statecharts_in_the_plan_comment_and_child_issue(self):
-        chart = (
+        untitled = (
             '```mermaid\nstateDiagram-v2\n'
             '    state "Ready to pay" as Ready\n'
             '    [*] --> Ready\n'
@@ -74,14 +75,18 @@ class CandidateTests(unittest.TestCase):
             '    %% never show Paid before approval\n'
             '```'
         )
+        titled = untitled.replace("```mermaid\n", "```mermaid\n---\ntitle: Payment progress\n---\n", 1)
         proof = {"kind": "drive", "not_drivable": None}
-        stateful = {**WORKER_SLICE, "criteria": [{"text": f"Show payment progress.\n\n{chart}", "proof": proof}]}
         stateless = {**WORKER_SLICE, "title": "Rename button", "files": ["button.py"], "stateful": False,
                      "criteria": [{"text": "The button says Pay.", "proof": proof}]}
         summary = "Show payment progress in the checkout."
         repo = "org/repo"
-        for slices in ([stateful], [stateless], [stateful, stateless]):
-            with self.subTest(slices=[item["title"] for item in slices]):
+        charts = {"untitled": untitled, "title LF": titled, "title CRLF": titled.replace("\n", "\r\n")}
+        for (name, chart), mode in product(charts.items(), ("single", "batch", "stateless")):
+            with self.subTest(chart=name, mode=mode):
+                separator = "\r\n\r\n" if name == "title CRLF" else "\n\n"
+                stateful = {**WORKER_SLICE, "criteria": [{"text": f"Show payment progress.{separator}{chart}", "proof": proof}]}
+                slices = {"single": [stateful], "batch": [stateful, stateless], "stateless": [stateless]}[mode]
                 commands = []
                 result = run_delivery(ScriptHandler(spec=summary, slices=slices), repo=repo, request=summary, commands=commands)
                 self.assertEqual(result["stop"], "merge_pending", result.get("halt_detail"))
@@ -95,6 +100,8 @@ class CandidateTests(unittest.TestCase):
                     by_title = {item["title"]: item["body"] for item in issues}
                     bodies = [by_title[item["title"]] for item in slices]
                     self.assertEqual(_load_slice(bodies[0]).criteria[0].text, "Show payment progress.")
+                    self.assertIn("1. Show payment progress. Proof: drive.", bodies[0])
+                    self.assertNotIn("``` Proof:", bodies[0])
                 for item, body in zip(slices, bodies, strict=True):
                     if item["stateful"]:
                         self.assertIn(f"\n\n{chart}\n\n", f"\n\n{body}\n\n")
