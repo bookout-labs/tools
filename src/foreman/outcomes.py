@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum, auto
-from typing import Final, Literal, TYPE_CHECKING, cast
+from typing import Final, Literal, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from foreman.state import DeliveryUpdate
@@ -47,8 +47,7 @@ class Halt(StrEnum):
 def halted(reason: Halt, detail: str) -> "DeliveryUpdate":
     if not detail.strip():
         raise ValueError(f"{reason} requires a nonempty halt detail")
-    # Checkpoint codes remain strings after validation as Halt members.
-    return {"halt": cast(Halt, reason.value), "halt_detail": detail}
+    return {"halt": reason, "halt_detail": detail}
 
 
 def stopped(reason: Halt, detail: str) -> "DeliveryUpdate":

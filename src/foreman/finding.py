@@ -1,9 +1,9 @@
 """The inputs to Foreman's finding policy and the policy shared by every pass."""
 
 import json
-from typing import Annotated, Literal, cast, get_args
+from typing import Annotated, Literal, get_args
 
-from pydantic import Field, ValidationError
+from pydantic import Field, TypeAdapter, ValidationError
 from typing_extensions import TypedDict
 
 from foreman.contracts import Contract, InvalidOutput, Text
@@ -73,8 +73,11 @@ def weighing_prompt(findings: list[dict[str, object]]) -> str:
     )
 
 
+_FINDINGS = TypeAdapter(list[dict[str, object]])
+
+
 def reported_findings(stage: str, output: dict[str, object]) -> list[dict[str, object]]:
-    return cast(list[dict[str, object]], output["findings"]) if stage in ("review", "spec_check") else []
+    return _FINDINGS.validate_python(output["findings"], strict=True) if stage in ("review", "spec_check") else []
 
 
 def apply_weights(stage: str, original: dict[str, object], answer: dict[str, object]) -> dict[str, object]:

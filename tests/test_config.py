@@ -1,9 +1,15 @@
 import tests
 
+from dataclasses import replace
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from foreman.config import DEFAULT_PATH, ConfigError, load_config, order_for, parse_config
+from foreman.settings import SettingsError, SettingsStore
+from test_settings import document, encode
 
 
 def policy():
@@ -28,6 +34,41 @@ class ConfigTest(unittest.TestCase):
             with self.subTest(node=name):
                 self.assertEqual([model.name for model in node.models], ["gpt-first-high", "claude-next", "grok-last"])
                 self.assertEqual(node.models[0].effort, "high")
+
+    def test_fresh_opt_in_missing_file_keeps_environment_and_packaged_defaults(self):
+        with TemporaryDirectory() as root, patch("pathlib.Path.home", return_value=Path(root)), patch.dict(os.environ, clear=True):
+            self.assertEqual(load_config(fresh_delivery=True), load_config(DEFAULT_PATH))
+            os.environ["FOREMAN_USE_SETTINGS"] = "1"
+            self.assertEqual(load_config(fresh_delivery=True), load_config(DEFAULT_PATH))
+            os.environ["FOREMAN_MODELS"] = "grok-test, gpt-test"
+            self.assertEqual(load_config(fresh_delivery=True), load_config())
+
+    def test_selected_profile_precedes_environment_and_explicit_loads_keep_their_inputs(self):
+        with TemporaryDirectory() as root, patch("pathlib.Path.home", return_value=Path(root)), patch.dict(
+            os.environ, {"FOREMAN_USE_SETTINGS": "1", "FOREMAN_MODELS": "unsupported-model"},
+        ):
+            store = SettingsStore()
+            store.save(encode(document()), revision="missing")
+            selected = load_config(fresh_delivery=True)
+            self.assertEqual(selected.review_family, "configured_order")
+            self.assertEqual(selected.nodes["review"].models[0].name, "gpt-6.2-sol-high")
+            store.path.write_bytes(b"bad")
+            orders = dict.fromkeys(selected.nodes, ("claude-explicit",))
+            explicit = load_config(model_orders=orders, fresh_delivery=True)
+            self.assertEqual(explicit.nodes["review"].models[0].name, "claude-explicit")
+            self.assertEqual(load_config(DEFAULT_PATH, fresh_delivery=True), load_config(DEFAULT_PATH))
+            with self.assertRaisesRegex(SettingsError, "settings.json"):
+                load_config(fresh_delivery=True)
+            os.environ["FOREMAN_MODELS"] = "grok-inherited"
+            self.assertEqual(load_config().nodes["review"].models[0].name, "grok-inherited")
+            os.environ["FOREMAN_USE_SETTINGS"] = "0"
+            self.assertEqual(load_config(fresh_delivery=True), load_config())
+
+    def test_configured_order_changes_review_only(self):
+        config = replace(policy(), review_family="configured_order")
+        evidence = {"implement": "claude-builder"}
+        self.assertEqual([m.family for m in order_for("review", config, evidence)], ["claude", "gpt"])
+        self.assertEqual([m.family for m in order_for("verify", config, evidence)], ["gpt", "claude"])
 
     def test_invalid_environment_order_is_rejected(self):
         for order in ("", "gpt-first,", "unknown-model"):

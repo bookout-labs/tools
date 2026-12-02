@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 import fcntl
-from typing import Any, NamedTuple, cast
+from typing import NamedTuple
 import sqlite3
 from tempfile import TemporaryDirectory
 
@@ -17,7 +17,7 @@ from langgraph.checkpoint.serde.jsonplus import EXT_PYDANTIC_V2, JsonPlusSeriali
 from langgraph.checkpoint.serde.types import INTERRUPT, RESUME
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph.state import CompiledStateGraph
-from langgraph.types import Command, StateSnapshot
+from langgraph.types import Command, Interrupt, StateSnapshot
 from pydantic import TypeAdapter
 
 from foreman._raw import is_dict, is_list
@@ -35,7 +35,7 @@ from foreman.readiness import Escape, MergeState, MergeWait, Observation
 from foreman.redaction import register_public_shas
 from foreman.release import release
 from foreman.state import (ReviewState, PlanState, ChecksState, CutOffCall, RunState, StartSettings, SCHEMA_VERSION,
-                           DeliveryGraphState, DeliveryGraphUpdate, DeliveryResult, DeliveryState, DeliveryUpdate, LaneBuild, checkpoint_serializer, pull_request_number,
+                           DeliveryGraphState, DeliveryGraphUpdate, DeliveryResult, DeliveryState, DeliveryUpdate, LaneBuild, WorkerState, checkpoint_serializer, pull_request_number,
                            readable, require_schema_version)
 from foreman.adapters import Outcome
 from foreman.dispatch import Handler
@@ -44,7 +44,7 @@ from foreman.skill_rules import SkillMissing
 from foreman.github import READY_LABEL, Forge, ForgeError, ReadyEvents, human_comment_records, human_comments, run_label
 from foreman.report import Running, run_report
 from foreman.scorers import Ask, score_run
-from foreman.stage_output import DispatchResume, GateReply, HumanAnswer, HumanPrompt, SpecCandidate, parse_output
+from foreman.stage_output import AttemptRecord, DispatchPlanRecord, DispatchResume, GateReply, HumanAnswer, HumanPrompt, Reservation, SpecCandidate, parse_output
 from foreman.slices import batch, prefix
 from foreman.status import Status, not_continued, question_status, ready_action, refused, running, status_of, write_status
 from foreman.steps import SPEC_ENTRIES, STAGE_ENTRIES, TOO_LATE, StepResume, is_escape, read_stop, resumed, settle_cancellation
@@ -53,6 +53,7 @@ from foreman.worker import AttemptJournal, CliWorker, worker_lock
 
 _CHECKPOINT_STATE = TypeAdapter(DeliveryGraphState)
 _DELIVERY_UPDATE = TypeAdapter(DeliveryGraphUpdate)
+_STAGE_STATE = TypeAdapter(DeliveryState)
 _DISPATCH_RESUME = TypeAdapter(DispatchResume)
 Graph = CompiledStateGraph[DeliveryState, LiveRun, DeliveryGraphState, DeliveryResult]
 
@@ -69,13 +70,14 @@ class RunPresentation:
         self.restored = snapshot_result(snapshot)
 
 
-def paused_values(snapshot: StateSnapshot) -> dict[str, Any]:
+def paused_values(snapshot: StateSnapshot) -> dict[str, object]:
     """The run's values, including what a stage paused at its gate has reached: its steps end with the paused one, which the
     pause discarded unless a restart resumed it."""
-    values: dict[str, Any] = snapshot.values
+    values: dict[str, object] = snapshot.values
     for task in snapshot.tasks:
         if task.interrupts and isinstance(nested := task.state, StateSnapshot):
-            steps, paused = nested.values.get("steps", []), [f"{task.name}.{step}" for step in nested.next]
+            steps: list[str] = nested.values.get("steps", [])
+            paused = [f"{task.name}.{step}" for step in nested.next]
             values = {**values, **nested.values, "steps": [*steps, *(step for step in paused if not resumed(step, steps))]}
     return values
 
@@ -91,9 +93,10 @@ def snapshot_result(snapshot: StateSnapshot) -> DeliveryResult:
         question = prompt.question
         if prompt.revision:
             question += f"\n\n{prompt.reply}"
-        return read_delivery_state({**values, "stop": "needs_human", "halt_detail": question,
-                                    "models_used": {**values.get("models_used", {}), **prompt.models_used},
-                                    "attempts": [*values.get("attempts", []), *prompt.attempts]})
+        state = read_delivery_state({**values, "stop": "needs_human", "halt_detail": question})
+        state["models_used"] = {**state.get("models_used", {}), **prompt.models_used}
+        state["attempts"] = [*state.get("attempts", []), *prompt.attempts]
+        return state
     result = read_delivery_state({**values, "stop": values.get("stop", "")})
     if result.get("halt_detail") == "":
         result.pop("halt_detail")
@@ -101,12 +104,12 @@ def snapshot_result(snapshot: StateSnapshot) -> DeliveryResult:
 
 
 class CallUnderWay(NamedTuple):
-    state: DeliveryState
+    state: DeliveryState | DeliveryResult
     running: Running
     reservation: str
 
 
-def _wave_calls(state: DeliveryState, plan: LanePlan | None = None) -> list[CallUnderWay]:
+def _wave_calls(state: DeliveryState | DeliveryResult, plan: LanePlan | None = None) -> list[CallUnderWay]:
     if (build := state.get("lane_build")) is None:
         return []
     lanes = {lane.id: lane for lane in plan.lanes} if plan else {}
@@ -127,7 +130,7 @@ def _saved_wave(snapshot: StateSnapshot) -> DeliveryState | None:
         if isinstance(task.state, StateSnapshot) and (found := _saved_wave(task.state)) is not None:
             return found
     if isinstance(build := snapshot.values.get("lane_build"), LaneBuild) and build.wave:
-        return cast(DeliveryState, snapshot.values)
+        return _STAGE_STATE.validate_python(snapshot.values, strict=True)
     return None
 
 
@@ -138,12 +141,15 @@ def calls_under_way(snapshot: StateSnapshot, plan: LanePlan | None = None) -> li
     for task in snapshot.tasks:
         if isinstance(task.state, StateSnapshot) and (found := calls_under_way(task.state, plan)):
             return found
-    values: dict[str, Any] = snapshot.values
-    if (reservation := values.get("reservation")) is None:
+    reservation: Reservation | None = snapshot.values.get("reservation")
+    if reservation is None:
         return []
-    caller: DeliveryState = values["caller"]
-    state: DeliveryState = {**caller, "attempts": [*caller.get("attempts", []), *values.get("attempts", [])]}
-    return [CallUnderWay(state, Running(values["stage"], reservation["model"], values["plan"]["methods"]), reservation["id"])]
+    caller: DeliveryState = snapshot.values["caller"]
+    dispatch: DispatchPlanRecord = snapshot.values["plan"]
+    stage: str = snapshot.values["stage"]
+    attempts: list[AttemptRecord] = snapshot.values.get("attempts", [])
+    state: DeliveryState = {**caller, "attempts": [*caller.get("attempts", []), *attempts]}
+    return [CallUnderWay(state, Running(stage, reservation["model"], dispatch["methods"]), reservation["id"])]
 
 
 def call_under_way(snapshot: StateSnapshot) -> CallUnderWay | None:
@@ -275,12 +281,12 @@ def _saved(checkpoint: Path, thread: str) -> CheckpointTuple | None:
     return saved
 
 
-def _saved_values(checkpoint: Path, thread: str) -> dict[str, Any] | None:
+def _saved_values(checkpoint: Path, thread: str) -> dict[str, object] | None:
     saved = _saved(checkpoint, thread)
     return saved.checkpoint["channel_values"] if saved is not None else None
 
 
-def _primitive_values(checkpoint: Path, thread: str) -> dict[str, Any] | None:
+def _primitive_values(checkpoint: Path, thread: str) -> dict[str, object] | None:
     """Read the checkpoint without restoring graph models. Keep the serialized fields of a Pydantic channel."""
     def fields(code: int, data: bytes) -> object:
         if code == EXT_PYDANTIC_V2:
@@ -305,11 +311,16 @@ def _answered(saved: CheckpointTuple | None) -> set[str]:
     return {str(value["interrupt"]) for _, channel, value in writes if channel == RESUME and is_dict(value)}
 
 
-def _pauses(saved: CheckpointTuple) -> list[Any]:
+def _pauses(saved: CheckpointTuple) -> list[list[Interrupt]]:
     """A stage's pause at its gate or in merge's wait, which the run saves as its pending interrupt, unless it was answered."""
     answered = _answered(saved)
-    return [value for _, channel, value in (saved.pending_writes or [])
-            if channel == INTERRUPT and not any(pause.id in answered for pause in value)]
+    pending: list[list[Interrupt]] = []
+    for _, channel, value in saved.pending_writes or []:
+        if channel == INTERRUPT:
+            pauses: list[Interrupt] = value
+            if not any(pause.id in answered for pause in pauses):
+                pending.append(pauses)
+    return pending
 
 
 def _asked(graph: Graph, saver: SqliteSaver, config: RunnableConfig) -> StateSnapshot:
@@ -538,7 +549,9 @@ def merged_login(checkpoint: Path, thread: str) -> str | None:
 
 def _scored(graph: Graph, saver: SqliteSaver, config: RunnableConfig, result: DeliveryResult, score: Ask) -> tuple[StateSnapshot, DeliveryResult]:
     """Save the scores the finished run is due on the run, beside its result, which they never change."""
-    if due := score_run(result, load_config(model_orders=result["run"].model_orders), score):
+    run = result["run"]
+    policy = load_config(model_orders=run.model_orders, review_family=run.review_family)
+    if due := score_run(result, policy, score):
         stage = next(iter(result.get("steps", [])[-1:]), "triage.admit").partition(".")[0]
         graph.update_state(config, {"scores": [*result.get("scores", []), *due]}, as_node=stage)
     saved = _asked(graph, saver, config)
@@ -634,7 +647,7 @@ def _reported_heads(workspace: Workspace, state: DeliveryState | DeliveryResult,
 def _with_run_report(status: Status, workspace: Workspace, state: DeliveryState | DeliveryResult, start: StartSettings | None,
                      call: Running | None = None, cut_off: CutOffCall | None = None,
                      wave: DeliveryState | None = None) -> Status:
-    current = wave if wave is not None else cast(DeliveryState, state)
+    current = wave if wave is not None else state
     plan = pinned_lanes(workspace, current) if current.get("lane_build") is not None else None
     by_child = {item.issue: lane.id for lane in plan.lanes for item in lane.slices if item.issue is not None} if plan else {}
     report = run_report(state, start, call, cut_off, lane_heads=_reported_heads(workspace, current, plan),
@@ -931,16 +944,20 @@ def run_live_delivery(
             return result
 
         if starting and action == "fresh":
+            delivery_config = load_config(fresh_delivery=True)
             prior, channels, saved_run, saved_values = None, {}, None, None
             if latest is not None:
                 saver.delete_thread(thread)
                 saved = view.get_state(config)
-        elif starting and start is not None and saved_values is not None:
-            start = _resume_baselines(saved_values, start)
+        else:
+            if starting and start is not None and saved_values is not None:
+                start = _resume_baselines(saved_values, start)
+            delivery_config = (load_config(model_orders=saved_run.model_orders, review_family=saved_run.review_family)
+                               if saved_run is not None else load_config())
 
         scratch = stack.enter_context(TemporaryDirectory(prefix="foreman-skills-", dir=checkpoint.parent))
         connection = stack.enter_context(closing(sqlite3.connect(checkpoint, check_same_thread=False)))
-        def rewrite(state: DeliveryState, call: Running | None) -> None:
+        def rewrite(state: DeliveryState | DeliveryResult, call: Running | None) -> None:
             """Rewrite the admitted run's report at a moment inside the run, from the state its checkpoint holds then."""
             if state["run"].base_sha:
                 _register_run_shas(state)
@@ -952,7 +969,7 @@ def run_live_delivery(
                 else:
                     mirror(shown)
 
-        def reporting(node: str, model: ModelSpec | None, state: DeliveryState, instruction: str, /) -> Outcome:
+        def reporting(node: str, model: ModelSpec | None, state: WorkerState, instruction: str, /) -> Outcome:
             """A worker call starts once dispatch has saved its reservation, so the report shows it running."""
             if (found := call_under_way(graph.get_state(config, subgraphs=True))) is not None:
                 rewrite(found.state, found.running)
@@ -969,10 +986,10 @@ def run_live_delivery(
         run = replace(run, journal=journal, rewrite=rewrite, greens=GreenChecks(connection),
                       reverts=partial(recorded_revert, checkpoint), production_confirmation=partial(production_confirmation, checkpoint),
                       lane_handler=run.lane_handler or lane_handler, lane_workspaces={})
-        delivery_config = load_config(model_orders=saved_run.model_orders if saved_run is not None else None)
         run_state = saved_run or RunState(
             repo=repo, issue=issue, workspace=workspace, request=request or "", release=release(),
             model_orders={name: tuple(model.name for model in node.models) for name, node in delivery_config.nodes.items()},
+            review_family=delivery_config.review_family,
         )
         saved_pin, saved_matt = channels.get("pstack_pin"), channels.get("matt_skills_pin")
         if prior and not channels.get("stop") and (saved_pin is None or saved_matt is None):

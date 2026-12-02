@@ -25,7 +25,7 @@ from foreman.redaction import redact
 from foreman.skill_rules import SkillMissing
 from foreman.stage_output import (Attempt, AttemptRecord, AttemptUsage, DispatchContinuation, DispatchPlanRecord, DispatchResume,
                                   Reservation, spec_digest)
-from foreman.state import DeliveryState, StartSettings
+from foreman.state import DeliveryState, StartSettings, WorkerState
 from foreman.stages import STAGES
 from foreman.usd import BudgetUsd, usd_text
 from foreman.worker import AttemptJournal, WorkerResult
@@ -33,7 +33,7 @@ from foreman.workspace import UnrecognizedCheckout, WorkState, Workspace, Worksp
 
 
 class Handler(Protocol):
-    def __call__(self, node: str, model: ModelSpec | None, state: DeliveryState, instruction: str, /) -> Outcome: ...
+    def __call__(self, node: str, model: ModelSpec | None, state: WorkerState, instruction: str, /) -> Outcome: ...
 
 
 class DispatchInput(DispatchResume):

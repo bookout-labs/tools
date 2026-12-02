@@ -12,6 +12,7 @@ from typing_extensions import TypedDict
 from foreman.adapters import Session
 from foreman.outcomes import Halt
 from foreman.check_output import TestReport
+from foreman.config import ReviewFamily
 from foreman.proof import MutationRecord
 from foreman.readiness import MergeState
 from foreman.skill_rules import SkillFailureReason
@@ -32,6 +33,7 @@ class RunState(BaseModel, frozen=True, extra="forbid"):
     # The commit of Foreman's code that started the run, saved at its first start and never replaced. Empty: that code ran no commit.
     release: str = ""
     model_orders: dict[str, tuple[str, ...]] | None = None
+    review_family: ReviewFamily = "prefer_different"
 
     def target(self) -> SpecTarget:
         """The admitted repository, issue and pinned base that every candidate binds."""
@@ -98,7 +100,7 @@ class ChecksState(BaseModel, frozen=True, extra="forbid"):
                            failure_output=self.failure_output if self.verify in FAILED else "")
 
 
-SCHEMA_VERSION = 52
+SCHEMA_VERSION = 53
 
 
 def checkpoint_serializer() -> JsonPlusSerializer:
@@ -273,6 +275,16 @@ class DeliveryState(DeliveryFields):
     """What a stage and its steps hold. The run's start is not among it: steps read the login and caps from the run context."""
     review: ReviewState
     plan: PlanState
+    checks: ChecksState
+    run: RunState
+    stop: NotRequired[str]
+
+
+class WorkerState(DeliveryFields):
+    """The admitted state projected into a worker call. Review's first pass omits the plan."""
+
+    review: ReviewState
+    plan: NotRequired[PlanState]
     checks: ChecksState
     run: RunState
     stop: NotRequired[str]

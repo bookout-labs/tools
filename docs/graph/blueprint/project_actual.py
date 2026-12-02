@@ -14,7 +14,7 @@ import yaml
 from langgraph.pregel import Pregel
 
 from foreman import accept
-from foreman.config import family, load_config
+from foreman.config import DEFAULT_PATH, family, load_config
 from foreman.delivery import LiveRun, compile_delivery
 from foreman.dry_run import DryRun
 from foreman.lane_wave import prepare_wave, run_wave
@@ -122,7 +122,7 @@ class NoRuns:
         return []
 
 def project():
-    config = load_config()
+    config = load_config(DEFAULT_PATH)
     dry = DryRun()
 
     def forbidden_dispatch(*_):

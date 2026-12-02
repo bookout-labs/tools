@@ -140,7 +140,7 @@ PromptFields: TypeAlias = Mapping[str, "PromptFields | set[str] | set[int] | boo
 def prompt_inputs(node: str, state: Mapping[str, object]) -> object:
     inputs = {field: state[field] for field in STAGES[node].input_fields if field in state}
     include: dict[str, PromptFields | set[str] | bool] | None = None
-    exclude: dict[str, PromptFields | set[str] | bool] = {"run": {"model_orders"}}
+    exclude: dict[str, PromptFields | set[str] | bool] = {"run": {"model_orders", "review_family"}}
     run = {"repo", "issue", "request", "workspace", "base_sha"}
     if node == "implement":
         exclude["verify"] = {"evidence_url"}

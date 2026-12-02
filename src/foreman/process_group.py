@@ -1,12 +1,14 @@
 """Run a child as the leader of its own process group, which ends with the child and with Foreman."""
 
-from collections.abc import Generator, Sequence
+from collections.abc import Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 import os
 import signal
 import subprocess
 import time
-from typing import Any
+from typing import IO, Literal, overload
+
+from typing_extensions import TypedDict, Unpack
 
 
 @contextmanager
@@ -22,14 +24,37 @@ def signals_end_foreman() -> Generator[None]:
             signal.signal(sig, handler)
 
 
+class ProcessOptions(TypedDict, total=False):
+    cwd: str | os.PathLike[str] | None
+    env: Mapping[str, str] | None
+    stdin: int | IO[str] | IO[bytes] | None
+    stdout: int | IO[str] | IO[bytes] | None
+    stderr: int | IO[str] | IO[bytes] | None
+    pass_fds: Collection[int]
+
+
+@overload
 @contextmanager
-def owned_group(command: Sequence[str], grace: float = 0, **popen: Any) -> Generator[subprocess.Popen[Any]]:
+def owned_group(command: Sequence[str], grace: float = 0, *, text: Literal[True],
+                **popen: Unpack[ProcessOptions]) -> Generator[subprocess.Popen[str]]: ...
+
+
+@overload
+@contextmanager
+def owned_group(command: Sequence[str], grace: float = 0, *, text: Literal[False] = False,
+                **popen: Unpack[ProcessOptions]) -> Generator[subprocess.Popen[bytes]]: ...
+
+
+@contextmanager
+def owned_group(command: Sequence[str], grace: float = 0, *, text: bool = False,
+                **popen: Unpack[ProcessOptions]) -> Generator[subprocess.Popen[str] | subprocess.Popen[bytes]]:
     """Start command in a new session. When the block exits, however it exits, end every process in the group.
 
     With a grace period the group gets TERM first. The block returns only after the group is gone, so nothing
     the child left behind keeps an inherited file descriptor open.
     """
-    process = subprocess.Popen(command, start_new_session=True, **popen)
+    process = (subprocess.Popen(command, start_new_session=True, text=True, **popen) if text else
+               subprocess.Popen(command, start_new_session=True, **popen))
     try:
         yield process
     finally:
@@ -41,7 +66,7 @@ def owned_group(command: Sequence[str], grace: float = 0, **popen: Any) -> Gener
                 time.sleep(0.01)
 
 
-def stop_group(process: subprocess.Popen[Any], *, grace: float, kill_timeout: float | None = None) -> None:
+def stop_group(process: subprocess.Popen[str] | subprocess.Popen[bytes], *, grace: float, kill_timeout: float | None = None) -> None:
     """Stop an isolated group, giving surviving members time to handle TERM."""
     # macOS can return EPERM for a process group containing only zombies.
     with suppress(ProcessLookupError, PermissionError):

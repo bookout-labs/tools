@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 import shlex
-from typing import ClassVar, Literal, TYPE_CHECKING, cast
+from typing import ClassVar, Literal, TYPE_CHECKING
 
 from foreman.contract import CONTRACT_PATH, parse_contract, protected
 from foreman.config import Config, ModelSpec, order_for, contributors_for, family
@@ -21,7 +21,7 @@ from foreman.stage_output import (
     Assumption, StageOutput, TriageOutput, ResearchOutput, SpecOutput, SpecCheckOutput, SpecCandidate, SpecCitation, SpecRejection, PlanState,
     AcceptanceTestsOutput, ImplementOutput, ReviewOutput, UpdateContext, SettledRuling, SettledRulingRecord, StoredSlice, SliceRecord,
     WorkKind, spec_digest,
-    InvalidSlicePlan as InvalidSlicePlan, AttemptRecord, ReviewSelection, ReviewState, VerifyOutput, VerifyState, LARGE_PLAN_TRACE,
+    InvalidSlicePlan as InvalidSlicePlan, AttemptRecord, ReviewSelection, SelectionReason, ReviewState, VerifyOutput, VerifyState, LARGE_PLAN_TRACE,
 )
 
 from foreman.check_output import canonical_test_id
@@ -35,7 +35,7 @@ from foreman.review_context import ReviewContext
 from foreman.studio import TOOLS
 
 if TYPE_CHECKING:
-    from foreman.state import DeliveryState, DeliveryUpdate
+    from foreman.state import DeliveryState, DeliveryUpdate, WorkerState
 
 
 @dataclass(frozen=True)
@@ -329,11 +329,15 @@ def accept_review(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
     if isinstance(model, ModelSpec) and config is not None:
         contributors, families = contributors_for("review", config, state.get("models_used", {}), state.get("implement_models"))
         same_family = model.family in families
-        other_configured = any(ModelSpec.parse(candidate).family not in families for candidate in state["dispatch_plan"]["models"])
-        provenance = ReviewSelection(
-            reviewer=model.name, contributors=contributors, same_family=same_family,
-            reason=("preceding_candidates_unavailable" if other_configured else "no_other_family_configured") if same_family else None,
-        )
+        reason: SelectionReason | None = None
+        if same_family:
+            if config.review_family == "configured_order":
+                reason = "preference_disabled"
+            elif any(ModelSpec.parse(candidate).family not in families for candidate in state["dispatch_plan"]["models"]):
+                reason = "preceding_candidates_unavailable"
+            else:
+                reason = "no_other_family_configured"
+        provenance = ReviewSelection(reviewer=model.name, contributors=contributors, same_family=same_family, reason=reason)
         accepted.provenance[review_pass] = provenance
     blockers = accepted.blockers
     update: DeliveryUpdate = {
@@ -374,10 +378,10 @@ def implement_preparation(state: "DeliveryState", workspace: Workspace, forge: F
     return Preparation(granted + related_checkouts(state))
 
 
-def implementation_projection(state: "DeliveryState", workspace: Workspace) -> tuple["DeliveryState", ReviewContext | None]:
+def implementation_projection(state: "DeliveryState", workspace: Workspace) -> tuple["WorkerState", ReviewContext | None]:
     from foreman.lane_workspace import LaneWorkspace
 
-    projected: DeliveryState = {**state, "plan": only(state["plan"], active(workspace, state))}
+    projected: WorkerState = {**state, "plan": only(state["plan"], active(workspace, state))}
     if isinstance(workspace, LaneWorkspace):
         projected["run"] = state["run"].model_copy(update={"workspace": str(workspace.root)})
     return projected, None
@@ -524,15 +528,15 @@ def review_preparation(state: "DeliveryState", workspace: Workspace, forge: Forg
     return Preparation(instruction, target, diff, read_roots)
 
 
-def review_projection(state: "DeliveryState", workspace: Workspace) -> tuple["DeliveryState", ReviewContext | None]:
+def review_projection(state: "DeliveryState", workspace: Workspace) -> tuple["WorkerState", ReviewContext | None]:
     assert "dispatch_plan" in state
     review_state, plan = state["review"], state["dispatch_plan"]
     assert plan["target"] is not None
     target = plan["target"]
-    worker_state = state.copy()
+    worker_state: WorkerState = {**state}
     if history({"rounds": review_state.review_findings}).next_pass(target["headRefOid"], target["baseRefOid"]) == "a":
         # Pass (a) reads the issue text the run carries, not the plan's account of itself. Only the worker's prompt reads this state.
-        worker_state = cast("DeliveryState", {key: value for key, value in worker_state.items() if key != "plan"})
+        worker_state.pop("plan", None)
         worker_state["review"] = ReviewState(review_run_id=review_state.review_run_id)
     base, head = target["baseRefOid"], target["headRefOid"]
     # A restored dispatch may have a saved plan before this process has observed the trees.
@@ -569,7 +573,7 @@ class Stage:
     input_fields: tuple[str, ...] = ()
     prepare: Callable[["DeliveryState", Workspace, Forge], Preparation] = no_preparation
     accept: Callable[[StageOutput, Acceptance], "DeliveryUpdate"] = accept_output
-    project: Callable[["DeliveryState", Workspace], tuple["DeliveryState", ReviewContext | None]] = lambda state, workspace: (state.copy(), None)
+    project: Callable[["DeliveryState", Workspace], tuple["WorkerState", ReviewContext | None]] = lambda state, workspace: ({**state}, None)
 
     models: Callable[[str, "DeliveryState", Config], list[ModelSpec]] = lambda name, state, config: order_for(
         name, config, state.get("models_used") or {}, state.get("implement_models"))
@@ -635,7 +639,7 @@ def spec_check_models(name: str, state: "DeliveryState", config: Config) -> list
     return sorted(models, key=lambda model: model.family == author)
 
 
-def spec_check_projection(state: "DeliveryState", workspace: Workspace) -> tuple["DeliveryState", ReviewContext | None]:
+def spec_check_projection(state: "DeliveryState", workspace: Workspace) -> tuple["WorkerState", ReviewContext | None]:
     plan = state["plan"]
     assert plan.spec_candidate is not None
     # A draft answer keeps its original binding as context across revisions. A checker's answer is scoped to its candidate.

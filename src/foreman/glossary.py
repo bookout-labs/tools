@@ -1,13 +1,14 @@
 """Load the revision's glossary and check it against the declarations that own its names."""
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Hashable, Iterable, Mapping
 from importlib.resources import files
 import tomllib
-from typing import Any, TypeGuard, cast, get_args, get_type_hints
+from typing import Protocol, TypeGuard, get_args, get_type_hints
 
 from langgraph.graph.state import CompiledStateGraph
 
+from foreman._raw import is_dict, is_list
 from foreman.delivery import shape
 from foreman.github import RUN_LABELS, SLICE_LABEL, SMOKE_LABEL
 from foreman.outcomes import HALTS
@@ -20,7 +21,7 @@ _DOMAINS = frozenset({"halt", "stage", "contract", "node", "route", "work_kind",
 
 
 def _literals(annotation: object) -> Iterable[str]:
-    args = cast(tuple[object, ...], get_args(annotation))
+    args: tuple[object, ...] = get_args(annotation)
     if not args:
         raise ValueError(f"Missing glossary literal owner data for {annotation!r}")
     for arg in args:
@@ -30,13 +31,26 @@ def _literals(annotation: object) -> Iterable[str]:
             yield from _literals(arg)
 
 
+class _Branch(Protocol):
+    @property
+    def ends(self) -> Mapping[Hashable, str] | None: ...
+
+
+class _GraphInventory(Protocol):
+    @property
+    def nodes(self) -> Mapping[str, object]: ...
+
+    @property
+    def branches(self) -> Mapping[str, Mapping[str, _Branch]]: ...
+
+
 def _inventory() -> dict[str, set[str]]:
     delivery = shape()
     nodes, routes = set[str](), set[str]()
     for stage, child in [("", delivery), *delivery.get_subgraphs()]:
-        if not isinstance(child, CompiledStateGraph):
+        if not issubclass(type(child), CompiledStateGraph):
             raise ValueError(f"Missing glossary graph owner data for {stage}")
-        builder = cast(CompiledStateGraph[Any, Any, Any, Any], child).builder
+        builder: _GraphInventory = getattr(child, "builder")
         if not builder.nodes:
             raise ValueError(f"Missing glossary graph owner data for {stage or 'delivery'}")
         prefix = f"{stage}." if stage else ""
@@ -83,18 +97,17 @@ def _validate_glossary(text: str, required: set[str] | None = None) -> dict[str,
         raise ValueError("The glossary has no terms.")
     owned, forbidden = Counter[str](), set[str]()
     for term, value in sorted(glossary.items()):
-        if not _one_line(term) or not isinstance(value, dict):
+        if not _one_line(term) or not is_dict(value):
             raise ValueError(f"Malformed glossary row {term!r}")
-        row = cast(dict[str, object], value)
-        if unknown := sorted(row.keys() - {"meaning", "code_names", "not"}):
+        if unknown := sorted(str(key) for key in value.keys() - {"meaning", "code_names", "not"}):
             raise ValueError(f"{term}: unknown fields {', '.join(unknown)}")
-        if not _one_line(row.get("meaning")):
+        if not _one_line(value.get("meaning")):
             raise ValueError(f"{term}: meaning must be a nonblank single line")
         for field in ("code_names", "not"):
-            values = row.get(field, [] if field == "not" else None)
-            if not isinstance(values, list):
+            values = value.get(field, [] if field == "not" else None)
+            if not is_list(values):
                 raise ValueError(f"{term}: {field} must be an array of qualified identifiers")
-            for name in cast(list[object], values):
+            for name in values:
                 if not _qualified(name):
                     raise ValueError(f"{term}: invalid {field} identifier {name!r}")
                 if field == "not":

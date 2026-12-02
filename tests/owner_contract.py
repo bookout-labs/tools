@@ -51,7 +51,7 @@ OWNERS = (
             "candidate": "implementation_candidate"}),
     OwnerCase("run", RunState(repo="a/b", issue=8, request="Build it", workspace="/checkout",
         base_branch="main", base_sha="a" * 40, release="b" * 40,
-        model_orders=dict.fromkeys(MODEL_STAGES, ("gpt-test", "claude-test"))), frozenset(RunState.model_fields), 4, {}),
+        model_orders=dict.fromkeys(MODEL_STAGES, ("gpt-test", "claude-test")), review_family="configured_order"), frozenset(RunState.model_fields), 4, {}),
     OwnerCase("start", StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="1.5", budget_attempt_offset=1,
         spec_rejections_at_start=1, failed_checks_at_start=2, review_round_offset=1, ready_event_id=5),
         frozenset(StartSettings.model_fields), 25, {}),

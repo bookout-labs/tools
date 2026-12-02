@@ -102,7 +102,7 @@ class CheckpointBoundaryTests(unittest.TestCase):
                     expected.add("human_answers")
                 self.assertEqual(set(state), expected)
                 if node not in {"spec_check", "verify", "review"}:
-                    excluded_fields = {"run": {"model_orders"}}
+                    excluded_fields = {"run": {"model_orders", "review_family"}}
                     if node == "implement":
                         excluded_fields["verify"] = {"evidence_url"}
                         self.assertNotIn("evidence_url", state["verify"])

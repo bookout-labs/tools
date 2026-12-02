@@ -5,10 +5,11 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import shlex
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from typing_extensions import TypedDict
 
+from foreman._raw import is_dict
 from foreman.check_output import CheckEvidence, CheckOutput, ReportUnreadable, TestCases, TestReport, TestResult, canonical_test_id
 from foreman.container import ContainerUnavailable, TimedOut, ended
 from foreman.contract import FOREMAN_DIRECTORY, WORKFLOWS_PATH, protected, under_directory
@@ -263,9 +264,6 @@ def _mutation(text: str) -> MutationRecord | None:
         mutation: object = json.loads(text)
     except json.JSONDecodeError:
         return None
-    if not isinstance(mutation, dict):
+    if not is_dict(mutation) or not all(key in mutation for key in ("line", "id", "result")):
         return None
-    fields = cast(dict[object, object], mutation)
-    if not all(key in fields for key in ("line", "id", "result")):
-        return None
-    return {"line": str(fields["line"]), "id": str(fields["id"]), "result": str(fields["result"])}
+    return {"line": str(mutation["line"]), "id": str(mutation["id"]), "result": str(mutation["result"])}

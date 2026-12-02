@@ -193,7 +193,7 @@ class AttemptUsageRecord(TypedDict):
     cost_usd: CostUsd | None
 
 
-SelectionReason = Literal["no_other_family_configured", "preceding_candidates_unavailable"]
+SelectionReason = Literal["no_other_family_configured", "preceding_candidates_unavailable", "preference_disabled"]
 
 
 @with_config(ConfigDict(extra="forbid"))

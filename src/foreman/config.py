@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 import os
 from pathlib import Path
 import tomllib
-from typing import TypeGuard
+from typing import Literal, TypeGuard
 
 from foreman._raw import is_dict, is_list
 
@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 DEFAULT_PATH = Path(__file__).with_name("models.toml")
 ROLES = {"coordinator", "builder", "reviewer", "verifier"}
 FAMILIES = {"claude", "gpt", "grok", "gemini"}
+ReviewFamily = Literal["prefer_different", "configured_order"]
 EFFORTS = {
     # Claude Code 2.1.329 --help, --effort.
     "claude": {"low", "medium", "high", "xhigh", "max"},
@@ -84,6 +85,7 @@ class Config:
     nodes: dict[str, NodeConfig]
     pstack: SkillPin = PSTACK_PIN
     matt_skills: SkillPin = MATT_SKILLS_PIN
+    review_family: ReviewFamily = "prefer_different"
 
 
 def family(model: str) -> str:
@@ -131,9 +133,18 @@ def parse_config(data: object) -> Config:
     return Config(max_review_rounds=rounds, nodes=nodes, pstack=pin)
 
 
-def load_config(path: Path | None = None, *, model_orders: Mapping[str, tuple[str, ...]] | None = None) -> Config:
+def load_config(
+    path: Path | None = None, *,
+    model_orders: Mapping[str, tuple[str, ...]] | None = None,
+    review_family: ReviewFamily = "prefer_different",
+    fresh_delivery: bool = False,
+) -> Config:
+    if path is None and model_orders is None and fresh_delivery and os.environ.get("FOREMAN_USE_SETTINGS") == "1":
+        from foreman.settings import SettingsStore, resolve_settings
+
+        return resolve_settings(SettingsStore().load().settings).config
     with (path or DEFAULT_PATH).open("rb") as handle:
-        config = parse_config(tomllib.load(handle))
+        config = replace(parse_config(tomllib.load(handle)), review_family=review_family)
     if model_orders is None:
         if path is not None or (order := os.environ.get("FOREMAN_MODELS")) is None:
             return config
@@ -162,5 +173,7 @@ def contributors_for(
 def order_for(
     node: str, config: Config, models_used: dict[str, str], implement_models: list[str] | None = None,
 ) -> list[ModelSpec]:
+    if node == "review" and config.review_family == "configured_order":
+        return list(config.nodes[node].models)
     _, contributing = contributors_for(node, config, models_used, implement_models)
     return sorted(config.nodes[node].models, key=lambda model: model.family in contributing)

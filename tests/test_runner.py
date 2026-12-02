@@ -71,6 +71,8 @@ from foreman.skill_rules import SkillMissing, export_skills, git
 from foreman.stage_output import GateReply, HumanPrompt, ImplementOutput, ReviewOutput, Slice, SpecOutput, StoredSlice, parse_output, load_stored_slice as _load_slice
 from foreman.worker import AttemptJournal, CliWorker, run_worker_command
 from foreman.workspace import ContainerUnavailable, WorkState, LiveWorkspace, DetachedContainer, RelatedCheckout, ReviewDiff, Workspace, WorkspaceError, WorktreeInspectionFailed, WorktreeState
+from foreman.settings import SettingsError, SettingsStore
+from test_settings import document, encode
 from skill_fixture import FixtureSkills, fixture_pin, fixture_skills, skill_fixture, checker_reply as spec_check_reply
 from test_adapters import STARTED, codex_events, fixture_process, worker_process
 from test_spec_candidate import CandidateTests
@@ -973,7 +975,7 @@ class LiveRunnerTest(unittest.TestCase):
         self.question = ""
         self.enterContext(patch("foreman.runner.load_config", return_value=replace(load_config(), pstack=self.pin, matt_skills=self.pin.model_copy(update={"directory": "skills"}))))
 
-    def walk(self, replies, *, issue=8, check="exit 0", setup=(), answer=None, snapshots=(), workspace: Workspace | None = None, skills=export_skills, presentation=None, wake=False, usage=None):
+    def walk(self, replies, *, issue=8, check="exit 0", setup=(), answer=None, snapshots=(), workspace: Workspace | None = None, skills=export_skills, presentation=None, wake=False, usage=None, score=None):
         thread = issue_thread("Example/Engine", issue)
         if not wake and answer is None and (saved_workspace(self.checkpoint, thread) is None or ready_resumes(self.checkpoint, thread)):
             self.github.ensure_ready(issue)
@@ -1005,7 +1007,7 @@ class LiveRunnerTest(unittest.TestCase):
         result = run_live_delivery(
             repo="Example/Engine", issue=issue, answer=answer,
             checkpoint=self.checkpoint, dispatcher=dispatch, presentation=presentation,
-            run=LiveRun(self.github, active, skills=skills), wake=wake,
+            run=LiveRun(self.github, active, skills=skills), wake=wake, score=score,
         )
         if result.get("stop") == "needs_human":
             self.question = result.get("halt_detail", "")
@@ -4992,6 +4994,61 @@ class WakeTest(unittest.TestCase):
         return woken
 
 
+class SettingsAdmissionTest(WakeTest):
+    def setUp(self):
+        super().setUp()
+        self.github = FakeGitHub(["Ready"])
+        self.enterContext(patch("pathlib.Path.home", return_value=self.cwd.parent))
+        self.enterContext(patch.dict(os.environ, {"FOREMAN_USE_SETTINGS": "1", "FOREMAN_MODELS": "claude-inherited"}))
+        self.store = SettingsStore()
+        self.config = self.enterContext(patch("foreman.runner.load_config", side_effect=lambda **kwargs: replace(
+            load_config(**kwargs), pstack=self.pin, matt_skills=self.pin.model_copy(update={"directory": "skills"}),
+        )))
+
+    def test_fresh_run_switches_profile_while_wake_and_answer_keep_admitted_policy(self):
+        initial, _ = self.store.save(encode(document()), revision="missing")
+        release_sha = "f" * 40
+        with patch("foreman.runner.release", return_value=release_sha):
+            paused = self.walk([{"triage": "needs_human", "human_question": "Which items?"}])
+        self.assertEqual(paused["stop"], "needs_human")
+        original = paused["run"]
+        self.assertEqual(original.review_family, "configured_order")
+        self.assertEqual(original.model_orders["implement"], ("gpt-implement",))
+        # Pick Claude first for the new run's fake CLI, with a separate policy from issue 8.
+        fresh_profile = document("Neon-first")
+        fresh_profile["profiles"]["Neon-first"]["model_orders"]["triage"] = ["claude-new"]
+        fresh_profile["profiles"]["Neon-first"]["model_orders"]["research"] = ["claude-new"]
+        self.store.save(encode(fresh_profile), revision=initial.revision)
+        fresh = self.walk([{"triage": "question"}, {"research": "New answer."}], issue=9)
+        self.assertEqual(fresh["run"].review_family, "prefer_different")
+        self.assertEqual(fresh["run"].model_orders["triage"], ("claude-new",))
+        self.assertEqual(fresh["run"].model_orders["review"], ("grok-review", "gemini-4-neon-high"))
+
+        self.store.path.write_bytes(b"bad")
+        with (patch("foreman.settings.SettingsStore.load", side_effect=AssertionError("open run reread settings")),
+              patch("foreman.runner.score_run", return_value=[]) as score_run):
+            self.assertEqual(self.walk([], wake=True)["run"], original)
+            resumed = self.walk([{"triage": "question"}, {"research": "Only open items."}],
+                                answer="Only open items.", score=Mock())
+        score_run.assert_called_once()
+        scored_policy = score_run.call_args.args[1]
+        self.assertEqual(scored_policy.review_family, original.review_family)
+        self.assertEqual({name: tuple(m.name for m in node.models) for name, node in scored_policy.nodes.items()},
+                         original.model_orders)
+        self.assertEqual(resumed["stop"], "answered", resumed.get("halt_detail"))
+        self.assertEqual(resumed["run"], original)
+        self.assertEqual(resumed["models_used"]["research"], original.model_orders["research"][0])
+        self.config.assert_called_with(model_orders=original.model_orders, review_family=original.review_family)
+
+    def test_corrupt_opt_in_blocks_fresh_run_without_dispatch(self):
+        self.store.save(encode(document()), revision="missing")
+        self.store.path.write_bytes(b'{"version":1}')
+        with self.assertRaisesRegex(SettingsError, "settings.json"):
+            self.walk([{"triage": "plan"}])
+        self.assertEqual(self.calls, [])
+        self.assertIsNone(saved_run(self.checkpoint, issue_thread("Example/Engine", 8)))
+
+
 class AdmissionReadyTest(WakeTest):
     def test_full_doctor_refusal_preserves_the_missing_slice_checkpoint(self):
         repo, issue = "Example/Engine", 8
@@ -5760,6 +5817,31 @@ if args[0] == "accept":
                     self.assertEqual(started, [["wake", "--repo", "Example/Engine", "--issue", "8"]])
                     self.assertEqual(len(self.github.status_writes), writes)
                     self.assertEqual(self.checkpoint.read_bytes(), before)
+
+    def test_rollback_routes_an_open_profile_checkpoint_to_its_saving_release(self):
+        log = self.fake_release()
+        profile = document()["profiles"]["Codex-first"]
+        orders = {stage: tuple(models) for stage, models in profile["model_orders"].items()}
+        with SqliteSaver.from_conn_string(str(self.checkpoint)) as saver:
+            saver.serde = checkpoint_serializer()
+            saved = saver.get_tuple({"configurable": {"thread_id": "example/engine#8"}})
+            channels = saved.checkpoint["channel_values"]
+            channels["run"] = channels["run"].model_copy(update={
+                "release": self.SAVING, "model_orders": orders, "review_family": "configured_order",
+            })
+            saver.put(saved.config, saved.checkpoint, saved.metadata, {})
+
+        before = self.checkpoint.read_bytes()
+        with patch("foreman.state.SCHEMA_VERSION", SCHEMA_VERSION - 1):
+            post, started = self.receiver()
+            self.assertEqual(post("check_suite", check_delivery()), (202, f"wake Example/Engine#{self.old}, forwarding 1"))
+        self.assertEqual(started, [["wake", "--repo", "Example/Engine", "--issue", str(self.old)]])
+        source = f"git+https://github.com/bookout-labs/tools@{self.SAVING}"
+        self.assertEqual([json.loads(line)[:2] for line in log.read_text().splitlines()], [
+            [source, ["--help"]],
+            [source, ["wake", "--repo", "Example/Engine", "--issue", "8"]],
+        ])
+        self.assertEqual(self.checkpoint.read_bytes(), before)
 
     def test_same_schema_from_another_commit_uses_the_receivers_release(self):
         log = self.fake_release()
