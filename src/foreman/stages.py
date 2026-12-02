@@ -360,41 +360,41 @@ def accept_review(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
 
 
 def compact_evidence(fields: dict[str, object], root: str, *, inline: str | None = None) -> dict[str, object]:
-    """Keep the first copy of substantial, exactly equal evidence in the prompt."""
+    """Replace substantial duplicates with references to complete copies in the prompt."""
     first: dict[str, str] = {}
 
     def visit(value: object, path: str, inline_value: bool) -> object:
-        if isinstance(value, str) or is_dict(value) or is_list(value):
-            encoded = json.dumps(value, sort_keys=True)
-            # Keep identifiers, revisions and other short values inline.
-            if len(encoded) >= 80:
-                origin = first.setdefault(encoded, path)
-                reference = {"$ref": origin}
-                if not inline_value and origin != path and len(json.dumps(reference)) < len(encoded):
-                    return reference
+        encoded = json.dumps(value, sort_keys=True) if isinstance(value, str) or is_dict(value) or is_list(value) else ""
+        # Keep identifiers, revisions and other short values inline.
+        if len(encoded) >= 80 and not inline_value and (origin := first.get(encoded)) is not None:
+            reference = {"$ref": origin}
+            if len(json.dumps(reference)) < len(encoded):
+                return reference
+        compacted: object = value
         if is_dict(value):
-            return {key: visit(item, f"{path}/{str(key).replace('~', '~0').replace('/', '~1')}", inline_value)
-                    for key, item in value.items()}
-        if is_list(value):
-            return [visit(item, f"{path}/{index}", inline_value) for index, item in enumerate(value)]
-        return value
+            compacted = {key: visit(item, f"{path}/{str(key).replace('~', '~0').replace('/', '~1')}", inline_value)
+                         for key, item in value.items()}
+        elif is_list(value):
+            compacted = [visit(item, f"{path}/{index}", inline_value) for index, item in enumerate(value)]
+        if len(encoded) >= 80 and compacted == value:
+            first.setdefault(encoded, path)
+        return compacted
 
+    if inline is not None and inline in fields:
+        fields = {inline: fields[inline], **fields}
     return {key: visit(value, f"{root}/{key}", key == inline) for key, value in fields.items()}
 
 
 class PromptPlan(PlanState, frozen=True):
     @model_serializer(mode="wrap")
     def prompt_dump(self, serialize: SerializerFunctionWrapHandler) -> dict[str, object]:
-        return compact_evidence(serialize(self), "#/plan")
+        return compact_evidence(serialize(self), "#/plan", inline="slice")
 
 
 class PromptReview(ReviewState, frozen=True):
     @model_serializer(mode="wrap")
     def prompt_dump(self, serialize: SerializerFunctionWrapHandler) -> dict[str, object]:
-        fields: dict[str, object] = serialize(self)
-        if "findings" in fields:
-            fields = {"findings": fields["findings"], **fields}
-        return compact_evidence(fields, "#/review", inline="findings")
+        return compact_evidence(serialize(self), "#/review", inline="findings")
 
 
 def implement_preparation(state: "DeliveryState", workspace: Workspace, forge: Forge) -> Preparation:
