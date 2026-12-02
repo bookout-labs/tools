@@ -143,6 +143,25 @@ class OtelTests(unittest.TestCase):
                 self.assertNotIn(SECRET, result.detail or "")
         self.assertEqual(len(self.requests), 4)
 
+    def test_invalid_otlp_responses_fail(self) -> None:
+        os.environ["FOREMAN_OTEL_ENDPOINT"] = ENDPOINT
+        for response, detail in (
+            (httpx.Response(204), "HTTP 204"),
+            (httpx.Response(200, html="<html>Collector UI</html>"), "application/json"),
+            (httpx.Response(200, json=[]), "JSON object"),
+            (httpx.Response(200, headers={"content-type": "application/json"}), "invalid JSON"),
+        ):
+            with self.subTest(detail=detail):
+                self.response = response
+                result = export_attempt_span(SPAN, client=self.client)
+                self.assertEqual((result.status, result.status_code), ("failed", response.status_code))
+                self.assertIn(detail, result.detail or "")
+
+    def test_json_response_allows_media_type_case_and_parameters(self) -> None:
+        os.environ["FOREMAN_OTEL_ENDPOINT"] = ENDPOINT
+        self.response = httpx.Response(200, json={}, headers={"content-type": "Application/JSON; charset=utf-8"})
+        self.assertEqual(export_attempt_span(SPAN, client=self.client), ExportResult("sent", 200))
+
     def test_timeout_does_not_escape_and_request_uses_a_timeout(self) -> None:
         os.environ["FOREMAN_OTEL_ENDPOINT"] = ENDPOINT
 

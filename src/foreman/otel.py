@@ -115,16 +115,20 @@ def _send(
 ) -> ExportResult:
     response = client.post(url, headers=headers, json=payload, timeout=5.0, follow_redirects=False)
     code = response.status_code
-    if not response.is_success:
+    if code != 200:
         return ExportResult("failed", code, f"OTLP endpoint returned HTTP {code}")
-    if response.content and response.headers.get("content-type", "").partition(";")[0] == "application/json":
-        try:
-            body: object = response.json()
-        except ValueError:
-            return ExportResult("failed", code, "OTLP receiver returned invalid JSON")
-        partial = body.get("partialSuccess") if is_dict(body) else None
-        if is_dict(partial) and partial.get("rejectedSpans") not in (None, 0, "0"):
-            return ExportResult("failed", code, "OTLP receiver rejected the span")
+    media_type = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+    if media_type != "application/json":
+        return ExportResult("failed", code, "OTLP receiver response Content-Type must be application/json")
+    try:
+        body: object = response.json()
+    except ValueError:
+        return ExportResult("failed", code, "OTLP receiver returned invalid JSON")
+    if not is_dict(body):
+        return ExportResult("failed", code, "OTLP receiver response must be a JSON object")
+    partial = body.get("partialSuccess")
+    if is_dict(partial) and partial.get("rejectedSpans") not in (None, 0, "0"):
+        return ExportResult("failed", code, "OTLP receiver rejected the span")
     return ExportResult("sent", code)
 
 
