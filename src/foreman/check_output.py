@@ -87,6 +87,7 @@ class CheckEvidence:
     exit: int | TimedOut
     tests: TestReport | ReportUnreadable
     missing: list[str]
+    has_errors: bool = False
 
     def report(self) -> TestReport:
         if isinstance(self.tests, ReportUnreadable):
@@ -119,6 +120,7 @@ def check_reports(root: Path, reports: Sequence[str], invoke: Callable[[], int |
     exit_code = invoke()
     found: TestReport = {}
     missing: list[str] = []
+    has_errors = False
     for report in paths:
         path = root / report
         if not path.resolve().is_relative_to(root):
@@ -130,6 +132,7 @@ def check_reports(root: Path, reports: Sequence[str], invoke: Callable[[], int |
             tree = ElementTree.parse(path)
         except (OSError, ElementTree.ParseError) as exc:
             return CheckEvidence(exit_code, ReportUnreadable(f"Cannot read {report} as JUnit XML: {exc}"), missing)
+        has_errors |= next(tree.iter("error"), None) is not None
         for case, suites in _cases(tree.getroot()):
             file = case.get("file", "")
             relative = os.path.relpath(root / file, root) if file else ""
@@ -138,7 +141,7 @@ def check_reports(root: Path, reports: Sequence[str], invoke: Callable[[], int |
             result: TestResult = ("failed" if case.find("failure") is not None or case.find("error") is not None
                                   else "skipped" if case.find("skipped") is not None else "passed")
             counts[result] += 1
-    return CheckEvidence(exit_code, found, missing)
+    return CheckEvidence(exit_code, found, missing, has_errors)
 
 
 def canonical_test_id(test: str) -> str:
