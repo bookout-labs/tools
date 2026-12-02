@@ -20,7 +20,7 @@ START = "<!-- foreman:pr-explanation -->"
 END = "<!-- /foreman:pr-explanation -->"
 SECTION = re.compile(rf"(?m)^{START}\n.*?^{END}$", re.DOTALL)
 HEADINGS = ("What changed and why", "Where it changes the drawing", "How you can check it", "How to stop or reverse it")
-HEADING = re.compile(r"^#{1,6} (" + "|".join(HEADINGS) + r")\s*$", re.MULTILINE)
+HEADING = re.compile(r" {0,3}#{1,6}[ \t]+(" + "|".join(HEADINGS) + r")(?:[ \t]+#+)?[ \t]*")
 BLUEPRINT = "docs/graph/blueprint"
 
 
@@ -54,6 +54,16 @@ _PROSE_TOKEN = re.compile(r"(?:https?://|\]\()[^\s<>()]*(?:\([^\s<>()]*\)[^\s<>(
 _PROSE_ESCAPES = {"#": "&#35;", "<": "&lt;", ">": "&gt;"}
 _ESCAPED_START = START.replace("<", "&lt;").replace(">", "&gt;")
 _ESCAPED_END = END.replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _fence_after(line: str, fence: str | None) -> str | None:
+    if fence is not None:
+        close = _CLOSE_FENCE.match(line)
+        return None if close and close[1].startswith(fence) else fence
+    opening = _OPEN_FENCE.match(line)
+    if opening and not (opening[1][0] == "`" and "`" in opening[2]):
+        return opening[1]
+    return None
 
 
 def _escape_prose_text(text: str) -> str:
@@ -96,34 +106,41 @@ def prose(text: str, *, allow_shas: Iterable[str] = ()) -> str:
         return ""
     output: list[str] = []
     prose_lines: list[str] = []
-    fence: tuple[str, int] | None = None
+    fence: str | None = None
     for line in redacted.split("\n"):
-        if fence is not None:
-            output.append(line)
-            close = _CLOSE_FENCE.match(line)
-            if close and close.group(1)[0] == fence[0] and len(close.group(1)) >= fence[1]:
-                fence = None
-            continue
-        opening = _OPEN_FENCE.match(line)
-        if opening and not (opening.group(1)[0] == "`" and "`" in opening.group(2)):
+        next_fence = _fence_after(line, fence)
+        if fence is not None or next_fence is not None:
             if prose_lines:
                 output.append(_format_prose("\n".join(prose_lines)))
                 prose_lines.clear()
             output.append(line)
-            fence = (opening.group(1)[0], len(opening.group(1)))
-            continue
-        prose_lines.append(line)
+        else:
+            prose_lines.append(line)
+        fence = next_fence
     if prose_lines:
         output.append(_format_prose("\n".join(prose_lines)))
     return "\n".join(output).replace(START, _ESCAPED_START).replace(END, _ESCAPED_END)
 
 
 def _implementation_sections(text: str) -> dict[str, str]:
-    parts = HEADING.split(text.strip())
-    sections = {name: body.strip() for name, body in zip(parts[1::2], parts[2::2], strict=True)}
-    if not sections.get(HEADINGS[0]):
-        sections[HEADINGS[0]] = parts[0].strip()
-    return sections
+    preamble: list[str] = []
+    sections: dict[str, list[str]] = {}
+    lines = preamble
+    fence: str | None = None
+    for line in text.replace("\r\n", "\n").split("\n"):
+        match = HEADING.fullmatch(line) if fence is None else None
+        if match:
+            lines = sections.setdefault(match[1], [])
+            lines.append("")
+        else:
+            lines.append(line)
+            fence = _fence_after(line, fence)
+    if fence is not None:
+        lines.append(fence)
+    parsed = {heading: "\n".join(body).strip() for heading, body in sections.items()}
+    if not parsed.get(HEADINGS[0]):
+        parsed[HEADINGS[0]] = "\n".join(preamble).strip()
+    return parsed
 
 
 def combine_implementations(texts: Iterable[str]) -> str:
