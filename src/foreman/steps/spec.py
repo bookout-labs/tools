@@ -14,7 +14,7 @@ from foreman.config import family
 from foreman.contracts import InvalidOutput
 from foreman.dispatch import DISPATCH
 from foreman.github import (BATCH_CHILD, READY_LABEL, RUN_LABELS, ForgeError, PublicationReadFailed, find_or_create_issue,
-                            marked, render_slice_body, run_label)
+                            marked, post_plan_comment, render_slice_body, run_label, split_slice_statechart)
 from foreman.github_http import observe_write
 from foreman.lanes import resolve_lanes
 from foreman.outcomes import Halt, stopped
@@ -193,6 +193,10 @@ def check(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     if plan.slice is not None and (rulings := SpecHistory.model_validate(plan.spec_history).rulings_for(*plan.slices)):
         review = state["review"].model_copy(update={"settled_rulings": [ruling.record() for ruling in rulings]})
         update["review"] = review
+    target = state["run"]
+    if plan.slice is not None and target.issue is not None and "spec.draft" in state.get("steps", []):
+        _, chart = split_slice_statechart(parse_output(StoredSlice, plan.slice))
+        post_plan_comment(run.forge, target.repo, target.issue, f"### Cleared plan\n\n{plan.spec}", chart)
     return {**update, "plan": plan}
 
 
@@ -244,7 +248,8 @@ def file_children(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                                     else f"GitHub does not show the child issue for {child.title} yet.")
             number = found[0]
             issue = forge.load_issue(repo, number)
-            if issue["repo"].lower() != repo.lower() or issue["body"] != render_slice_body(marked(prose, marker), child):
+            body = render_slice_body(marked(prose, marker), child)
+            if issue["repo"].lower() != repo.lower() or issue["body"] != body:
                 return unreconciled(f"Issue #{number} carries the marker for {child.title} with a different repository or body.")
             link = ensure(lambda: forge.parent_issue(repo, number), lambda: forge.add_sub_issue(repo, parent, number))
             if link is None or link.number != parent or not link.in_repo(repo):
@@ -256,6 +261,9 @@ def file_children(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             numbers[child.title] = number
             if not batch and not child.ci_workflow:
                 released.append(number)
+            _, chart = split_slice_statechart(child)
+            if chart and not body.startswith(chart):
+                post_plan_comment(forge, repo, number, "", chart)
         for number in released:
 
             def release() -> None:

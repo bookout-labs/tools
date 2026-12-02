@@ -71,7 +71,7 @@ HALTS: Final[Mapping[Halt, Policy]] = {
     Halt.missing_slice: Policy("The issue has no loadable slice.", "terminal"),
     Halt.review_not_posted: Policy("The accepted review could not be posted.", "retry"),
     Halt.git_failed: Policy("A Git or GitHub operation failed.", "retry"),
-    Halt.skill_missing: Policy("A required instruction file is unavailable at the selected version.", "terminal"),
+    Halt.skill_missing: Policy("A required instruction file is unavailable at the selected version.", "retry"),
     Halt.merge_held: Policy("Repository policy holds merge arming.", "retry"),
     Halt.merge_not_armed: Policy("Auto-merge is not switched on for the reviewed version.", "retry"),
     Halt.readiness_unavailable: Policy("Merge readiness cannot be established.", "retry"),
@@ -92,12 +92,7 @@ HALTS: Final[Mapping[Halt, Policy]] = {
     Halt.base_check_failed: Policy(
         "The repository's check fails at the base, so the candidate has nothing passing to be compared with. Fix the base branch.",
         "retry"),
-    Halt.base_protected_changed: Policy(
-        "The base head changed the contract file, and a run keeps the contract it was admitted with. Adding Ready checks the base "
-        "again without calling a worker, and halts again while the base still differs, so this run cannot take the base's change. "
-        "To start over, post a foreman stop comment, which ends this run cancelled and closes its pull request. Once the issue "
-        "shows the Done label, add Ready, which admits a new run with the base's current contract and its own budget. If the Done "
-        "label does not come, post the stop again.", "retry"),
+    Halt.base_protected_changed: Policy("Prepare could not merge the base head.", "retry"),
     Halt.production_unconfirmed: Policy(
         "The production check did not confirm the merge commit. Foreman filed no revert.", "retry"),
     Halt.criterion_unverified: Policy(

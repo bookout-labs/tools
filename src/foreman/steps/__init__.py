@@ -18,7 +18,7 @@ from foreman.outcomes import Halt, stopped
 from foreman.readiness import Escape, MergeState, MergeWait, Observation
 from foreman.verify_evidence import replay_summary, saved_replay
 from foreman.review_round import ReviewRound
-from foreman.stage_output import AttemptRecord, DispatchContinuation, DispatchStage, GateReply, GateStage, HumanAnswer, HumanPrompt, LARGE_PLAN_TRACE, PlanState, ReviewState, VerifyState, spec_digest
+from foreman.stage_output import AttemptRecord, DispatchResume, DispatchStage, GateReply, GateStage, HumanAnswer, HumanPrompt, LARGE_PLAN_TRACE, PlanState, ReviewState, VerifyState, spec_digest
 from foreman.state import ChecksState, DeliveryFields, DeliveryState, DeliveryUpdate, RunState, StartSettings
 from foreman.workspace import CheckLog, UnrecognizedCheckout, WorkState, Workspace, WorkspaceError
 
@@ -66,7 +66,7 @@ class StepResume:
     name: str
     steps: tuple[str, ...]
     attempts: int
-    dispatch: DispatchContinuation
+    dispatch: DispatchResume
 
 
 @dataclass(frozen=True)

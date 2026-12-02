@@ -309,6 +309,10 @@ class DispatchContinuation(DispatchTarget, total=False):
     sessions: dict[str, Session]
 
 
+class DispatchResume(DispatchContinuation, total=False):
+    reservation: Reservation | None
+
+
 class DispatchPlan(RecordContract[DispatchPlanRecord]):
     @classmethod
     @override

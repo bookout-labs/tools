@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from itertools import chain
 import json
+import logging
 import re
 import subprocess
 from time import sleep
@@ -27,6 +28,7 @@ if TYPE_CHECKING:
 from foreman.workspace import WorkspaceError, WorktreeInspectionFailed, commit_sha
 
 BOT_LOGIN = "bookout-labs-foreman[bot]"
+ISSUE_BODY_LIMIT = 65_536  # GitHub's limit for both issue bodies and comments.
 MERGE_HOLD_VARIABLE = "FOREMAN_MERGE_HOLD"
 # A Ready label event starts an issue run, so Spec releases the children it files by adding it.
 READY_LABEL = "Ready"
@@ -34,6 +36,7 @@ READY_LABEL = "Ready"
 DOING_LABEL, NEEDS_ANSWER_LABEL, STOPPED_LABEL, DONE_LABEL = "Doing", "Needs answer", "Stopped", "Done"
 # Foreman's one comment on a pull request it closes.
 CLOSE_MARKER = "<!-- foreman close -->"
+_PLAN_MARKER = "<!-- foreman plan -->"
 RUN_LABELS: dict[str, str] = {READY_LABEL: "0e8a16", DOING_LABEL: "1d76db", NEEDS_ANSWER_LABEL: "d93f0b", STOPPED_LABEL: "b60205", DONE_LABEL: "5319e7"}
 
 
@@ -408,7 +411,7 @@ class Forge(Protocol):
     def update_pull_request_body(self, repo: str, pull: PublishedPullRequest, body: str) -> None: ...
     def pull_request_for(self, repo: str, branch: str) -> PublishedPullRequest | None: ...
     def close_pull_request(self, repo: str, number: int, comment: str) -> None: ...
-    def load_issue(self, repo: str, number: int) -> Issue: ...
+    def load_issue(self, repo: str, number: int, *, retry: bool = True) -> Issue: ...
     def marked_issues(self, repo: str, marker: str) -> list[int]: ...
     def sub_issues(self, repo: str, number: int) -> list[LinkedIssue]: ...
     def parent_issue(self, repo: str, number: int) -> LinkedIssue | None: ...
@@ -552,6 +555,20 @@ def marked(content: str, marker: str) -> str:
     return "\n\n".join(part for part in (content, marker) if part)
 
 
+def post_plan_comment(forge: Forge, repo: str, issue: int, text: str, chart: str) -> None:
+    body = marked(chart, text)
+    if len(status_body(body, (), _PLAN_MARKER)) > ISSUE_BODY_LIMIT:
+        if not chart or len(status_body(chart, (), _PLAN_MARKER)) > ISSUE_BODY_LIMIT:
+            logging.getLogger(__name__).warning("Foreman plan for issue #%d exceeds GitHub's comment limit.", issue)
+            return
+        body = chart
+    try:
+        existing = next(iter(owned_comments(forge, repo, issue, _PLAN_MARKER)), None)
+        forge.comment_issue(repo, issue, body, marker=_PLAN_MARKER, existing=existing)
+    except ForgeError:
+        logging.getLogger(__name__).warning("GitHub could not confirm the Foreman plan comment for issue #%d.", issue)
+
+
 BATCH_CHILD = "<!-- foreman batch child -->"
 
 
@@ -560,7 +577,26 @@ def is_batch_child(author: object, body: object) -> bool:
             and isinstance(body, str) and BATCH_CHILD in body.splitlines())
 
 
+_STATECHART = re.compile(
+    r"\r?\n\r?\n(```mermaid[ \t]*\r?\n"
+    r"(?:---[ \t]*\r?\n(?:(?!^---[ \t]*\r?$|^```)[^\n]*\n)*^---[ \t]*\r?\n)?"
+    r"stateDiagram-v2[ \t]*\r?\n(?:(?!^```)[^\n]*\n)*^```[ \t]*)\Z",
+    re.MULTILINE,
+)
+
+
+def split_slice_statechart(child: StoredSlice) -> tuple[StoredSlice, str]:
+    """Take the display-only chart from the final criterion without changing the checked slice."""
+    criterion = child.criteria[-1]
+    chart = _STATECHART.search(criterion.text) if child.stateful else None
+    if chart is None:
+        return child, ""
+    text = criterion.text[:chart.start()].rstrip()
+    return child.model_copy(update={"criteria": [*child.criteria[:-1], criterion.model_copy(update={"text": text})]}), redact(chart[1])
+
+
 def render_slice_body(prose: str, child: StoredSlice) -> str:
+    child, chart = split_slice_statechart(child)
     child = redact_slice(child)
     criteria = "\n".join(f"{number}. {criterion.text} Proof: {criterion.proof.kind}"
                          + (f", not drivable: {criterion.proof.not_drivable}" if criterion.proof.kind == "drive" and criterion.proof.not_drivable else ".")
@@ -571,12 +607,18 @@ def render_slice_body(prose: str, child: StoredSlice) -> str:
     stored = child.model_dump(exclude_unset=True)
     if child.work_kind is not None:
         stored["work_kind"] = child.work_kind
-    return (
-        (f"{prose}\n\n" if prose else "")
-        + f"Acceptance criteria:\n{criteria}\n\nNon-goals:\n{non_goals}\n\nRemoved or renamed tests:\n{removed}"
-        + f"\n\nDependencies:\n{dependencies}"
-        + f"\n\n```json\n{json.dumps(stored, indent=2)}\n```"
-    )
+    summary = (f"Acceptance criteria:\n{criteria}\n\nNon-goals:\n{non_goals}\n\nRemoved or renamed tests:\n{removed}"
+               f"\n\nDependencies:\n{dependencies}")
+    record = f"```json\n{json.dumps(stored, indent=2)}\n```"
+    body = marked(marked(prose, summary), record)
+    if chart:
+        if len(body) + len(chart) + 2 <= ISSUE_BODY_LIMIT:
+            return marked(chart, body)
+        # The JSON is the child contract. Drop its duplicate summary before moving the chart to a comment.
+        body = marked(prose, f"```json\n{json.dumps(stored, separators=(',', ':'))}\n```")
+        if len(body) + len(chart) + 2 <= ISSUE_BODY_LIMIT:
+            return marked(chart, body)
+    return body
 
 
 class SmokeActor(BaseModel, strict=True):
@@ -692,8 +734,8 @@ class LiveForge:
                      if pull.headRepositoryOwner is not None and pull.headRepositoryOwner.login.casefold() == owner.casefold()]
         return next((pull for pull in same_repo if pull.state == "OPEN"), next(iter(same_repo), None))
 
-    def load_issue(self, repo: str, number: int) -> Issue:
-        issue = self._rest(repo, IssueView, f"repos/{repo}/issues/{number}")
+    def load_issue(self, repo: str, number: int, *, retry: bool = True) -> Issue:
+        issue = self._rest(repo, IssueView, f"repos/{repo}/issues/{number}", retry=retry)
         canonical = issue.repository_url.removeprefix("https://api.github.com/repos/")
         if issue.pull_request is not None or issue.number != number or canonical.lower() != repo.lower():
             raise ForgeError("GitHub returned an issue outside the requested repository and number.")
@@ -1251,7 +1293,7 @@ class LiveForge:
         return ForgeError(str(exc), exc.status, rate_limited=exc.rate_limited)
 
     def _send(self, repo: str, method: str, path: str, *, payload: object = None,
-              operation: str | None = None) -> httpx.Response:
+              operation: str | None = None, retry: bool = True) -> httpx.Response:
         def send() -> httpx.Response:
             try:
                 token = credentials.token(repo)
@@ -1267,7 +1309,7 @@ class LiveForge:
                     exc.args = (f"{exc} {detail}",)
                 raise
 
-        return retry_read(send) if method == "GET" else send()
+        return retry_read(send) if method == "GET" and retry else send()
 
     @staticmethod
     def _validate(model: type[Model], response: httpx.Response, operation: str, *, data: bytes | str | None = None) -> Model:
@@ -1277,8 +1319,9 @@ class LiveForge:
             detail = response_error(response, f"{operation}: invalid {model.__name__} response")
             raise ForgeError(str(detail), detail.status) from None
 
-    def _rest(self, repo: str, model: type[Model], path: str, *, method: str = "GET", payload: object = None) -> Model:
-        response = self._send(repo, method, path, payload=payload)
+    def _rest(self, repo: str, model: type[Model], path: str, *, method: str = "GET", payload: object = None,
+              retry: bool = True) -> Model:
+        response = self._send(repo, method, path, payload=payload, retry=retry)
         return self._validate(model, response, f"{method} /{path.partition('?')[0]}")
 
     def _responses(self, repo: str, path: str) -> Iterator[httpx.Response]:
