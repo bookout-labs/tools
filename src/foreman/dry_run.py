@@ -31,7 +31,6 @@ from foreman.workspace import (
 
 if TYPE_CHECKING:
     from foreman.dispatch import Handler
-    from foreman.state import DeliveryState
 
 SCRIPTED_USAGE = Usage(cache_read_input_tokens=0, cache_creation_input_tokens=0, input_tokens=1, output_tokens=1, total_cost_usd=0.0)
 SCRIPTED_SESSION_ID = "01234567-89ab-cdef-0123-456789abcdef"
@@ -211,7 +210,7 @@ class DryRun:
         """The handler with its builder writing to this checkout, so inspect shows the edits as a worktree would.
 
         A builder answer that asks a question or reports no_change edits nothing. Any other answer leaves edits."""
-        def call(node: str, model: ModelSpec | None, state: "DeliveryState", instruction: str, /) -> Outcome:
+        def call(node: str, model: ModelSpec | None, state: Mapping[str, object], instruction: str, /) -> Outcome:
             outcome = handler(node, model, state, instruction)
             if node == "implement" and outcome.kind == "ran" and not (outcome.output.get("no_change") or outcome.output.get("human_question")):
                 self.clean = False

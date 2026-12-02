@@ -1,6 +1,6 @@
 """Durably reserve and reconcile paid worker invocations."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from functools import cached_property
@@ -25,7 +25,7 @@ from foreman.redaction import redact
 from foreman.skill_rules import SkillMissing
 from foreman.stage_output import (Attempt, AttemptRecord, AttemptUsage, DispatchContinuation, DispatchPlanRecord, DispatchResume,
                                   Reservation, spec_digest)
-from foreman.state import DeliveryState, StartSettings
+from foreman.state import BuilderSession, DeliveryState, StartSettings
 from foreman.stages import STAGES
 from foreman.usd import BudgetUsd, usd_text
 from foreman.worker import AttemptJournal, WorkerResult
@@ -33,7 +33,7 @@ from foreman.workspace import UnrecognizedCheckout, WorkState, Workspace, Worksp
 
 
 class Handler(Protocol):
-    def __call__(self, node: str, model: ModelSpec | None, state: DeliveryState, instruction: str, /) -> Outcome: ...
+    def __call__(self, node: str, model: ModelSpec | None, state: Mapping[str, object], instruction: str, /) -> Outcome: ...
 
 
 class DispatchInput(DispatchResume):
@@ -80,7 +80,7 @@ class DispatchRun:
     validate: Callable[[DispatchPlanRecord, str, dict[str, object]], None]  # The stage's schema and own checks of an answer.
     start: StartSettings  # The login and caps of the run's start, for every call, in-flight or new.
     owned: str = ""
-    with_skills: Callable[[DispatchPlanRecord], DispatchPlanRecord] | None = None
+    with_skills: Callable[[DispatchPlanRecord, BuilderSession | None], DispatchPlanRecord] | None = None
 
     @cached_property
     def plan(self) -> DispatchPlanRecord:
@@ -88,7 +88,7 @@ class DispatchRun:
 
     @cached_property
     def worker_plan(self) -> DispatchPlanRecord:
-        return self.with_skills(self.plan) if self.with_skills is not None else self.plan
+        return self.with_skills(self.plan, None) if self.with_skills else self.plan
 
     def fingerprint(self, tree: WorktreeState | None = None) -> str:
         if not self.edits:
@@ -118,7 +118,7 @@ class DispatchRun:
                     {**plan, "weigh": weighing_prompt(reported_findings(state["stage"], answer))})
         if (self.edits and turn is None and all(attempt["outcome"] != "interrupted" for attempt in state.get("attempts", []))
                 and (saved := state["caller"].get("builder_session")) and (saved["model"], saved["fingerprint"]) == (model.name, reservation["fingerprint"])):
-            return {**self.worker_plan, "resume": saved["session"]}
+            return {**(self.with_skills(self.plan, saved) if self.with_skills else self.plan), "resume": saved["session"]}
         return self.worker_plan.copy()
 
     def prepare_launch(self, state: DispatchState, reservation: Reservation,

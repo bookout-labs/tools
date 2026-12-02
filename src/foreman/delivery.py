@@ -22,7 +22,7 @@ from foreman.report import Rewrite, no_rewrite
 from foreman.lane_workspace import LaneWorkspace
 from foreman.doctor import DEFAULT_BUDGET_USD, DEFAULT_TOKEN_CAP, GreenChecks
 from foreman.github import ProductionConfirmation, Forge
-from foreman.skill_rules import PACKAGE_SKILLS, SkillMissing, SkillSource, export_skills, stage_methods
+from foreman.skill_rules import PACKAGE_SKILLS, SkillMissing, SkillSource, export_skills, loaded_builder_methods, stage_methods
 from foreman.stage_output import (
     PlanState, DispatchStage, DispatchPlan, DispatchPlanRecord, AttemptRecord, StageOutput, StoredSlice, parse_output, spec_digest,
 )
@@ -148,10 +148,11 @@ def compile_delivery(
                                 methods=[], read_roots=read_roots, target=prepared.target,
                                 scope=prepared.scope.record() if prepared.scope else None).record()
 
-        def with_skills(plan: DispatchPlanRecord) -> DispatchPlanRecord:
+        def with_skills(plan: DispatchPlanRecord, builder: BuilderSession | None) -> DispatchPlanRecord:
             root = export() if any(rule.skill.kind in {"skill", "leaf_prompt"} and rule.applies(state)
                                    for rule in STAGES[name].skills) else None
-            methods_text, methods, read_roots = stage_methods(name, state, root, workspace)
+            loaded_methods = loaded_builder_methods(builder, state.get("attempts", []), config.pstack, run.journal) if name == "implement" and builder else ()
+            methods_text, methods, read_roots = stage_methods(name, state, root, workspace, loaded_methods=loaded_methods)
             instruction = plan["instruction"]
             if methods_text:
                 prompt = prompts.get(name) or stage_text(name)

@@ -1,6 +1,6 @@
 """Run one delivery issue against its SQLite checkpoint."""
 
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Mapping
 from contextlib import ExitStack, closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -952,7 +952,7 @@ def run_live_delivery(
                 else:
                     mirror(shown)
 
-        def reporting(node: str, model: ModelSpec | None, state: DeliveryState, instruction: str, /) -> Outcome:
+        def reporting(node: str, model: ModelSpec | None, state: Mapping[str, object], instruction: str, /) -> Outcome:
             """A worker call starts once dispatch has saved its reservation, so the report shows it running."""
             if (found := call_under_way(graph.get_state(config, subgraphs=True))) is not None:
                 rewrite(found.state, found.running)
