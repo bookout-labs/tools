@@ -108,6 +108,7 @@ class PermissionsTest(unittest.TestCase):
             workspace = LiveWorkspace(checkout, scratch=scratch, containers=host)
             compile_delivery(ScriptHandler(), config, run=LiveRun(FakeGitHub(), workspace), scratch=export_dir)
             workspace.prepare_container(base=base, log=None)
+            exported = export_skills(config.pstack, config.matt_skills, export_dir)
 
             model = ModelSpec.parse("gpt-6.1-sol-high")
             checks = ChecksState(check="true")
@@ -118,7 +119,7 @@ class PermissionsTest(unittest.TestCase):
                 ("review", {"blast-radius/SKILL.md", "src/foreman/skills/review-quality.md"}),
             ):
                 with self.subTest(stage=stage):
-                    instruction, methods, roots = stage_methods(stage, state, export_dir.resolve() / "skills", workspace)
+                    instruction, methods, roots = stage_methods(stage, state, exported, workspace)
                     self.assertEqual(set(methods), expected)
                     plan = {"models": [model.name], "instruction": instruction, "methods": methods, "read_roots": roots,
                             "target": None, "scope": {"command": DIFF, "inline": []} if stage == "review" else None}

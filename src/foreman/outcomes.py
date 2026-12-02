@@ -71,7 +71,7 @@ HALTS: Final[Mapping[Halt, Policy]] = {
     Halt.missing_slice: Policy("The issue has no loadable slice.", "terminal"),
     Halt.review_not_posted: Policy("The accepted review could not be posted.", "retry"),
     Halt.git_failed: Policy("A Git or GitHub operation failed.", "retry"),
-    Halt.skill_missing: Policy("A required instruction file is unavailable at the selected version.", "terminal"),
+    Halt.skill_missing: Policy("A required instruction file is unavailable at the selected version.", "retry"),
     Halt.merge_held: Policy("Repository policy holds merge arming.", "retry"),
     Halt.merge_not_armed: Policy("Auto-merge is not switched on for the reviewed version.", "retry"),
     Halt.readiness_unavailable: Policy("Merge readiness cannot be established.", "retry"),

@@ -2188,16 +2188,16 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.assertEqual(result["halt_detail"], f"pstack pin unavailable, commit {commit}")
         self.assertEqual(self.calls, [])
 
-    def test_missing_pin_on_resume_preserves_checks(self):
+    def test_ready_can_resume_a_merge_halt_without_exporting_skills(self):
         self.github.hold = "Maintenance"
         halted = self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE], setup=["exit 0"])
         self.assertEqual(halted["stop"], "merge_held")
-        result = self.walk([], skills=Mock(side_effect=SkillMissing(self.pin)))
-        assert_channels(self, result, halted, names={"run", "checks", "plan", "review"})
-        with SqliteSaver.from_conn_string(str(self.checkpoint)) as saver:
-            saver.serde = checkpoint_serializer()
-            saved = saver.get_tuple({"configurable": {"thread_id": "example/engine#8"}})
-        assert_channels(self, saved.checkpoint["channel_values"], halted)
+        self.github.hold = ""
+        skills = Mock(side_effect=SkillMissing(self.pin))
+        resumed = self.walk([], skills=skills)
+        self.assertEqual(resumed["stop"], "merged")
+        self.assertEqual(resumed["attempts"], halted["attempts"])
+        skills.assert_not_called()
 
     def test_worker_unavailable_returns_the_resumable_cli_exit_code(self):
         with contextlib.redirect_stdout(io.StringIO()) as stdout:
@@ -2264,17 +2264,6 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                 attempts = resumed["attempts"][len(paused["attempts"]):]
                 self.assertTrue(attempts)
                 self.assertEqual({attempt["model"] for attempt in attempts}, {"gpt-6.1-sol-high"})
-
-    def test_an_answer_whose_skills_cannot_be_exported_leaves_the_run_at_its_question(self):
-        asked = self.walk([{"triage": "plan"}, {"implementation": "built"},
-                           {**APPROVE, "human_question": "Should the list include archived items?"}])
-        failed = self.walk([], answer="Active items only.", skills=Mock(side_effect=SkillMissing(self.pin)))
-        self.assertEqual(failed["stop"], "skill_missing")
-        # The halt is reported, never saved, so the posted answer resumes the run once the pin can be fetched.
-        self.assertEqual(asked["stop"], "needs_human")
-        resumed = self.walk([APPROVE])
-        self.assertEqual(resumed["stop"], "merged")
-        self.assertEqual(resumed["human_answers"], ["Active items only."])
 
     def test_calls_after_a_merge_wake_that_routes_back_carry_the_pinned_methods(self):
         self.github.queue_merges = False
@@ -5953,51 +5942,60 @@ class MergeWakeTest(WakeTest):
 
 
 class SkillsWakeTest(WakeTest):
-    """A gate answer's or a merge wake's continuation whose skills cannot be exported leaves its run as saved, and the
-    command's exit and error output are the only record (#426)."""
+    def test_a_gate_answer_is_saved_and_a_missing_pin_halts_at_the_worker_call(self):
+        pstack = fixture_pin(self.cwd.parent / "pstack")
+        matt = fixture_pin(self.cwd.parent / "matt").model_copy(update={"directory": "skills"})
+        self.enterContext(patch("foreman.runner.load_config", return_value=replace(load_config(), pstack=pstack, matt_skills=matt)))
+        for issue, source in ((8, "pstack"), (9, "matt_skills")):
+            with self.subTest(source=source):
+                asked = self.walk([{"triage": "plan"}, {"implementation": "built"},
+                                   {**APPROVE, "human_question": "Should the list include archived items?"}], issue=issue)
+                self.assertEqual(asked["stop"], "needs_human")
+                self.github.answer(asked["halt_detail"], "Active items only.")
+                pin = pstack if source == "pstack" else matt
+                repository = Path(pin.repository)
+                offline = repository.with_suffix(".offline")
+                repository.rename(offline)
+                try:
+                    code, out, halted = self.command(["wake", "--repo", "Example/Engine", "--issue", str(issue)])
+                finally:
+                    offline.rename(repository)
+                self.assertEqual((code, halted["stop"]), (75, "skill_missing"))
+                self.assertEqual(halted["steps"][-1], "review.inspect")
+                self.assertEqual(halted["human_answers"], ["Active items only."])
+                self.assertEqual(halted["attempts"], asked["attempts"])
+                saved = saved_run(self.checkpoint, issue_thread("Example/Engine", issue))
+                self.assertEqual(saved.result, halted)
+                self.assertIn(f"{source} commit {pin.commit}", out)
+                status = self.github.status_writes[-1][2]
+                self.assertIn("Foreman halted with skill_missing.", status)
+                self.assertIn(f"{source} pin unavailable, commit {pin.commit}", status)
+                self.assertIn("Remove and add Ready", status)
+                resumed = self.walk([APPROVE], issue=issue)
+                self.assertEqual(resumed["stop"], "merged")
+                self.assertEqual(resumed["human_answers"], ["Active items only."])
 
-    def failed_wake(self, source="pstack"):
-        with contextlib.redirect_stderr(io.StringIO()) as errors:
-            code, out, result = self.command(["wake", "--repo", "Example/Engine", "--issue", "8"],
-                                             skills=Mock(side_effect=SkillMissing(self.pin, source=source)))
-        return code, out, errors.getvalue(), result
-
-    def saved(self):
-        with SqliteSaver.from_conn_string(str(self.checkpoint)) as saver:
-            return saver.get_tuple({"configurable": {"thread_id": "example/engine#8"}}).config
-
-    def assert_not_continued(self, code, out, errors, result, saved, source="pstack"):
-        self.assertEqual((code, result["stop"]), (1, "skill_missing"))
-        # Error output is redacted, so each saved pin's commit is printed literally only on the command's output.
-        self.assertIn(f"skills not exported: {source} pin unavailable, commit [redacted:Hex High Entropy String]. The run was not continued.", errors)
-        self.assertIn(f"pstack commit {self.pin.commit}", out)
-        self.assertIn(f"matt_skills commit {self.pin.commit}", out)
-        self.assertEqual(self.saved(), saved)
-
-    def test_a_gate_answer_whose_skills_cannot_be_exported_exits_naming_the_pin(self):
-        asked = self.walk([{"triage": "plan"}, {"implementation": "built"},
-                           {**APPROVE, "human_question": "Should the list include archived items?"}])
-        self.assertEqual(asked["stop"], "needs_human")
-        saved = self.saved()
-        self.github.answer(asked["halt_detail"], "Active items only.")
-        self.assert_not_continued(*self.failed_wake(), saved)
-
-    def test_a_merge_wake_whose_skills_cannot_be_exported_exits_naming_the_pin(self):
-        self.github.queue_merges = False
+    def test_a_merge_wake_reads_github_without_exporting_skills(self):
         original = self.github.readiness
         pending = lambda *args: original(*args).model_copy(update={"outcome": "pending", "recovery": "Wait for checks."})
-        self.enterContext(patch.object(self.github, "readiness", side_effect=pending))
-        waiting = self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE])
+        with patch.object(self.github, "readiness", side_effect=pending):
+            waiting = self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE])
         self.assertEqual(waiting["stop"], "merge_pending")
-        saved = self.saved()
-        self.assert_not_continued(*self.failed_wake(), saved)
+        skills = Mock(side_effect=SkillMissing(self.pin))
+        self.assertEqual(self.walk([], wake=True, skills=skills)["stop"], "merged")
+        skills.assert_not_called()
 
-    def test_a_wake_whose_matt_skills_pin_cannot_be_exported_names_that_pin_and_its_commit(self):
-        asked = self.walk([{"triage": "plan"}, {"implementation": "built"},
-                           {**APPROVE, "human_question": "Should the list include archived items?"}])
-        saved = self.saved()
-        self.github.answer(asked["halt_detail"], "Active items only.")
-        self.assert_not_continued(*self.failed_wake("matt_skills"), saved, source="matt_skills")
+    def test_a_gate_answer_can_make_a_worker_call_with_no_pinned_skills(self):
+        asked = self.walk([{"triage": "needs_human", "human_question": "How should we route it?"}])
+        self.assertEqual(asked["stop"], "needs_human")
+        self.github.answer(asked["halt_detail"], "Research it.")
+        skills = Mock(side_effect=SkillMissing(self.pin))
+        halted = self.walk([{"triage": "plan"}], wake=True, skills=skills)
+        self.assertEqual(halted["stop"], "skill_missing")
+        self.assertEqual(halted["steps"][-1], "implement.edit")
+        self.assertEqual(halted["human_answers"], ["Research it."])
+        self.assertEqual([row["stage"] for row in halted["attempts"]].count("triage"), 2)
+        skills.assert_called_once()
 
 
 class HaltExitCodeTest(unittest.TestCase):
@@ -6182,30 +6180,6 @@ class HaltedRunTest(unittest.TestCase):
         # Each admission reads batch membership once. Resuming spec reads no blocker.
         self.assertEqual([issue for issue in reads if issue != 8], [number, number])
         self.assertEqual({attempt["stage"] for attempt in again["attempts"]}, {"triage", "spec_check"})
-
-    def test_a_skill_failure_keeps_a_resumable_checkpoint(self):
-        for stop in ("git_failed", "worker_unavailable"):
-            with self.subTest(stop=stop):
-                self.checkpoint = self.root.parent / f"{stop}.sqlite3"
-                workspace = FakeWorkspace(self.root)
-                workspace.create_branch = Mock(side_effect=WorkspaceError("git failed"))
-                self.run = LiveRun(self.forge, workspace, skills=fixture_skills)
-
-                def dispatch(stage, *args):
-                    if stop == "worker_unavailable":
-                        return Outcome("quota", usage=SCRIPTED_USAGE)
-                    if stage == "spec_check":
-                        return Outcome("ran", CLEAR.model_dump(), usage=SCRIPTED_USAGE)
-                    return Outcome("ran", {"triage": "plan", "human_question": None, "work_kind": "feature"}, usage=ONE_TOKEN)
-                self.assertEqual(self.invoke(dispatcher=dispatch)["stop"], stop)
-                before = self.stored()
-                self.run = LiveRun(self.forge, workspace, skills=Mock(side_effect=SkillMissing(load_config().pstack)))
-                reports = []
-                self.invoke(dispatcher=dispatch, report=reports.append)
-                self.assertEqual([result["stop"] for result in reports], ["skill_missing"])
-                self.assertEqual(self.stored(), before)
-                self.run = LiveRun(self.forge, workspace, skills=fixture_skills)
-                self.assertEqual(self.invoke(dispatcher=dispatch)["stop"], stop)
 
     def test_a_saved_stop_exits_with_its_code_after_the_run_report(self):
         for stop, code in (("invalid_output", 75), ("git_failed", 75), ("needs_human", 3)):
