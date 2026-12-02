@@ -5,11 +5,12 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from textwrap import indent
-from typing import Annotated, Literal, TypedDict
+from typing import Annotated, Literal
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
-from pydantic import BaseModel, Field, JsonValue, StringConstraints, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, TypeAdapter, ValidationError, with_config
+from typing_extensions import TypedDict
 
 from foreman.check_output import ReportUnreadable
 from foreman.config import ConfigError, load_config
@@ -28,11 +29,12 @@ class BugReport(BaseModel, strict=True, extra="forbid", frozen=True):
     report: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
-class RegressionTest(BaseModel, strict=True, extra="forbid", frozen=True):
+@with_config(ConfigDict(strict=True, extra="forbid"))
+class RegressionTest(TypedDict):
     summary: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
     path: Annotated[RelativePath, Field(pattern=r"^[A-Za-z0-9_./-]+$", max_length=240)]
-    test_name: str = Field(min_length=1, max_length=240)
-    source: str = Field(min_length=1, max_length=16_384)
+    test_name: Annotated[str, Field(min_length=1, max_length=240)]
+    source: Annotated[str, Field(min_length=1, max_length=16_384)]
 
 
 class DraftAnswer(BaseModel, strict=True, extra="forbid", frozen=True):
@@ -107,9 +109,10 @@ def draft_failing_test(state: ReproState, runtime: Runtime[ReproContext]) -> Rep
         return {**_stop("invalid_test", "The worker returned an invalid test draft."), "attempts": [attempt]}
     if draft is None:
         return {**_stop("no_test", "The report yielded no regression test.", status="no_change"), "attempts": [attempt]}
-    if any(redact(value) != value for value in (draft.source, draft.path, draft.test_name)):
+    if any(redact(value) != value for value in (draft["source"], draft["path"], draft["test_name"])):
         return {**_stop("invalid_test", "The draft contains text that requires redaction."), "attempts": [attempt]}
-    return {"base": base, "draft": draft.model_copy(update={"summary": redact(draft.summary)}), "attempts": [attempt]}
+    draft["summary"] = redact(draft["summary"])
+    return {"base": base, "draft": draft, "attempts": [attempt]}
 
 
 def verify_repro_fails(state: ReproState, runtime: Runtime[ReproContext]) -> ReproUpdate:
@@ -117,14 +120,15 @@ def verify_repro_fails(state: ReproState, runtime: Runtime[ReproContext]) -> Rep
     context = runtime.context
     workspace = context.workspace
     base, draft = state["base"], state["draft"]
-    target = workspace.root / draft.path
+    path = draft["path"]
+    target = workspace.root / path
     try:
         text = workspace.tracked_file(base, CONTRACT_PATH)
         if text is None:
             return _stop("check_unavailable", f"The base has no {CONTRACT_PATH}.", status="blocked")
         contract = parse_contract(text)
-        if (protected(draft.path, contract.verify_skill) or any(part.startswith(".") for part in Path(draft.path).parts)
-                or draft.path in contract.reports or workspace.tracked_path(base, draft.path) != "absent"):
+        if (protected(path, contract.verify_skill) or any(part.startswith(".") for part in Path(path).parts)
+                or path in contract.reports or workspace.tracked_path(base, path) != "absent"):
             return _stop("invalid_test", "The draft must add a new test file inside the checkout.")
 
         pin_related(workspace, context.forge, contract)
@@ -137,7 +141,7 @@ def verify_repro_fails(state: ReproState, runtime: Runtime[ReproContext]) -> Rep
             return _stop("invalid_test", "The draft path resolves through a symbolic link.")
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("x", encoding="utf-8") as file:
-            file.write(draft.source)
+            file.write(draft["source"])
         checked = workspace.check(base=base, log=None)
         after = checked.report()
     except (ContainerUnavailable, ContractError, ForgeError, NotReady, OSError, ReportUnreadable, WorkspaceError) as exc:
@@ -152,7 +156,7 @@ def verify_repro_fails(state: ReproState, runtime: Runtime[ReproContext]) -> Rep
         test = failures[0]
         file, _, _, name = _TEST_ID.validate_json(test)
         if (test not in before and after[test] == {"failed": 1, "passed": 0, "skipped": 0}
-                and name == draft.test_name and file in ("", draft.path)):
+                and name == draft["test_name"] and file in ("", path)):
             return {"test_id": redact(test)}
     return _stop("check_error", "The check did not report one new failure belonging to the drafted test.")
 
@@ -167,11 +171,11 @@ def prepare_slice_issue(state: ReproState, runtime: Runtime[ReproContext]) -> Re
     invocation = context.invocation
     draft = state["draft"]
     base = state["base"]
-    title = f"Fix regression: {' '.join(draft.summary.split())}"
+    title = f"Fix regression: {' '.join(draft['summary'].split())}"
     body = (
         "## Goal\n\nFix the regression described below. The repository check should pass with this test in place.\n\n"
         f"## Reproduction\n\nThe repository check reported one new failing test on `{base}`.\n\n"
-        f"Add `{draft.path}` with the following content.\n\n{_code_block(draft.source)}\n\n"
+        f"Add `{draft['path']}` with the following content.\n\n{_code_block(draft['source'])}\n\n"
         f"JUnit test ID\n\n{_code_block(state['test_id'][:1000])}\n\n"
         "## Scrubbed report\n\n"
     )

@@ -14,6 +14,7 @@ from textwrap import dedent
 import unittest
 from unittest.mock import patch
 
+from langgraph.checkpoint.sqlite import SqliteSaver
 from pydantic import JsonValue, ValidationError
 
 from foreman.github import ForgeError
@@ -176,6 +177,12 @@ class BugReproTest(unittest.TestCase):
         checkpoint = directory / "checkpoint.sqlite3"
         self.assertEqual(list(directory.iterdir()), [checkpoint])
         self.assertNotIn(TOKEN.encode(), checkpoint.read_bytes())
+        with SqliteSaver.from_conn_string(str(checkpoint)) as saver:
+            stored = saver.get_tuple({"configurable": {"thread_id": result.run_id}})
+            assert stored is not None
+            draft = stored.checkpoint["channel_values"]["draft"]
+        self.assertEqual(draft, {"summary": "Cart duplicates items", "path": TEST_PATH,
+                                 "test_name": "test_one_item", "source": self.source})
         self.assertFalse((self.home / "foreman" / "checkpoints.sqlite3").exists())
 
     def test_passing_test_and_execution_error_never_publish(self) -> None:
