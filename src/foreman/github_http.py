@@ -18,7 +18,10 @@ Result = TypeVar("Result")
 
 client = httpx.Client(
     base_url="https://api.github.com",
-    headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"},
+    headers={
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    },
     timeout=COMMAND_TIMEOUT,
     limits=httpx.Limits(keepalive_expiry=60),
     trust_env=False,
@@ -28,15 +31,23 @@ client = httpx.Client(
 class ForgeError(RuntimeError):
     """A failed GitHub operation and the status GitHub returned, if any."""
 
-    def __init__(self, message: str, status: int | None = None, *, rate_limited: bool = False):
+    def __init__(
+        self, message: str, status: int | None = None, *, rate_limited: bool = False
+    ):
         super().__init__(message)
         self.status, self.rate_limited = status, rate_limited or status == 429
 
     @property
     def answer(self) -> str:
         if self.status is None:
-            return "answered with its rate limit" if self.rate_limited else "gave no answer"
-        return f"answered HTTP {self.status}" + (" for its rate limit" if self.rate_limited else "")
+            return (
+                "answered with its rate limit"
+                if self.rate_limited
+                else "gave no answer"
+            )
+        return f"answered HTTP {self.status}" + (
+            " for its rate limit" if self.rate_limited else ""
+        )
 
     @property
     def unanswered(self) -> bool:
@@ -55,8 +66,15 @@ class ForgeError(RuntimeError):
 
 
 class CommandFailed(ForgeError):
-    def __init__(self, message: str, status: int | None = None, *, rate_limited: bool = False,
-                 retry_after: float | None = None, detail: str = ""):
+    def __init__(
+        self,
+        message: str,
+        status: int | None = None,
+        *,
+        rate_limited: bool = False,
+        retry_after: float | None = None,
+        detail: str = "",
+    ):
         super().__init__(message, status, rate_limited=rate_limited)
         self.retry_after, self.detail = retry_after, detail
 
@@ -73,42 +91,76 @@ class CommandTimedOut(NoResponse):
 
 def response_detail(response: httpx.Response) -> str:
     text = response.text
-    if (response.headers.get("Content-Type", "").lower().startswith("text/html")
-            or re.search(r"<!doctype\s+html\b|<html\b", text, re.I)):
+    if response.headers.get("Content-Type", "").lower().startswith(
+        "text/html"
+    ) or re.search(r"<!doctype\s+html\b|<html\b", text, re.I):
         title = re.search(r"<title\b[^>]*>([^<]*)</title\s*>", text, re.I)
-        text = f"Unexpected HTML response ({unescape(title[1])})." if title else "Unexpected HTML response."
+        text = (
+            f"Unexpected HTML response ({unescape(title[1])})."
+            if title
+            else "Unexpected HTML response."
+        )
     if auth := response.request.headers.get("Authorization"):
         text = text.replace(auth.removeprefix("Bearer "), "[redacted:Credential]")
     return " ".join(redact(text, credentials_only=True).split())[:240]
 
 
-def response_error(response: httpx.Response, operation: str, *, rate_limited: bool = False) -> CommandFailed:
+def response_error(
+    response: httpx.Response, operation: str, *, rate_limited: bool = False
+) -> CommandFailed:
     status = response.status_code
     headers = response.headers
     detail = response_detail(response)
-    limited = rate_limited or (status == 403 and (
-        headers.get("X-RateLimit-Remaining") == "0" or bool(headers.get("Retry-After")) or "rate limit" in detail.lower()
-    ))
+    limited = rate_limited or (
+        status == 403
+        and (
+            headers.get("X-RateLimit-Remaining") == "0"
+            or bool(headers.get("Retry-After"))
+            or "rate limit" in detail.lower()
+        )
+    )
     retry_after = None
     if value := headers.get("Retry-After"):
         try:
-            retry_after = float(int(value)) if value.isdecimal() else (
-                parsedate_to_datetime(value) - datetime.now(UTC)
-            ).total_seconds()
+            retry_after = (
+                float(int(value))
+                if value.isdecimal()
+                else (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds()
+            )
             retry_after = max(0, retry_after)
         except (ValueError, TypeError, OverflowError):
             pass
     return CommandFailed(
-        redact(f"{operation} (HTTP {status}). {detail or response.reason_phrase}", credentials_only=True),
-        status, rate_limited=limited, retry_after=retry_after, detail=detail,
+        redact(
+            f"{operation} (HTTP {status}). {detail or response.reason_phrase}",
+            credentials_only=True,
+        ),
+        status,
+        rate_limited=limited,
+        retry_after=retry_after,
+        detail=detail,
     )
 
 
-def request(method: str, path: str, *, token: str | None, payload: object = None,
-            operation: str | None = None) -> httpx.Response:
-    operation = redact(operation or f"{method} /{path.lstrip('/').partition('?')[0]}", credentials_only=True)
+def request(
+    method: str,
+    path: str,
+    *,
+    token: str | None,
+    payload: object = None,
+    operation: str | None = None,
+) -> httpx.Response:
+    operation = redact(
+        operation or f"{method} /{path.lstrip('/').partition('?')[0]}",
+        credentials_only=True,
+    )
     try:
-        response = client.request(method, path, json=payload, headers={"Authorization": f"Bearer {token}"} if token else {})
+        response = client.request(
+            method,
+            path,
+            json=payload,
+            headers={"Authorization": f"Bearer {token}"} if token else {},
+        )
     except httpx.TimeoutException:
         raise CommandTimedOut(operation) from None
     except httpx.TransportError:
@@ -129,7 +181,9 @@ def retry_read(read: Callable[[], Result]) -> Result:
     raise AssertionError("Expected a final read attempt.")
 
 
-def observe_write(read: Callable[[], Result], *, lagging: Callable[[Result], bool]) -> Result:
+def observe_write(
+    read: Callable[[], Result], *, lagging: Callable[[Result], bool]
+) -> Result:
     result = read()
     for delay in WAITS:
         if not lagging(result):
@@ -142,7 +196,9 @@ def observe_write(read: Callable[[], Result], *, lagging: Callable[[Result], boo
     return result
 
 
-def retry_write(write: Callable[[], Result], readback: Callable[[], Result | None] | None) -> Result:
+def retry_write(
+    write: Callable[[], Result], readback: Callable[[], Result | None] | None
+) -> Result:
     for delay in (*WAITS, None):
         try:
             return write()

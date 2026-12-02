@@ -17,14 +17,21 @@ RELEASE_PROOF = "smoke release proof "
 
 def t1_unavailable(state: DeliveryResult) -> bool:
     attempts = state.get("attempts", [])
-    codex_present = any((attempt["model"] or "").startswith("gpt-") and attempt["outcome"] in {"quota", "ran"}
-                        for attempt in attempts)
+    codex_present = any(
+        (attempt["model"] or "").startswith("gpt-")
+        and attempt["outcome"] in {"quota", "ran"}
+        for attempt in attempts
+    )
     for attempt in attempts:
         model, outcome = attempt["model"] or "", attempt["outcome"]
         if outcome == "ran" or model.startswith("grok-") and outcome == "cli_missing":
             continue
-        if model.startswith("gpt-") and (outcome == "quota" or
-            outcome == "cli_missing" and attempt["stage"] == "verify" and codex_present):
+        if model.startswith("gpt-") and (
+            outcome == "quota"
+            or outcome == "cli_missing"
+            and attempt["stage"] == "verify"
+            and codex_present
+        ):
             continue
         return False
     return bool(attempts)
@@ -35,9 +42,16 @@ def release_smoke_passed(code: int, output: str, sha: str) -> bool:
         return True
     if code != 78:
         return False
-    proofs = [line.removeprefix(RELEASE_PROOF) for line in output.splitlines() if line.startswith(RELEASE_PROOF)]
+    proofs = [
+        line.removeprefix(RELEASE_PROOF)
+        for line in output.splitlines()
+        if line.startswith(RELEASE_PROOF)
+    ]
     return sorted(proofs) in [
-        sorted(json.dumps([repo, sha, verdict]) for repo, verdict in zip(SMOKE_TARGETS, verdicts, strict=True))
+        sorted(
+            json.dumps([repo, sha, verdict])
+            for repo, verdict in zip(SMOKE_TARGETS, verdicts, strict=True)
+        )
         for verdicts in ((78, 0), (0, 78), (78, 78))
     ]
 
@@ -72,12 +86,19 @@ def smoke_verdict(state: DeliveryResult) -> SmokeVerdict:
             provenance = attempt.get("provenance")
             if provenance and provenance["same_family"]:
                 reason = provenance["reason"]
-                if reason != "no_other_family_configured" and (reason != "preceding_candidates_unavailable" or unavailable is None):
+                if reason != "no_other_family_configured" and (
+                    reason != "preceding_candidates_unavailable" or unavailable is None
+                ):
                     return SmokeVerdict(1, "attempt.fallback", last)
             usage = attempt["usage"]
-            if usage is None or not any(usage[key] for key in ("input", "output", "cache_read", "cache_creation")):
+            if usage is None or not any(
+                usage[key]
+                for key in ("input", "output", "cache_read", "cache_creation")
+            ):
                 return SmokeVerdict(1, "attempt.usage_unknown", last)
-            if (attempt["model"] or "").startswith("claude-") and usage["cost_usd"] is None:
+            if (attempt["model"] or "").startswith("claude-") and usage[
+                "cost_usd"
+            ] is None:
                 return SmokeVerdict(1, "attempt.usage_unknown", last)
 
     halt, stop = state.get("halt"), state.get("stop", "")
@@ -105,7 +126,9 @@ def smoke_verdict(state: DeliveryResult) -> SmokeVerdict:
             return SmokeVerdict(1, "merge.receipt.invalid", last)
     if merge.observed_head and head and merge.observed_head != head:
         return SmokeVerdict(1, "merge.observed_head", last)
-    if checks.verify == "fail" or (checks.check_exit_code not in (None, 0) and halt not in {Halt.env_unavailable}):
+    if checks.verify == "fail" or (
+        checks.check_exit_code not in (None, 0) and halt not in {Halt.env_unavailable}
+    ):
         return SmokeVerdict(1, "checks.verify", last)
     if receipt and receipt.repo != state["run"].repo:
         return SmokeVerdict(1, "merge.receipt.repo", last)
@@ -122,7 +145,10 @@ def smoke_verdict(state: DeliveryResult) -> SmokeVerdict:
         ("verified_head", bool(head)),
         ("published_head", work.published_head == head),
         ("reviewed_head", review.reviewed_head == head),
-        ("review_receipt", review_receipt is not None and review_receipt["commit_id"] == head),
+        (
+            "review_receipt",
+            review_receipt is not None and review_receipt["commit_id"] == head,
+        ),
         ("merge.receipt", receipt is not None and receipt.source_head == head),
         ("merge.merged", merge.status == "merged"),
     ):

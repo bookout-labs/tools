@@ -84,7 +84,11 @@ class Outcome:
 
     @property
     def session(self) -> Session | None:
-        return Session(id=self.session_id, totals=self.totals) if self.session_id and self.totals else None
+        return (
+            Session(id=self.session_id, totals=self.totals)
+            if self.session_id and self.totals
+            else None
+        )
 
 
 @dataclass(frozen=True)
@@ -100,8 +104,17 @@ class ExecRoute:
 
     def server(self) -> dict[str, object]:
         """The stdio MCP server the CLI starts for the tool."""
-        return {"command": sys.executable,
-                "args": ["-m", "foreman.exec_tool", self.container, str(self.workdir), str(self.seconds), *self.only]}
+        return {
+            "command": sys.executable,
+            "args": [
+                "-m",
+                "foreman.exec_tool",
+                self.container,
+                str(self.workdir),
+                str(self.seconds),
+                *self.only,
+            ],
+        }
 
 
 @dataclass(frozen=True)
@@ -167,17 +180,34 @@ class ModelUsage(BaseModel):
 
 def less(row: NativeUsageTokens, start: NativeUsageTokens) -> NativeUsageTokens | None:
     """One model's spend since `start`, in exact dollars. A figure either side lacks is unknown; a figure that fell ends it."""
+
     def minus(now: int | None, then: int | None) -> int | None:
         return None if now is None or then is None else now - then
+
     cost, paid = row["total_cost_usd"], start["total_cost_usd"]
-    spent = None if cost is None or paid is None else Decimal(repr(cost)) - Decimal(repr(paid))
+    spent = (
+        None
+        if cost is None or paid is None
+        else Decimal(repr(cost)) - Decimal(repr(paid))
+    )
     own = NativeUsageTokens(
-        input_tokens=row["input_tokens"] - start["input_tokens"], output_tokens=row["output_tokens"] - start["output_tokens"],
-        cache_read_input_tokens=minus(row["cache_read_input_tokens"], start["cache_read_input_tokens"]),
-        cache_creation_input_tokens=minus(row["cache_creation_input_tokens"], start["cache_creation_input_tokens"]),
+        input_tokens=row["input_tokens"] - start["input_tokens"],
+        output_tokens=row["output_tokens"] - start["output_tokens"],
+        cache_read_input_tokens=minus(
+            row["cache_read_input_tokens"], start["cache_read_input_tokens"]
+        ),
+        cache_creation_input_tokens=minus(
+            row["cache_creation_input_tokens"], start["cache_creation_input_tokens"]
+        ),
         total_cost_usd=None if spent is None else float(spent),
     )
-    figures = (own["input_tokens"], own["output_tokens"], own["cache_read_input_tokens"], own["cache_creation_input_tokens"], spent)
+    figures = (
+        own["input_tokens"],
+        own["output_tokens"],
+        own["cache_read_input_tokens"],
+        own["cache_creation_input_tokens"],
+        spent,
+    )
     return None if any(figure is not None and figure < 0 for figure in figures) else own
 
 
@@ -189,14 +219,21 @@ class NativeEnvelope(BaseModel, ABC):
     def read_report(self) -> dict[str, NativeUsageTokens] | None:
         """The CLI's rows by model, as it reported them."""
         try:
-            rows = TypeAdapter(dict[str, ModelUsage]).validate_python(self.model_usage or {})
+            rows = TypeAdapter(dict[str, ModelUsage]).validate_python(
+                self.model_usage or {}
+            )
         except ValidationError:
             return None
         return {
             model: NativeUsageTokens(
-                input_tokens=row.input, output_tokens=row.output,
-                cache_read_input_tokens=row.cache_read if "cache_read" in row.model_fields_set else None,
-                cache_creation_input_tokens=row.cache_creation if "cache_creation" in row.model_fields_set else None,
+                input_tokens=row.input,
+                output_tokens=row.output,
+                cache_read_input_tokens=row.cache_read
+                if "cache_read" in row.model_fields_set
+                else None,
+                cache_creation_input_tokens=row.cache_creation
+                if "cache_creation" in row.model_fields_set
+                else None,
                 total_cost_usd=row.cost,
             )
             for model, row in rows.items()
@@ -206,29 +243,47 @@ class NativeEnvelope(BaseModel, ABC):
         """The rows a session saves and a charge reads: the report's, unless the CLI says which figures to doubt."""
         return self.read_report()
 
-    def read_usage(self, since: Mapping[str, NativeUsageTokens] | None = None) -> Usage | None:
+    def read_usage(
+        self, since: Mapping[str, NativeUsageTokens] | None = None
+    ) -> Usage | None:
         """The usage the rows report less the rows `since`, model by model (#446 K1). A row `since` has that the rows lack is
         unknown, and so is a row with a figure that fell; an unknown row makes the whole usage unknown."""
         rows, since = self.read_totals(), since or {}
         if rows is None or any(model not in rows for model in since):
             return None
-        own = [row if (start := since.get(model)) is None else less(row, start) for model, row in rows.items()]
+        own = [
+            row if (start := since.get(model)) is None else less(row, start)
+            for model, row in rows.items()
+        ]
         known = [row for row in own if row is not None]
         if len(known) < len(own):
             return None
         costs = [cost for row in known if (cost := row["total_cost_usd"]) is not None]
-        reads = [value for row in known if (value := row["cache_read_input_tokens"]) is not None]
-        writes = [value for row in known if (value := row["cache_creation_input_tokens"]) is not None]
+        reads = [
+            value
+            for row in known
+            if (value := row["cache_read_input_tokens"]) is not None
+        ]
+        writes = [
+            value
+            for row in known
+            if (value := row["cache_creation_input_tokens"]) is not None
+        ]
         cost = sum(costs) if len(costs) == len(known) else None
         return Usage(
-            input_tokens=sum(row["input_tokens"] for row in known), output_tokens=sum(row["output_tokens"] for row in known),
+            input_tokens=sum(row["input_tokens"] for row in known),
+            output_tokens=sum(row["output_tokens"] for row in known),
             cache_read_input_tokens=sum(reads) if len(reads) == len(known) else None,
-            cache_creation_input_tokens=sum(writes) if len(writes) == len(known) else None,
+            cache_creation_input_tokens=sum(writes)
+            if len(writes) == len(known)
+            else None,
             total_cost_usd=cost if cost is not None and isfinite(cost) else None,
         )
 
     @abstractmethod
-    def outcome(self, process: CompletedProcess[str], model_id: str, call: Call) -> Outcome: ...
+    def outcome(
+        self, process: CompletedProcess[str], model_id: str, call: Call
+    ) -> Outcome: ...
 
 
 @dataclass(frozen=True)
@@ -240,28 +295,53 @@ class NativeAdapter:
     def read(self, process: CompletedProcess[str], call: Call) -> Outcome:
         return self.read_envelope(process.stdout, process, call)
 
-    def read_envelope(self, text: str, process: CompletedProcess[str], call: Call) -> Outcome:
+    def read_envelope(
+        self, text: str, process: CompletedProcess[str], call: Call
+    ) -> Outcome:
         try:
             envelope = self.envelope.model_validate_json(text)
         except ValidationError as exc:
-            detail = process.stderr.strip() or text.strip() or exc.errors(include_input=False)[0]["msg"]
+            detail = (
+                process.stderr.strip()
+                or text.strip()
+                or exc.errors(include_input=False)[0]["msg"]
+            )
             return Outcome("failed", detail=detail)
         outcome = envelope.outcome(process, self.model.model_id, call)
         # The attempt keeps the CLI's own report whatever it is charged (#446 condition 4); the session saves its totals.
-        if (rows := envelope.read_report()) is None or (totals := envelope.read_totals()) is None:
+        if (rows := envelope.read_report()) is None or (
+            totals := envelope.read_totals()
+        ) is None:
             return outcome
         family = self.model.family
-        return replace(outcome, native_usage=NativeUsage(family=family, aggregation="cli_model_totals", entries=rows),
-                       totals=NativeUsage(family=family, aggregation="cli_model_totals", entries=totals))
+        return replace(
+            outcome,
+            native_usage=NativeUsage(
+                family=family, aggregation="cli_model_totals", entries=rows
+            ),
+            totals=NativeUsage(
+                family=family, aggregation="cli_model_totals", entries=totals
+            ),
+        )
 
 
 def build_outcome(
-    kind: OutcomeKind, *, output: dict[str, object] | None, usage: Usage | None,
-    session_id: str | None, detail: str,
+    kind: OutcomeKind,
+    *,
+    output: dict[str, object] | None,
+    usage: Usage | None,
+    session_id: str | None,
+    detail: str,
 ) -> Outcome:
     if usage is not None:
-        if not any((usage.input_tokens, usage.output_tokens,
-                    usage.cache_read_input_tokens, usage.cache_creation_input_tokens)):
+        if not any(
+            (
+                usage.input_tokens,
+                usage.output_tokens,
+                usage.cache_read_input_tokens,
+                usage.cache_creation_input_tokens,
+            )
+        ):
             usage = None
     if kind == "ran" and output is not None:
         return Outcome(kind, output, usage, session_id)

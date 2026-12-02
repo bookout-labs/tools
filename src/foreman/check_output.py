@@ -15,13 +15,19 @@ from foreman.container import CheckLog, TimedOut
 from foreman.credentials import credentials
 from foreman.redaction import PrivateKeyBlock, redact
 
-_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]*[@-~])")
+_ESCAPE = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]*[@-~])"
+)
 _MARKER = "[... output omitted ...]\n"
 
 
 def _window(text: str, size: int, lines: int, *, tail: bool = False) -> str:
     data = text.encode("utf-8")
-    text = (data[-size:] if tail else data[:size]).decode("utf-8", errors="ignore") if size else ""
+    text = (
+        (data[-size:] if tail else data[:size]).decode("utf-8", errors="ignore")
+        if size
+        else ""
+    )
     parts = text.splitlines(keepends=True)
     return "".join(parts[-lines:] if tail else parts[:lines]) if lines else ""
 
@@ -32,8 +38,20 @@ class CheckOutput:
         self.head = self.tail = ""
         self.omitted: bool = False
         self.key_block = PrivateKeyBlock()
-        self.values = tuple(sorted({*credentials.known_values(), *(os.environ.get(name, "") for name in
-                                   ("GH_TOKEN", "GITHUB_TOKEN"))} - {""}, key=len, reverse=True))
+        self.values = tuple(
+            sorted(
+                {
+                    *credentials.known_values(),
+                    *(
+                        os.environ.get(name, "")
+                        for name in ("GH_TOKEN", "GITHUB_TOKEN")
+                    ),
+                }
+                - {""},
+                key=len,
+                reverse=True,
+            )
+        )
 
     def __call__(self, output: str) -> None:
         if self.log:
@@ -50,7 +68,7 @@ class CheckOutput:
             if not self.tail and not self.omitted:
                 combined = self.head + clean
                 self.head = _window(combined, 2048, 32)
-                rest = combined[len(self.head):]
+                rest = combined[len(self.head) :]
             pending = self.tail + rest
             self.tail = _window(pending, 6144, 96, tail=True)
             self.omitted = self.omitted or self.tail != pending
@@ -61,8 +79,11 @@ class CheckOutput:
             return "[no check output]"
         if not self.omitted:
             return self.head + self.tail
-        head = _window(self.head, 8191 - len((self.tail + _MARKER).encode("utf-8")),
-                       127 - len(self.tail.splitlines()))
+        head = _window(
+            self.head,
+            8191 - len((self.tail + _MARKER).encode("utf-8")),
+            127 - len(self.tail.splitlines()),
+        )
         return head.rstrip("\n") + "\n" + _MARKER + self.tail
 
 
@@ -95,7 +116,9 @@ class CheckEvidence:
         return self.tests
 
 
-def _cases(element: ElementTree.Element, suites: tuple[str, ...] = ()) -> Iterator[tuple[ElementTree.Element, tuple[str, ...]]]:
+def _cases(
+    element: ElementTree.Element, suites: tuple[str, ...] = ()
+) -> Iterator[tuple[ElementTree.Element, tuple[str, ...]]]:
     if element.tag == "testcase":
         yield element, suites
     else:
@@ -105,7 +128,9 @@ def _cases(element: ElementTree.Element, suites: tuple[str, ...] = ()) -> Iterat
             yield from _cases(child, suites)
 
 
-def check_reports(root: Path, reports: Sequence[str], invoke: Callable[[], int | TimedOut]) -> CheckEvidence:
+def check_reports(
+    root: Path, reports: Sequence[str], invoke: Callable[[], int | TimedOut]
+) -> CheckEvidence:
     """Remove generated reports, then read only the evidence left by this invocation."""
     root = root.resolve()
     paths = dict.fromkeys(reports)
@@ -116,7 +141,9 @@ def check_reports(root: Path, reports: Sequence[str], invoke: Callable[[], int |
         try:
             path.unlink(missing_ok=True)
         except OSError as exc:
-            raise ReportUnreadable(f"Cannot remove the generated test report {report}: {exc}") from exc
+            raise ReportUnreadable(
+                f"Cannot remove the generated test report {report}: {exc}"
+            ) from exc
     exit_code = invoke()
     found: TestReport = {}
     missing: list[str] = []
@@ -124,22 +151,43 @@ def check_reports(root: Path, reports: Sequence[str], invoke: Callable[[], int |
     for report in paths:
         path = root / report
         if not path.resolve().is_relative_to(root):
-            return CheckEvidence(exit_code, ReportUnreadable(f"The test report {report} leaves the checkout."), missing)
+            return CheckEvidence(
+                exit_code,
+                ReportUnreadable(f"The test report {report} leaves the checkout."),
+                missing,
+            )
         if not path.is_file():
             missing.append(report)
             continue
         try:
             tree = ElementTree.parse(path)
         except (OSError, ElementTree.ParseError) as exc:
-            return CheckEvidence(exit_code, ReportUnreadable(f"Cannot read {report} as JUnit XML: {exc}"), missing)
+            return CheckEvidence(
+                exit_code,
+                ReportUnreadable(f"Cannot read {report} as JUnit XML: {exc}"),
+                missing,
+            )
         has_errors |= next(tree.iter("error"), None) is not None
         for case, suites in _cases(tree.getroot()):
             file = case.get("file", "")
             relative = os.path.relpath(root / file, root) if file else ""
-            test = json.dumps([relative, list(suites), case.get("classname", ""), case.get("name", "")], ensure_ascii=False)
+            test = json.dumps(
+                [
+                    relative,
+                    list(suites),
+                    case.get("classname", ""),
+                    case.get("name", ""),
+                ],
+                ensure_ascii=False,
+            )
             counts = found.setdefault(test, {"passed": 0, "failed": 0, "skipped": 0})
-            result: TestResult = ("failed" if case.find("failure") is not None or case.find("error") is not None
-                                  else "skipped" if case.find("skipped") is not None else "passed")
+            result: TestResult = (
+                "failed"
+                if case.find("failure") is not None or case.find("error") is not None
+                else "skipped"
+                if case.find("skipped") is not None
+                else "passed"
+            )
             counts[result] += 1
     return CheckEvidence(exit_code, found, missing, has_errors)
 

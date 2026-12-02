@@ -92,47 +92,72 @@ def _payload(span: AttemptSpan, service_name: str) -> dict[str, object]:
     trace_id = uuid5(NAMESPACE_URL, span.run_id)
     span_id = uuid5(trace_id, f"{span.step}:{span.attempt}")
     return {
-        "resourceSpans": [{
-            "resource": {"attributes": [_attribute("service.name", service_name)]},
-            "scopeSpans": [{
-                "scope": {"name": "foreman.otel"},
-                "spans": [{
-                    "traceId": trace_id.hex,
-                    "spanId": span_id.hex[-16:],
-                    "name": "foreman.attempt",
-                    "kind": 1,
-                    "startTimeUnixNano": str(span.start_time_ns),
-                    "endTimeUnixNano": str(span.end_time_ns),
-                    "attributes": [_attribute(key, value) for key, value in values.items() if value is not None],
-                }],
-            }],
-        }],
+        "resourceSpans": [
+            {
+                "resource": {"attributes": [_attribute("service.name", service_name)]},
+                "scopeSpans": [
+                    {
+                        "scope": {"name": "foreman.otel"},
+                        "spans": [
+                            {
+                                "traceId": trace_id.hex,
+                                "spanId": span_id.hex[-16:],
+                                "name": "foreman.attempt",
+                                "kind": 1,
+                                "startTimeUnixNano": str(span.start_time_ns),
+                                "endTimeUnixNano": str(span.end_time_ns),
+                                "attributes": [
+                                    _attribute(key, value)
+                                    for key, value in values.items()
+                                    if value is not None
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
     }
 
 
 def _send(
-    client: httpx.Client, url: str, headers: dict[str, str], payload: dict[str, object],
+    client: httpx.Client,
+    url: str,
+    headers: dict[str, str],
+    payload: dict[str, object],
 ) -> ExportResult:
-    response = client.post(url, headers=headers, json=payload, timeout=5.0, follow_redirects=False)
+    response = client.post(
+        url, headers=headers, json=payload, timeout=5.0, follow_redirects=False
+    )
     code = response.status_code
     if code != 200:
         return ExportResult("failed", code, f"OTLP endpoint returned HTTP {code}")
-    media_type = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+    media_type = (
+        response.headers.get("content-type", "").partition(";")[0].strip().lower()
+    )
     if media_type != "application/json":
-        return ExportResult("failed", code, "OTLP receiver response Content-Type must be application/json")
+        return ExportResult(
+            "failed",
+            code,
+            "OTLP receiver response Content-Type must be application/json",
+        )
     try:
         body: object = response.json()
     except ValueError:
         return ExportResult("failed", code, "OTLP receiver returned invalid JSON")
     if not is_dict(body):
-        return ExportResult("failed", code, "OTLP receiver response must be a JSON object")
+        return ExportResult(
+            "failed", code, "OTLP receiver response must be a JSON object"
+        )
     partial = body.get("partialSuccess")
     if is_dict(partial) and partial.get("rejectedSpans") not in (None, 0, "0"):
         return ExportResult("failed", code, "OTLP receiver rejected the span")
     return ExportResult("sent", code)
 
 
-def export_attempt_span(span: AttemptSpan, *, client: httpx.Client | None = None) -> ExportResult:
+def export_attempt_span(
+    span: AttemptSpan, *, client: httpx.Client | None = None
+) -> ExportResult:
     """Send one span if FOREMAN_OTEL_ENDPOINT is set. The caller owns any supplied client."""
     endpoint = os.environ.get("FOREMAN_OTEL_ENDPOINT", "").strip()
     if not endpoint:
@@ -141,7 +166,9 @@ def export_attempt_span(span: AttemptSpan, *, client: httpx.Client | None = None
     try:
         url = _traces_url(endpoint)
         headers = _headers(os.environ.get("FOREMAN_OTEL_HEADERS", ""))
-        service_name = os.environ.get("FOREMAN_OTEL_SERVICE_NAME", "").strip() or "bookout-foreman"
+        service_name = (
+            os.environ.get("FOREMAN_OTEL_SERVICE_NAME", "").strip() or "bookout-foreman"
+        )
         payload = _payload(span, service_name)
         if client is not None:
             return _send(client, url, headers, payload)
@@ -149,5 +176,13 @@ def export_attempt_span(span: AttemptSpan, *, client: httpx.Client | None = None
             return _send(owned_client, url, headers, payload)
     except httpx.TimeoutException:
         return ExportResult("failed", detail="OTLP export timed out")
-    except (httpx.HTTPError, httpx.InvalidURL, OSError, ImportError, ValueError) as error:
-        return ExportResult("failed", detail=f"OTLP export failed ({type(error).__name__})")
+    except (
+        httpx.HTTPError,
+        httpx.InvalidURL,
+        OSError,
+        ImportError,
+        ValueError,
+    ) as error:
+        return ExportResult(
+            "failed", detail=f"OTLP export failed ({type(error).__name__})"
+        )

@@ -19,19 +19,37 @@ NAME = "exec"
 TOOL = {
     "name": NAME,
     "description": "Run one shell command in the run's attempt container, in the checkout, and return its output and how it ended.",
-    "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"],
-                    "additionalProperties": False},
+    "inputSchema": {
+        "type": "object",
+        "properties": {"command": {"type": "string"}},
+        "required": ["command"],
+        "additionalProperties": False,
+    },
 }
 
 
-def run(host: ContainerHost, container: str, workdir: Path, seconds: float, only: Sequence[str], command: str,
-        cancel: Future[None] | None = None) -> tuple[str, bool]:
+def run(
+    host: ContainerHost,
+    container: str,
+    workdir: Path,
+    seconds: float,
+    only: Sequence[str],
+    command: str,
+    cancel: Future[None] | None = None,
+) -> tuple[str, bool]:
     """The tool's text and whether it is an error."""
     if only and command.strip() not in only:
         return f"Foreman runs only these commands here: {list(only)}.", True
     lines: list[str] = []
     try:
-        result = host.run(container, command, cwd=workdir, log=lines.append, timeout=seconds, cancel=cancel or Future())
+        result = host.run(
+            container,
+            command,
+            cwd=workdir,
+            log=lines.append,
+            timeout=seconds,
+            cancel=cancel or Future(),
+        )
     except ContainerUnavailable as exc:
         return str(exc), True
     return f"{''.join(lines)}\nThe command {ended(result)}.", result != 0
@@ -52,15 +70,25 @@ class Arguments(BaseModel):
 ANSWER = TypeAdapter(dict[str, object])
 
 
-def answer(request: Request, host: ContainerHost, container: str, workdir: Path, seconds: float,
-           only: Sequence[str], cancel: Future[None] | None = None) -> dict[str, object] | None:
+def answer(
+    request: Request,
+    host: ContainerHost,
+    container: str,
+    workdir: Path,
+    seconds: float,
+    only: Sequence[str],
+    cancel: Future[None] | None = None,
+) -> dict[str, object] | None:
     """The JSON-RPC response to one request, or None for a notification."""
     if request.id is None:
         return None
     params = request.params
     if request.method == "initialize":
-        result: dict[str, object] = {"protocolVersion": params.get("protocolVersion", "2025-06-18"),
-                                     "capabilities": {"tools": {}}, "serverInfo": {"name": "foreman", "version": "1"}}
+        result: dict[str, object] = {
+            "protocolVersion": params.get("protocolVersion", "2025-06-18"),
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "foreman", "version": "1"},
+        }
     elif request.method == "tools/list":
         result = {"tools": [TOOL]}
     elif request.method == "tools/call" and params.get("name") == NAME:
@@ -74,7 +102,11 @@ def answer(request: Request, host: ContainerHost, container: str, workdir: Path,
     elif request.method == "ping":
         result = {}
     else:
-        return {"jsonrpc": "2.0", "id": request.id, "error": {"code": -32601, "message": f"Unknown method {request.method!r}."}}
+        return {
+            "jsonrpc": "2.0",
+            "id": request.id,
+            "error": {"code": -32601, "message": f"Unknown method {request.method!r}."},
+        }
     return {"jsonrpc": "2.0", "id": request.id, "result": result}
 
 
@@ -100,7 +132,9 @@ def main(argv: Sequence[str] = sys.argv[1:], host: ContainerHost | None = None) 
     def execute(request_id: int | str, request: Request, cancel: Future[None]) -> None:
         response = None
         try:
-            response = answer(request, docker, container, workdir, seconds, only, cancel)
+            response = answer(
+                request, docker, container, workdir, seconds, only, cancel
+            )
         finally:
             with ready:
                 del pending[request_id]
@@ -124,7 +158,9 @@ def main(argv: Sequence[str] = sys.argv[1:], host: ContainerHost | None = None) 
                         pending[cancelled][1].cancel()
                     else:
                         del pending[cancelled]
-            elif (response := answer(request, docker, container, workdir, seconds, only)) is not None:
+            elif (
+                response := answer(request, docker, container, workdir, seconds, only)
+            ) is not None:
                 write(response)
     with ready:
         ready.wait_for(lambda: not pending)

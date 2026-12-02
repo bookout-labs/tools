@@ -20,7 +20,9 @@ CANDIDATE_PORT = 8789
 START_TIMEOUT = 180
 STOP_GRACE = 2
 GIT_TIMEOUT = 120
-SMOKE_TIMEOUT = 3900  # The two-target deadline is 3605 seconds before launcher overhead.
+SMOKE_TIMEOUT = (
+    3900  # The two-target deadline is 3605 seconds before launcher overhead.
+)
 
 
 class Health(BaseModel):
@@ -40,14 +42,21 @@ def health(port: int) -> Health:
         connection.close()
 
 
-def handoff(port: int, envelope: Envelope) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
+def handoff(
+    port: int, envelope: Envelope
+) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
     connection = http.client.HTTPConnection(LOCAL, port, timeout=30)
     try:
-        connection.request("POST", "/", body=envelope.body, headers={
-            "X-GitHub-Delivery": envelope.id,
-            "X-GitHub-Event": envelope.event,
-            "X-Hub-Signature-256": envelope.signature,
-        })
+        connection.request(
+            "POST",
+            "/",
+            body=envelope.body,
+            headers={
+                "X-GitHub-Delivery": envelope.id,
+                "X-GitHub-Event": envelope.event,
+                "X-Hub-Signature-256": envelope.signature,
+            },
+        )
         if connection.sock is not None:
             connection.sock.settimeout(None)
         return connection, connection.getresponse()
@@ -77,17 +86,32 @@ class Host:
         return self.root / "active-pin"
 
     def write_pin(self, sha: str) -> None:
-        with NamedTemporaryFile(mode="w", dir=self.root, prefix="pin-", delete=False) as temporary:
+        with NamedTemporaryFile(
+            mode="w", dir=self.root, prefix="pin-", delete=False
+        ) as temporary:
             temporary.write(sha + "\n")
             temporary.flush()
             os.fsync(temporary.fileno())
         Path(temporary.name).replace(self.pin)
 
     def start(self, sha: str, port: int) -> Worker:
-        command = ["uvx", "--from", f"git+https://github.com/{TOOLS}@{sha}", "foreman",
-                   "receive", "--managed", "--port", str(port)]
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
-                                   start_new_session=True)
+        command = [
+            "uvx",
+            "--from",
+            f"git+https://github.com/{TOOLS}@{sha}",
+            "foreman",
+            "receive",
+            "--managed",
+            "--port",
+            str(port),
+        ]
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
         ready = Event()
         installed = Event()
 
@@ -108,7 +132,9 @@ class Host:
                 raise OSError(f"Receiver {sha} did not start on port {port}.")
             running = health(port)
             if running.sha != sha:
-                raise OSError(f"Receiver on port {port} runs {running.sha}, expected {sha}.")
+                raise OSError(
+                    f"Receiver on port {port} runs {running.sha}, expected {sha}."
+                )
             installed.set()
             if process.poll() is not None:
                 raise OSError(f"Receiver {sha} exited during startup.")
@@ -118,39 +144,79 @@ class Host:
             raise
 
     def fetch(self, sha: str) -> None:
-        subprocess.run(["git", "fetch", "--no-tags", f"https://github.com/{TOOLS}.git",
-                        "refs/heads/main:refs/remotes/studio/main"], cwd=self.source, stdin=subprocess.DEVNULL,
-                       timeout=GIT_TIMEOUT, check=True)
+        subprocess.run(
+            [
+                "git",
+                "fetch",
+                "--no-tags",
+                f"https://github.com/{TOOLS}.git",
+                "refs/heads/main:refs/remotes/studio/main",
+            ],
+            cwd=self.source,
+            stdin=subprocess.DEVNULL,
+            timeout=GIT_TIMEOUT,
+            check=True,
+        )
         if not self.ancestor(sha, "refs/remotes/studio/main"):
             raise OSError(f"Tools main no longer contains {sha}.")
 
     def verify_initial(self, tag: str, sha: str) -> None:
         ref = f"refs/tags/{tag}"
-        kind = subprocess.check_output(["git", "cat-file", "-t", ref], cwd=self.source, text=True, timeout=GIT_TIMEOUT).strip()
-        target = subprocess.check_output(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"], cwd=self.source, text=True,
-                                         timeout=GIT_TIMEOUT).strip()
+        kind = subprocess.check_output(
+            ["git", "cat-file", "-t", ref],
+            cwd=self.source,
+            text=True,
+            timeout=GIT_TIMEOUT,
+        ).strip()
+        target = subprocess.check_output(
+            ["git", "rev-parse", "--verify", f"{ref}^{{commit}}"],
+            cwd=self.source,
+            text=True,
+            timeout=GIT_TIMEOUT,
+        ).strip()
         if kind != "tag" or target != sha:
-            raise ValueError(f"The annotated initial tag {tag} does not point to {sha}.")
+            raise ValueError(
+                f"The annotated initial tag {tag} does not point to {sha}."
+            )
 
     def ancestor(self, ancestor: str, sha: str) -> bool:
         if ancestor == sha:
             return True
-        answer = subprocess.run(["git", "merge-base", "--is-ancestor", ancestor, sha], cwd=self.source,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=GIT_TIMEOUT, check=False)
+        answer = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", ancestor, sha],
+            cwd=self.source,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=GIT_TIMEOUT,
+            check=False,
+        )
         return answer.returncode == 0
 
     def smoke(self, sha: str) -> tuple[int, str]:
         checkout = self.root / f"smoke-{sha}"
-        subprocess.run(["git", "worktree", "add", "--detach", str(checkout), sha], cwd=self.source,
-                       timeout=GIT_TIMEOUT, check=True)
+        subprocess.run(
+            ["git", "worktree", "add", "--detach", str(checkout), sha],
+            cwd=self.source,
+            timeout=GIT_TIMEOUT,
+            check=True,
+        )
         try:
             with TemporaryFile(mode="w+t", dir=self.root) as output:
                 with owned_group(
-                    ["uv", "run", "--locked", "foreman", "smoke"], cwd=checkout, stdin=subprocess.DEVNULL,
-                    stdout=output, stderr=subprocess.STDOUT, env={**os.environ, "FOREMAN_STUDIO_RELEASE_SMOKE": "1"},
+                    ["uv", "run", "--locked", "foreman", "smoke"],
+                    cwd=checkout,
+                    stdin=subprocess.DEVNULL,
+                    stdout=output,
+                    stderr=subprocess.STDOUT,
+                    env={**os.environ, "FOREMAN_STUDIO_RELEASE_SMOKE": "1"},
                 ) as process:
                     code = process.wait(timeout=SMOKE_TIMEOUT)
                 output.seek(0)
                 return code, output.read()
         finally:
-            subprocess.run(["git", "worktree", "remove", str(checkout)], cwd=self.source, timeout=GIT_TIMEOUT, check=True)
+            subprocess.run(
+                ["git", "worktree", "remove", str(checkout)],
+                cwd=self.source,
+                timeout=GIT_TIMEOUT,
+                check=True,
+            )

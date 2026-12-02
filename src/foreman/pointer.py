@@ -33,7 +33,9 @@ def load_pointer(path: Path) -> Pointer:
     keys: set[str] = set()
     for key in data:
         if not isinstance(key, str):
-            raise PointerError(f"pointer keys must be strings, got {type(key).__name__}")
+            raise PointerError(
+                f"pointer keys must be strings, got {type(key).__name__}"
+            )
         keys.add(key)
     unknown = keys - set(REQUIRED) - set(OPTIONAL)
     if unknown:

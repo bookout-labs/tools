@@ -37,8 +37,12 @@ def verify_directory(verify_skill: str) -> str:
 def protected(path: str, verify_skill: str) -> bool:
     """Whether a path is protected by the contract (accepted tests are tracked separately)."""
     directory = verify_directory(verify_skill)
-    return (under_directory(path, FOREMAN_DIRECTORY) or under_directory(path, WORKFLOWS_PATH)
-            or path == verify_skill or bool(directory and under_directory(path, directory)))
+    return (
+        under_directory(path, FOREMAN_DIRECTORY)
+        or under_directory(path, WORKFLOWS_PATH)
+        or path == verify_skill
+        or bool(directory and under_directory(path, directory))
+    )
 
 
 class ContractError(ValueError):
@@ -53,16 +57,27 @@ def _command(value: str) -> str:
 
 def _relative_path(value: str) -> str:
     # rules.paths: a relative path inside the checkout, with no traversal.
-    if (not value.strip() or value.startswith("/") or "\\" in value or "\0" in value
-            or any(part in {"", ".", ".."} for part in value.split("/"))):
-        raise ValueError("must be a relative path inside the checkout, with no blank, '.', '..' or empty parts")
+    if (
+        not value.strip()
+        or value.startswith("/")
+        or "\\" in value
+        or "\0" in value
+        or any(part in {"", ".", ".."} for part in value.split("/"))
+    ):
+        raise ValueError(
+            "must be a relative path inside the checkout, with no blank, '.', '..' or empty parts"
+        )
     return value
 
 
 def _repository(value: str) -> str:
     # OWNER/NAME in GitHub's ASCII name characters. A '.' or '..' segment would leave the checkout it names.
-    if not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", value) or any(part in {".", ".."} for part in value.split("/")):
-        raise ValueError("must be OWNER/NAME in letters, digits, '.', '_' and '-', with no '.' or '..' part")
+    if not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", value) or any(
+        part in {".", ".."} for part in value.split("/")
+    ):
+        raise ValueError(
+            "must be OWNER/NAME in letters, digits, '.', '_' and '-', with no '.' or '..' part"
+        )
     return value
 
 
@@ -124,7 +139,11 @@ class Contract(_Strict):
     @property
     def reports(self) -> list[str]:
         """The JUnit XML reports the check writes, as a list."""
-        return [self.test_report] if isinstance(self.test_report, str) else self.test_report
+        return (
+            [self.test_report]
+            if isinstance(self.test_report, str)
+            else self.test_report
+        )
 
 
 class _Constructor(Protocol):
@@ -141,10 +160,14 @@ class _ContractLoader(yaml.SafeLoader):
     so the load names a repeated key and refuses a merge key, and every key reaches the strict model."""
 
     @override
-    def construct_mapping(self, node: yaml.Node, deep: bool = False) -> dict[Hashable, object]:
+    def construct_mapping(
+        self, node: yaml.Node, deep: bool = False
+    ) -> dict[Hashable, object]:
         # A !!map tag on a scalar or sequence reaches here too, so the node's kind is checked first.
         if not isinstance(node, yaml.MappingNode):
-            raise ContractError(f"a {node.tag} value at line {node.start_mark.line + 1} is not a mapping")
+            raise ContractError(
+                f"a {node.tag} value at line {node.start_mark.line + 1} is not a mapping"
+            )
         mapping: dict[Hashable, object] = {}
         for key_node, value_node in node.value:
             line = key_node.start_mark.line + 1
@@ -167,15 +190,28 @@ def parse_contract(text: bytes) -> Contract:
     try:
         return Contract.model_validate(raw)
     except ValidationError as exc:
-        raise ContractError("; ".join(f"{'.'.join(map(str, error['loc'])) or 'the file'}: {error['msg']}"
-                                      for error in exc.errors())) from exc
+        raise ContractError(
+            "; ".join(
+                f"{'.'.join(map(str, error['loc'])) or 'the file'}: {error['msg']}"
+                for error in exc.errors()
+            )
+        ) from exc
 
 
-def run_production_check(check: ProductionCheck, commit: str, cwd: Path) -> tuple[int | None, str]:
+def run_production_check(
+    check: ProductionCheck, commit: str, cwd: Path
+) -> tuple[int | None, str]:
     """The production check's exit for the commit, None when it did not end within timeout_seconds, and its output. It runs
     on the Foreman host with the commit as its argument and no environment but PATH, so no credential reaches it."""
-    with owned_group(["sh", "-c", check.command, "production_check", commit], cwd=cwd, env={"PATH": os.environ.get("PATH", os.defpath)},
-                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
+    with owned_group(
+        ["sh", "-c", check.command, "production_check", commit],
+        cwd=cwd,
+        env={"PATH": os.environ.get("PATH", os.defpath)},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    ) as process:
         try:
             output, _ = process.communicate(timeout=check.timeout_seconds)
         except subprocess.TimeoutExpired:

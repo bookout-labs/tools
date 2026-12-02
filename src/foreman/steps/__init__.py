@@ -53,15 +53,26 @@ from foreman.workspace import (
     WorkState,
 )
 
-DispatchGraph = CompiledStateGraph[DispatchState, DispatchRun, DispatchInput, DispatchResult]
+DispatchGraph = CompiledStateGraph[
+    DispatchState, DispatchRun, DispatchInput, DispatchResult
+]
 STOP, ESCAPE = "foreman stop", "foreman escape"
 CANCELLATION = "Foreman cancelled this run, so it closed this pull request. The branch stays in place."
 TOO_LATE = "The human's stop came after GitHub merged the pull request, too late to cancel the run."
 # A wake restarts merge at arm and passes back to the step its saved wait is in, which reads GitHub again.
-RESUMES = {"merge.arm": ("merge.arm", "merge.observe"), "merge.observe": ("merge.observe",)}
+RESUMES = {
+    "merge.arm": ("merge.arm", "merge.observe"),
+    "merge.observe": ("merge.observe",),
+}
 SPEC_ENTRIES = {"supplied_slice": "validate", "plan": "draft"}
-STAGE_ENTRIES = {"triage": "admit", "research": "answer", "implement": "prepare",
-                 "verify": "drive", "review": "inspect", "merge": "arm"}
+STAGE_ENTRIES = {
+    "triage": "admit",
+    "research": "answer",
+    "implement": "prepare",
+    "verify": "drive",
+    "review": "inspect",
+    "merge": "arm",
+}
 
 
 # The merge commit of the saved Foreman run that recorded the repository's issue as its revert, or None (triage.admit, TR8).
@@ -73,7 +84,9 @@ def no_reverts(repo: str, issue: int) -> str | None:
     return None
 
 
-def no_production_confirmation(repo: str, parent: int, child: int | None) -> bool | None:
+def no_production_confirmation(
+    repo: str, parent: int, child: int | None
+) -> bool | None:
     return None
 
 
@@ -111,56 +124,97 @@ class StageRun:
     dispatch: Callable[[DispatchStage, DeliveryState, str], DispatchRun]
     apply: Callable[[DispatchStage, DeliveryState, DispatchResult], DeliveryUpdate]
     rewrite: Rewrite = no_rewrite
-    start: StartSettings | None = None  # The run context's login and caps (LiveRun.start).
+    start: StartSettings | None = (
+        None  # The run context's login and caps (LiveRun.start).
+    )
     greens: GreenChecks | None = None  # The host's green full checks (LiveRun.greens).
-    reverts: Reverts = no_reverts  # The reverts the host's saved runs recorded (LiveRun.reverts).
+    reverts: Reverts = (
+        no_reverts  # The reverts the host's saved runs recorded (LiveRun.reverts).
+    )
     production_confirmation: ProductionConfirmation = no_production_confirmation
     resumed_step: StepResume | None = None
     merged_pr: int | None = None
     for_lane: Callable[[str, str], "StageRun"] | None = None
 
     def failed_checks(self, checks: ChecksState) -> int:
-        return checks.verify_failures - (self.start.failed_checks_at_start if self.start else 0)
+        return checks.verify_failures - (
+            self.start.failed_checks_at_start if self.start else 0
+        )
 
     def compile(
-        self, stage: str, graph: StateGraph[DeliveryState, None, StageInput, DeliveryState],
+        self,
+        stage: str,
+        graph: StateGraph[DeliveryState, None, StageInput, DeliveryState],
         declarations: Mapping[str, object],
     ) -> CompiledStateGraph[DeliveryState, None, StageInput, DeliveryState]:
         entries = SPEC_ENTRIES if stage == "spec" else {"entry": STAGE_ENTRIES[stage]}
-        name, steps = (self.resumed_step.name, self.resumed_step.steps) if self.resumed_step else ("", ())
+        name, steps = (
+            (self.resumed_step.name, self.resumed_step.steps)
+            if self.resumed_step
+            else ("", ())
+        )
         saved_stage, _, step = name.partition(".")
+
         def entry(state: DeliveryState) -> str:
             return state["plan"].triage if stage == "spec" else "entry"
 
         if saved_stage == stage:
             # A later visit to this stage uses its ordinary entry.
             graph.add_conditional_edges(
-                START, lambda state: "resume" if tuple(state.get("steps", [])) == steps else entry(state),
-                {**entries, "resume": step})
+                START,
+                lambda state: (
+                    "resume" if tuple(state.get("steps", [])) == steps else entry(state)
+                ),
+                {**entries, "resume": step},
+            )
         elif stage == "spec":
             graph.add_conditional_edges(START, entry, entries)
         else:
             graph.add_edge(START, entries["entry"])
-        return graph.compile().with_config({"metadata": {"contract_id": stage, "stage_declarations": declarations}})
+        return graph.compile().with_config(
+            {"metadata": {"contract_id": stage, "stage_declarations": declarations}}
+        )
 
     def reconcile_attempt(self, state: DeliveryState) -> DeliveryUpdate:
         work, workspace = state.get("work", WorkState()), self.workspace
         # A rejected reconciliation or cut-off call leaves the edits for Edit and Dispatch to reconcile.
-        if (work.built and work.candidate is None) or cut_off(state.get("attempts", []), "implement"):
+        if (work.built and work.candidate is None) or cut_off(
+            state.get("attempts", []), "implement"
+        ):
             return {}
         try:
             tree = workspace.inspect()
-            descends = tree.head == work.attempt_head or workspace.contains_commit(tree.head, work.attempt_head)
-            if tree.branch == work.branch and descends and (
-                    tree.clean or self.dispatch("implement", state, work.owned).fingerprint() == work.owned):
+            descends = tree.head == work.attempt_head or workspace.contains_commit(
+                tree.head, work.attempt_head
+            )
+            if (
+                tree.branch == work.branch
+                and descends
+                and (
+                    tree.clean
+                    or self.dispatch("implement", state, work.owned).fingerprint()
+                    == work.owned
+                )
+            ):
                 return {}
         except (WorkspaceError, ForgeError) as exc:
-            code = Halt.dirty_worktree if isinstance(exc, UnrecognizedCheckout) else Halt.git_failed
+            code = (
+                Halt.dirty_worktree
+                if isinstance(exc, UnrecognizedCheckout)
+                else Halt.git_failed
+            )
             return stopped(code, str(exc))
-        return stopped(Halt.dirty_worktree, f"The checkout differs from the saved attempt on {work.branch}. It is preserved.")
+        return stopped(
+            Halt.dirty_worktree,
+            f"The checkout differs from the saved attempt on {work.branch}. It is preserved.",
+        )
 
-    def bind(self, step: Callable[[DeliveryState, "StageRun"], DeliveryUpdate], *,
-             reconcile: Callable[[DeliveryState], DeliveryUpdate] | None = None) -> Callable[[DeliveryState], DeliveryUpdate]:
+    def bind(
+        self,
+        step: Callable[[DeliveryState, "StageRun"], DeliveryUpdate],
+        *,
+        reconcile: Callable[[DeliveryState], DeliveryUpdate] | None = None,
+    ) -> Callable[[DeliveryState], DeliveryUpdate]:
         """The step as a graph node. The node keeps the step's identity, so introspection names the step as its owner.
 
         The node records the drawn step it starts and rewrites the run report then. A step that reads the human's stop
@@ -175,29 +229,55 @@ class StageRun:
             steps = state.get("steps", [])
             if resumed(name, steps):
                 return step(state, replace(self, rewrite=no_rewrite))
-            if (reconcile is not None and self.resumed_step
-                    and (self.resumed_step.name, self.resumed_step.steps) == (name, tuple(steps)) and (halt := reconcile(state))):
+            if (
+                reconcile is not None
+                and self.resumed_step
+                and (self.resumed_step.name, self.resumed_step.steps)
+                == (name, tuple(steps))
+                and (halt := reconcile(state))
+            ):
                 return halt
             state = {**state, "steps": [*steps, name]}
             if not reads_stop:
                 self.rewrite(state, None)
             return {**step(state, self), "steps": state["steps"]}
+
         return node
 
-    def call(self, graph: DispatchGraph, name: DispatchStage, state: DeliveryState, owned: str = "") -> DispatchResult:
+    def call(
+        self,
+        graph: DispatchGraph,
+        name: DispatchStage,
+        state: DeliveryState,
+        owned: str = "",
+    ) -> DispatchResult:
         """One dispatch for the step. Its calls' records are saved when it returns, so the run report is rewritten then."""
         attempts = state.get("attempts", [])
         inputs: DispatchInput = {"caller": state, "stage": name}
         # The resumed step can dispatch again after this call, with a longer ledger.
-        if (saved := self.resumed_step) and tuple(state.get("steps", [])) == (*saved.steps, saved.name) and len(attempts) == saved.attempts:
+        if (
+            (saved := self.resumed_step)
+            and tuple(state.get("steps", [])) == (*saved.steps, saved.name)
+            and len(attempts) == saved.attempts
+        ):
             inputs = {**inputs, **saved.dispatch}
         result = graph.invoke(inputs, context=self.dispatch(name, state, owned))
-        self.rewrite({**state, "attempts": [*attempts, *result.get("attempts", [])]}, None)
+        self.rewrite(
+            {**state, "attempts": [*attempts, *result.get("attempts", [])]}, None
+        )
         return result
 
     def consult(
-        self, graph: DispatchGraph, name: GateStage, state: DeliveryState, scope: Callable[[DeliveryState], list[object]],
-        *, owned: str = "", answered: Callable[[DeliveryState, str], DeliveryUpdate] = lambda state, answer: {},
+        self,
+        graph: DispatchGraph,
+        name: GateStage,
+        state: DeliveryState,
+        scope: Callable[[DeliveryState], list[object]],
+        *,
+        owned: str = "",
+        answered: Callable[
+            [DeliveryState, str], DeliveryUpdate
+        ] = lambda state, answer: {},
     ) -> tuple[DeliveryUpdate, str]:
         """Dispatch a worker until it returns no question. Each question waits at the stage's gate for the human.
 
@@ -223,36 +303,80 @@ class StageRun:
             current = {**current, **update}
             plan = current["plan"]
             revision = spec_digest([name, *scope(current), question])
-            reply: GateReply = interrupt(HumanPrompt(stage=name, question=question, revision=revision, attempts=attempts,
-                                                     models_used=update.get("models_used", {})).model_dump())
+            reply: GateReply = interrupt(
+                HumanPrompt(
+                    stage=name,
+                    question=question,
+                    revision=revision,
+                    attempts=attempts,
+                    models_used=update.get("models_used", {}),
+                ).model_dump()
+            )
             answer = reply["answer"]
             if answer == "cancel":
-                return {**update, "human_question": "", "attempts": attempts, **cancel(current, self)}, owned
-            asked: HumanAnswer = {"stage": name, "question": question, "answer": answer, "revision": revision}
+                return {
+                    **update,
+                    "human_question": "",
+                    "attempts": attempts,
+                    **cancel(current, self),
+                }, owned
+            asked: HumanAnswer = {
+                "stage": name,
+                "question": question,
+                "answer": answer,
+                "revision": revision,
+            }
             if name == "spec_check" and plan.spec_candidate is not None:
                 asked["candidate"] = plan.spec_candidate["revision"]
-            update.update(human_question="", human_answers=[*update.get("human_answers", state.get("human_answers", [])), answer],
-                          plan=plan.model_copy(update={"human_qa": [*plan.human_qa, asked]}))
-            current = {**current, **update, "attempts": [*state.get("attempts", []), *attempts]}
+            update.update(
+                human_question="",
+                human_answers=[
+                    *update.get("human_answers", state.get("human_answers", [])),
+                    answer,
+                ],
+                plan=plan.model_copy(update={"human_qa": [*plan.human_qa, asked]}),
+            )
+            current = {
+                **current,
+                **update,
+                "attempts": [*state.get("attempts", []), *attempts],
+            }
             update.update(answered(current, answer))
             current = {**current, **update}
 
 
-def merge_authorization_revision(state: DeliveryState, number: int, head: str, base: str) -> str:
+def merge_authorization_revision(
+    state: DeliveryState, number: int, head: str, base: str
+) -> str:
     review = state["review"]
     receipt = review.review_receipt
-    return spec_digest(["large plan merge", review.review_run_id, state["run"].repo.lower(), number, head, base,
-                        receipt["id"] if receipt else None, len(review.review_findings)])
+    return spec_digest(
+        [
+            "large plan merge",
+            review.review_run_id,
+            state["run"].repo.lower(),
+            number,
+            head,
+            base,
+            receipt["id"] if receipt else None,
+            len(review.review_findings),
+        ]
+    )
 
 
 def merge_authorized(state: DeliveryState, number: int, head: str, base: str) -> bool:
     revision = merge_authorization_revision(state, number, head, base)
-    return any(answer["stage"] == "merge" and answer.get("revision") == revision and answer["answer"] == f"merge {head}"
-               for answer in state["plan"].human_qa)
+    return any(
+        answer["stage"] == "merge"
+        and answer.get("revision") == revision
+        and answer["answer"] == f"merge {head}"
+        for answer in state["plan"].human_qa
+    )
 
 
-def merge_authorization(state: DeliveryState, run: StageRun, observation: Observation,
-                        report: ReviewRound) -> HumanPrompt | MergeWait | str | None:
+def merge_authorization(
+    state: DeliveryState, run: StageRun, observation: Observation, report: ReviewRound
+) -> HumanPrompt | MergeWait | str | None:
     pr, repo = observation.pr, observation.repo
     number, head, base = pr.number, pr.head.sha, report.base
     verify = state.get("verify", VerifyState())
@@ -263,23 +387,48 @@ def merge_authorization(state: DeliveryState, run: StageRun, observation: Observ
             return str(exc)
         if not replay.passed:
             return replay_summary(replay)
-    trace = next((row for row in verify.criteria if row["criterion"] == LARGE_PLAN_TRACE), None)
-    if (verify.outcome != "posted" or verify.stale or verify.tested_head != head or not verify.evidence_url
-            or trace is None or trace["result"] != "passed"):
-        return "The reviewed head needs head-bound Verify evidence of unaided completion."
+    trace = next(
+        (row for row in verify.criteria if row["criterion"] == LARGE_PLAN_TRACE), None
+    )
+    if (
+        verify.outcome != "posted"
+        or verify.stale
+        or verify.tested_head != head
+        or not verify.evidence_url
+        or trace is None
+        or trace["result"] != "passed"
+    ):
+        return (
+            "The reviewed head needs head-bound Verify evidence of unaided completion."
+        )
     if not run.forge.approved_for_merge(repo, number, head, base):
-        return MergeWait(step="arm", detail="Waiting for repository approval at the reviewed head and base.")
+        return MergeWait(
+            step="arm",
+            detail="Waiting for repository approval at the reviewed head and base.",
+        )
     if merge_authorized(state, number, head, base):
         return None
-    checks = ", ".join(f"{check.context}: {check.state}" for check in observation.checks)
-    notes = "\n".join(f"- {finding.summary}" for finding in report.findings if not finding.blocking)
+    checks = ", ".join(
+        f"{check.context}: {check.state}" for check in observation.checks
+    )
+    notes = "\n".join(
+        f"- {finding.summary}" for finding in report.findings if not finding.blocking
+    )
     receipt = state["review"].review_receipt
     assert receipt is not None
-    review_url = f"https://github.com/{repo}/pull/{number}#pullrequestreview-{receipt['id']}"
-    question = (f"Authorize this reviewed large-plan head?\n\nPR #{number} at {head}. Review base: {base}.\n"
-                f"Review: {review_url}\nRequired checks: {checks}\nUnaided Verify evidence: {verify.evidence_url}\n"
-                f"Remaining notes:\n{notes or 'None.'}\n\nReply with `merge {head}` or `cancel`.")
-    return HumanPrompt(stage="merge", question=question, revision=merge_authorization_revision(state, number, head, base))
+    review_url = (
+        f"https://github.com/{repo}/pull/{number}#pullrequestreview-{receipt['id']}"
+    )
+    question = (
+        f"Authorize this reviewed large-plan head?\n\nPR #{number} at {head}. Review base: {base}.\n"
+        f"Review: {review_url}\nRequired checks: {checks}\nUnaided Verify evidence: {verify.evidence_url}\n"
+        f"Remaining notes:\n{notes or 'None.'}\n\nReply with `merge {head}` or `cancel`."
+    )
+    return HumanPrompt(
+        stage="merge",
+        question=question,
+        revision=merge_authorization_revision(state, number, head, base),
+    )
 
 
 def is_stop(comment: str) -> bool:
@@ -291,8 +440,14 @@ def is_escape(comment: str) -> bool:
     return comment.strip().partition("\n")[0].strip() == ESCAPE
 
 
-def human_stop(state: DeliveryState, run: StageRun, failure: Halt = Halt.git_failed, *,
-               merging: bool = False, comments: list[str] | None = None) -> DeliveryUpdate:
+def human_stop(
+    state: DeliveryState,
+    run: StageRun,
+    failure: Halt = Halt.git_failed,
+    *,
+    merging: bool = False,
+    comments: list[str] | None = None,
+) -> DeliveryUpdate:
     """Each stage's first step reads the issue for the human's stop before any paid call or write (rules.gates.continuation).
 
     A stop is a comment under the human's identity whose first line is exactly foreman stop. It ends the run as cancel does.
@@ -313,16 +468,27 @@ def human_stop(state: DeliveryState, run: StageRun, failure: Halt = Halt.git_fai
     return update
 
 
-def read_stop(forge: Forge, login: str, repo: str, issue: int) -> tuple[bool, list[str]]:
+def read_stop(
+    forge: Forge, login: str, repo: str, issue: int
+) -> tuple[bool, list[str]]:
     records = human_comment_records(forge, login, repo, issue)
     stops = [comment for comment in records if is_stop(comment.body or "")]
     ready = forge.ready_labeled_at(repo, issue) if stops else None
-    counted = any(ready is None or (comment.created_at is not None and comment.created_at > ready) for comment in stops)
+    counted = any(
+        ready is None or (comment.created_at is not None and comment.created_at > ready)
+        for comment in stops
+    )
     return counted, [(comment.body or "").strip() for comment in records]
 
 
-def cancel(state: DeliveryState, run: StageRun, failure: Halt = Halt.git_failed,
-           requested: Callable[[], bool] = lambda: True, *, merging: bool = False) -> DeliveryUpdate:
+def cancel(
+    state: DeliveryState,
+    run: StageRun,
+    failure: Halt = Halt.git_failed,
+    requested: Callable[[], bool] = lambda: True,
+    *,
+    merging: bool = False,
+) -> DeliveryUpdate:
     """End the run cancelled when requested, or halt when GitHub cannot settle it."""
     update, failed = settle_cancellation(state, run.forge, requested, merging=merging)
     if failed is not None:
@@ -332,7 +498,11 @@ def cancel(state: DeliveryState, run: StageRun, failure: Halt = Halt.git_failed,
 
 
 def settle_cancellation(
-    state: DeliveryState, forge: Forge, requested: Callable[[], bool], *, merging: bool,
+    state: DeliveryState,
+    forge: Forge,
+    requested: Callable[[], bool],
+    *,
+    merging: bool,
 ) -> tuple[DeliveryUpdate, tuple[str, ForgeError] | None]:
     """Read the PR before the issue in merge. If a close races a merge, observed merge wins."""
     repo, branch = state["run"].repo, state.get("work", WorkState()).branch
@@ -357,20 +527,43 @@ def settle_cancellation(
         return {}, (failed, exc)
     if not merging:
         return {"stop": "cancelled"}, None
-    return ({"halt_detail": TOO_LATE} if pr is not None and pr.state == "MERGED" else {"stop": "cancelled"}), None
+    return (
+        {"halt_detail": TOO_LATE}
+        if pr is not None and pr.state == "MERGED"
+        else {"stop": "cancelled"}
+    ), None
 
 
-def hand_fixes(merge: MergeState | None, forge: Forge, repo: str, head: str, moved: str) -> MergeState:
+def hand_fixes(
+    merge: MergeState | None, forge: Forge, repo: str, head: str, moved: str
+) -> MergeState:
     """The run's merge record with each commit the PR's branch gained after the head Foreman published that the App did not
     make, recorded once as a hand fix when Foreman reads the moved PR (scorers.escape_input). Raises ForgeError."""
     merge = merge or MergeState()
     known = {escape.key for escape in merge.escapes}
-    return merge.model_copy(update={"escapes": [*merge.escapes, *(
-        Escape(kind="hand_fix", key=sha, evidence=f"Commit {sha} by {author} on the pull request's branch.")
-        for sha, author in forge.foreign_commits(repo, head, moved) if sha not in known)]})
+    return merge.model_copy(
+        update={
+            "escapes": [
+                *merge.escapes,
+                *(
+                    Escape(
+                        kind="hand_fix",
+                        key=sha,
+                        evidence=f"Commit {sha} by {author} on the pull request's branch.",
+                    )
+                    for sha, author in forge.foreign_commits(repo, head, moved)
+                    if sha not in known
+                ),
+            ]
+        }
+    )
 
 
 def follow(state: DeliveryState, before: str, after: str) -> DeliveryUpdate:
     """Foreman moved the checkout without changing the builder's tree, so its saved conversation moves too (D5)."""
     saved = state.get("builder_session")
-    return {"builder_session": {**saved, "fingerprint": after}} if saved and saved["fingerprint"] == before else {}
+    return (
+        {"builder_session": {**saved, "fingerprint": after}}
+        if saved and saved["fingerprint"] == before
+        else {}
+    )

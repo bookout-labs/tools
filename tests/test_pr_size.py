@@ -1,4 +1,3 @@
-
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,7 +20,10 @@ class InspectionAttributesTest(unittest.TestCase):
         self.git("remote", "add", "origin", str(remote))
         self.git("config", "user.name", "Synthetic Test")
         self.git("config", "user.email", "synthetic@example.invalid")
-        self.write(".gitattributes", (Path(__file__).resolve().parents[1] / ".gitattributes").read_text())
+        self.write(
+            ".gitattributes",
+            (Path(__file__).resolve().parents[1] / ".gitattributes").read_text(),
+        )
         self.write("src/items.py", "old item\n")
         self.base = self.commit()
         # Main moves past the branch point, so only the merge base can give the PR's count.
@@ -32,7 +34,11 @@ class InspectionAttributesTest(unittest.TestCase):
 
     def git(self, *args):
         return subprocess.run(
-            ["git", *args], cwd=self.root, capture_output=True, text=True, check=True,
+            ["git", *args],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            check=True,
         ).stdout.strip()
 
     def write(self, path, text):
@@ -53,9 +59,21 @@ class InspectionAttributesTest(unittest.TestCase):
         self.git("config", "grep.extendedRegexp", "true")
         self.git("config", "color.grep", "always")
         self.write("../local-attributes", "src/items.py -diff\n")
-        self.git("config", "core.attributesFile", str(self.root.parent / "local-attributes"))
+        self.git(
+            "config", "core.attributesFile", str(self.root.parent / "local-attributes")
+        )
         raw = LiveWorkspace(self.root)._inspection_git(
-            self.base, "grep", "-c", "-I", "-z", "--no-textconv", "-e", "^", head,
-            "--", "src/items.py", allowed_returncodes=(0, 1),
+            self.base,
+            "grep",
+            "-c",
+            "-I",
+            "-z",
+            "--no-textconv",
+            "-e",
+            "^",
+            head,
+            "--",
+            "src/items.py",
+            allowed_returncodes=(0, 1),
         )
         self.assertEqual(raw, head.encode() + b":src/items.py\x002\n")

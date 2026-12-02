@@ -12,25 +12,37 @@ if TYPE_CHECKING:
 
 def batch(state: "DeliveryState | DeliveryResult") -> list[int]:
     plan = state.get("plan")
-    return plan.batch_issues if plan and plan.batch_issues and LargePlan.from_request(state["run"].request) else []
+    return (
+        plan.batch_issues
+        if plan and plan.batch_issues and LargePlan.from_request(state["run"].request)
+        else []
+    )
 
 
-def prefix(workspace: "Workspace", state: "DeliveryState | DeliveryResult", head: str | None) -> list[tuple[int, str]]:
+def prefix(
+    workspace: "Workspace", state: "DeliveryState | DeliveryResult", head: str | None
+) -> list[tuple[int, str]]:
     children = batch(state)
     if not children or head is None or head == state["run"].base_sha:
         return []
     commits = workspace.slice_history(state["run"].base_sha, head)
     if not commits or commits[0][1] != state["run"].base_sha:
-        raise WorkspaceError("The parent branch does not first-parent descend from the admitted base.")
+        raise WorkspaceError(
+            "The parent branch does not first-parent descend from the admitted base."
+        )
     checked: list[tuple[int, str]] = []
     for sha, parents, trailer in commits:
         if len(checked) == len(children):
             if trailer:
-                raise WorkspaceError(f"Unexpected slice trailer on combined repair {sha}.")
+                raise WorkspaceError(
+                    f"Unexpected slice trailer on combined repair {sha}."
+                )
         else:
             child = children[len(checked)]
             if trailer != f"#{child}" or " " in parents:
-                raise WorkspaceError(f"The checked slice prefix requires Foreman-Slice: #{child} on {sha}.")
+                raise WorkspaceError(
+                    f"The checked slice prefix requires Foreman-Slice: #{child} on {sha}."
+                )
             checked.append((child, sha))
     return checked
 
@@ -55,11 +67,15 @@ def through(plan: "PlanState", child: int | None) -> "PlanState":
     if child is None:
         return plan
     end = plan.batch_issues.index(child) + 1
-    return plan.model_copy(update={"batch_issues": plan.batch_issues[:end], "slices": plan.slices[:end]})
+    return plan.model_copy(
+        update={"batch_issues": plan.batch_issues[:end], "slices": plan.slices[:end]}
+    )
 
 
 def only(plan: "PlanState", child: int | None) -> "PlanState":
     if child is None:
         return plan
     index = plan.batch_issues.index(child)
-    return plan.model_copy(update={"batch_issues": [child], "slices": [plan.slices[index]]})
+    return plan.model_copy(
+        update={"batch_issues": [child], "slices": [plan.slices[index]]}
+    )

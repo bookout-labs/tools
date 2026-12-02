@@ -107,17 +107,27 @@ class TraceCheck(TraceAnswer):
     @model_validator(mode="after")
     def complete(self) -> Self:
         if (self.checked_trace is None) == (self.human_question is None):
-            raise ValueError("Supply the complete checked trace or ask a drawing question.")
+            raise ValueError(
+                "Supply the complete checked trace or ask a drawing question."
+            )
         return self
 
     def covers(self, draft: TraceDraft) -> None:
         if self.checked_trace is None:
             return
         dispositions = [row.key for row in self.corrections]
-        if len(dispositions) != len(draft.rows) or set(dispositions) != {row.key for row in draft.rows}:
+        if len(dispositions) != len(draft.rows) or set(dispositions) != {
+            row.key for row in draft.rows
+        }:
             raise InvalidOutput("Give a disposition for every draft row exactly once.")
-        final = {row.key: spec_digest(row.model_dump(exclude={"citation"})) for row in self.checked_trace.rows}
-        original = {row.key: spec_digest(row.model_dump(exclude={"citation"})) for row in draft.rows}
+        final = {
+            row.key: spec_digest(row.model_dump(exclude={"citation"}))
+            for row in self.checked_trace.rows
+        }
+        original = {
+            row.key: spec_digest(row.model_dump(exclude={"citation"}))
+            for row in draft.rows
+        }
         for row in self.corrections:
             if row.expectation is None and final.get(row.key) != original[row.key]:
                 raise InvalidOutput(f"Name the changed expectation for {row.key}.")
@@ -128,7 +138,9 @@ def unique_rows(rows: list[TraceRow]) -> None:
         raise ValueError("Each stage, step and occurrence identifies one row.")
 
 
-def trace_dispatch(dispatch: "DispatchRun", state: "DeliveryState", stage: str) -> "DispatchRun":
+def trace_dispatch(
+    dispatch: "DispatchRun", state: "DeliveryState", stage: str
+) -> "DispatchRun":
     def draft() -> dict[str, object]:
         build = state.get("lane_build")
         assert build and build.trace and dispatch.journal is not None
@@ -139,21 +151,34 @@ def trace_dispatch(dispatch: "DispatchRun", state: "DeliveryState", stage: str) 
     def prepare() -> DispatchPlanRecord:
         selection = LargePlan.from_request(state["run"].request)
         assert selection is not None
-        pinned: dict[str, object] = dict(selection.trace_inputs(dispatch.workspace, state["run"].base_sha))
+        pinned: dict[str, object] = dict(
+            selection.trace_inputs(dispatch.workspace, state["run"].base_sha)
+        )
         if stage == "trace_check":
             pinned["trace_draft"] = draft()
-        markers = {revision for name, revision in trace_revisions(state) if name == stage}
-        rulings = [row for row in state["plan"].human_qa if row.get("revision") in markers]
+        markers = {
+            revision for name, revision in trace_revisions(state) if name == stage
+        }
+        rulings = [
+            row for row in state["plan"].human_qa if row.get("revision") in markers
+        ]
         plan = dispatch.plan
         instruction = (
             f"{plan['instruction']}\n\nApproved drawing commit: {selection.drawing}."
-            "\nPinned files are path/content pairs.\n\nPinned inputs:\n" + json.dumps(pinned)
+            "\nPinned files are path/content pairs.\n\nPinned inputs:\n"
+            + json.dumps(pinned)
         )
         if rulings:
             instruction += "\n\nDrawing clarifications:\n" + json.dumps(rulings)
         return {**plan, "instruction": instruction, "read_roots": []}
 
-    def validate(plan: DispatchPlanRecord, model: str, output: dict[str, object]) -> None:
+    def validate(
+        plan: DispatchPlanRecord, model: str, output: dict[str, object]
+    ) -> None:
         parse_output(TraceCheck, output).covers(parse_output(TraceDraft, draft()))
 
-    return replace(dispatch, prepare=prepare, validate=validate if stage == "trace_check" else dispatch.validate)
+    return replace(
+        dispatch,
+        prepare=prepare,
+        validate=validate if stage == "trace_check" else dispatch.validate,
+    )

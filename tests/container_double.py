@@ -41,16 +41,33 @@ class HostContainers:
         self.live.add(name)
         return name
 
-    def run(self, name: str, command: str, *, cwd: Path, log: CheckLog | None, timeout: float,
-            cancel: Future[None] | None = None) -> int | TimedOut:
+    def run(
+        self,
+        name: str,
+        command: str,
+        *,
+        cwd: Path,
+        log: CheckLog | None,
+        timeout: float,
+        cancel: Future[None] | None = None,
+    ) -> int | TimedOut:
         self.ran.append(Ran(name, cwd, command, timeout))
         if name not in self.live:
             return 1
         if command in self.hangs and self.hang_in(cwd):
             return TimedOut(timeout)
         env = {**os.environ, **self.specs[name].secrets}
-        with subprocess.Popen(command, shell=True, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, text=True, errors="replace") as process:
+        with subprocess.Popen(
+            command,
+            shell=True,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+        ) as process:
             assert process.stdout is not None
             for line in process.stdout:
                 if log is not None:

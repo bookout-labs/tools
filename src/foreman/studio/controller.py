@@ -20,7 +20,12 @@ from foreman.studio.intake import Intake
 from foreman.studio.journal import Deployment, Envelope
 from foreman.studio.publish import Publisher, TagConflict
 
-LOCAL_FAILURE = (OSError, subprocess.SubprocessError, http.client.HTTPException, ValidationError)
+LOCAL_FAILURE = (
+    OSError,
+    subprocess.SubprocessError,
+    http.client.HTTPException,
+    ValidationError,
+)
 HANDOFF_CLOSE_TIMEOUT = 2
 
 
@@ -45,7 +50,11 @@ class Controller:
                 print(f"Studio release: {redact(str(exc))}", flush=True)
 
     def active(self) -> Deployment:
-        return next(item for item in reversed(self.journal.deployments()) if item.phase == "active")
+        return next(
+            item
+            for item in reversed(self.journal.deployments())
+            if item.phase == "active"
+        )
 
     def start_active(self, sha: str) -> Worker:
         if self.worker is not None:
@@ -59,13 +68,21 @@ class Controller:
 
     def settle(self, deployment: Deployment) -> None:
         body = json.dumps({"repository": {"full_name": TOOLS}}).encode()
-        completion = Envelope(f"studio:{uuid4().hex}", "status", signature_for(body, self.secret), body, TOOLS)
+        completion = Envelope(
+            f"studio:{uuid4().hex}",
+            "status",
+            signature_for(body, self.secret),
+            body,
+            TOOLS,
+        )
         self.journal.save(deployment, completion)
         self.intake.replay(ACTIVE_PORT)
 
     def fail(self, deployment: Deployment, error: str) -> None:
         evidence = f"{deployment.evidence}\n{redact(error)}".strip()
-        pending = deployment.model_copy(update={"phase": "rolling_back", "evidence": evidence})
+        pending = deployment.model_copy(
+            update={"phase": "rolling_back", "evidence": evidence}
+        )
         self.journal.save(pending)
         self.rollback(pending)
 
@@ -73,14 +90,24 @@ class Controller:
         try:
             self.start_active(pending.previous)
             restored = health(ACTIVE_PORT)
-            if (restored.sha, restored.schema_version) != (pending.previous, self.active().schema_version):
-                raise OSError("Restored receiver does not match the previous release receipt.")
+            if (restored.sha, restored.schema_version) != (
+                pending.previous,
+                self.active().schema_version,
+            ):
+                raise OSError(
+                    "Restored receiver does not match the previous release receipt."
+                )
         except LOCAL_FAILURE as exc:
             with suppress(TimeoutError):
                 self.intake.drain()
-            recovery = pending.model_copy(update={"phase": "failed", "evidence": (
-                f"{pending.evidence}\nRecovery required. Could not restore {pending.previous}: {redact(str(exc))}"
-            )})
+            recovery = pending.model_copy(
+                update={
+                    "phase": "failed",
+                    "evidence": (
+                        f"{pending.evidence}\nRecovery required. Could not restore {pending.previous}: {redact(str(exc))}"
+                    ),
+                }
+            )
             self.publisher.report(recovery)
             raise
         self.settle_failure(pending, f"Active receiver verified at {restored.sha}.")
@@ -97,7 +124,9 @@ class Controller:
         try:
             running = self.start_active(switching.sha)
             if running.health.schema_version != switching.schema_version:
-                raise OSError("The active receiver's schema differs from the smoked receiver.")
+                raise OSError(
+                    "The active receiver's schema differs from the smoked receiver."
+                )
         except LOCAL_FAILURE as exc:
             self.fail(switching, f"Switch: {exc}")
             return
@@ -139,7 +168,12 @@ class Controller:
             self.fail(deployment, f"Smoke: {exc}")
             return None
         evidence = f"Smoke exit {code}.\n{redact(output)[-4600:]}"
-        verdict = deployment.model_copy(update={"schema_version": candidate.health.schema_version, "evidence": evidence})
+        verdict = deployment.model_copy(
+            update={
+                "schema_version": candidate.health.schema_version,
+                "evidence": evidence,
+            }
+        )
         if not release_smoke_passed(code, output, deployment.sha):
             self.fail(verdict, "Smoke did not meet T1.")
             return None
@@ -150,13 +184,20 @@ class Controller:
     def update(self) -> None:
         active = self.active()
         journal = self.journal.deployments()
-        if switching := next((item for item in journal if item.phase == "switching"), None):
+        if switching := next(
+            (item for item in journal if item.phase == "switching"), None
+        ):
             self.promote(switching)
             active = self.active()
         else:
-            if pending := next((item for item in journal if item.phase in {"smoking", "rolling_back"}), None):
+            if pending := next(
+                (item for item in journal if item.phase in {"smoking", "rolling_back"}),
+                None,
+            ):
                 if pending.phase == "smoking":
-                    self.fail(pending, "Studio restarted before the smoke recorded a verdict.")
+                    self.fail(
+                        pending, "Studio restarted before the smoke recorded a verdict."
+                    )
                 else:
                     self.rollback(pending)
             else:
@@ -164,7 +205,9 @@ class Controller:
                     self.intake.drain()
                 running = self.start_active(active.sha)
                 if running.health.schema_version != active.schema_version:
-                    raise OSError("Active receiver schema does not match its release receipt.")
+                    raise OSError(
+                        "Active receiver schema does not match its release receipt."
+                    )
                 self.intake.replay(ACTIVE_PORT)
         for failure in self.journal.deployments():
             if failure.phase == "failed" and failure.sha not in self.reported:
@@ -172,7 +215,8 @@ class Controller:
                 self.reported.add(failure.sha)
         observed = self.publisher.batch()
         if observed.queue.entries.totalCount or any(
-            item.sha == observed.sha and item.phase in {"active", "failed"} for item in self.journal.deployments()
+            item.sha == observed.sha and item.phase in {"active", "failed"}
+            for item in self.journal.deployments()
         ):
             return
         self.publisher.preflight()
@@ -183,9 +227,18 @@ class Controller:
             if fresh.queue.entries.totalCount or fresh.sha != observed.sha:
                 self.changed.set()
                 return
-            passed = next((item for item in self.journal.deployments() if item.sha == fresh.sha and item.phase == "passed"), None)
+            passed = next(
+                (
+                    item
+                    for item in self.journal.deployments()
+                    if item.sha == fresh.sha and item.phase == "passed"
+                ),
+                None,
+            )
             if passed is None:
-                passed = self.smoke(Deployment(sha=fresh.sha, previous=active.sha, phase="smoking"))
+                passed = self.smoke(
+                    Deployment(sha=fresh.sha, previous=active.sha, phase="smoking")
+                )
             if passed is None:
                 return
             try:
@@ -199,10 +252,14 @@ class Controller:
                     if final.sha != passed.sha and not final.queue.entries.totalCount:
                         self.changed.set()
                     return
-                switching = passed.model_copy(update={"phase": "switching", "tag": self.publisher.next_tag()})
+                switching = passed.model_copy(
+                    update={"phase": "switching", "tag": self.publisher.next_tag()}
+                )
                 self.journal.save(switching)
             finally:
-                if self.intake.held and not any(item.phase == "switching" for item in self.journal.deployments()):
+                if self.intake.held and not any(
+                    item.phase == "switching" for item in self.journal.deployments()
+                ):
                     self.intake.replay(ACTIVE_PORT)
             self.promote(switching)
             self.changed.set()
@@ -217,6 +274,9 @@ class Controller:
             return "pending", ""
         if self.host.ancestor(sha, active.sha):
             return "deployed", active.sha
-        if any(item.phase == "failed" and self.host.ancestor(sha, item.sha) for item in self.journal.deployments()):
+        if any(
+            item.phase == "failed" and self.host.ancestor(sha, item.sha)
+            for item in self.journal.deployments()
+        ):
             return "not_deployed", active.sha
         return "pending", active.sha

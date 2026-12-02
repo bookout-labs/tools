@@ -26,26 +26,69 @@ class Fixture:
 
 FIXTURES = {
     ScannerName.gitleaks: Fixture(
-        "gitleaks", "8.30.1", "gitleaks version 8.30.1\n",
-        ("dir", "--no-banner", "--redact=100", "--exit-code=42", "--report-format", "json", "--report-path", "-", "."),
+        "gitleaks",
+        "8.30.1",
+        "gitleaks version 8.30.1\n",
+        (
+            "dir",
+            "--no-banner",
+            "--redact=100",
+            "--exit-code=42",
+            "--report-format",
+            "json",
+            "--report-path",
+            "-",
+            ".",
+        ),
         "[]",
         '[{"RuleID":"generic-api-key","File":"settings.py","StartLine":9,"Description":"Generic API key",'
         '"Secret":"synthetic-secret","Match":"synthetic-match","Message":"synthetic-commit-message"}]',
         42,
-        (ScannerFinding(ScannerName.gitleaks, "generic-api-key", "high", "settings.py", 9, "Generic API key"),),
+        (
+            ScannerFinding(
+                ScannerName.gitleaks,
+                "generic-api-key",
+                "high",
+                "settings.py",
+                9,
+                "Generic API key",
+            ),
+        ),
     ),
     ScannerName.semgrep: Fixture(
-        "semgrep", "1.187.0", "1.187.0\n",
-        ("scan", "--oss-only", "--config", "p/default", "--metrics=off", "--disable-version-check",
-         "--strict", "--json", "."),
+        "semgrep",
+        "1.187.0",
+        "1.187.0\n",
+        (
+            "scan",
+            "--oss-only",
+            "--config",
+            "p/default",
+            "--metrics=off",
+            "--disable-version-check",
+            "--strict",
+            "--json",
+            ".",
+        ),
         '{"results":[],"errors":[]}',
         '{"results":[{"check_id":"unsafe-call","path":"src/task.py","start":{"line":4},'
         '"extra":{"severity":"WARNING","message":"Avoid unsafe calls"}}],"errors":[]}',
         0,
-        (ScannerFinding(ScannerName.semgrep, "unsafe-call", "warning", "src/task.py", 4, "Avoid unsafe calls"),),
+        (
+            ScannerFinding(
+                ScannerName.semgrep,
+                "unsafe-call",
+                "warning",
+                "src/task.py",
+                4,
+                "Avoid unsafe calls",
+            ),
+        ),
     ),
     ScannerName.osv_scanner: Fixture(
-        "osv-scanner", "2.7.1", "osv-scanner version: 2.7.1\nosv-scalibr version: 0.4.1\ncommit: aabb\n",
+        "osv-scanner",
+        "2.7.1",
+        "osv-scanner version: 2.7.1\nosv-scalibr version: 0.4.1\ncommit: aabb\n",
         ("scan", "source", "--recursive", "--format", "json", "."),
         '{"results":null,"experimental_config":{}}',
         '{"results":[{"source":{"path":"pnpm-lock.yaml"},"packages":['
@@ -55,32 +98,75 @@ FIXTURES = {
         '{"id":"CVE-sample"}]}]}]}',
         1,
         (
-            ScannerFinding(ScannerName.osv_scanner, "CVE-sample", "unknown", "pnpm-lock.yaml", None, "sample@1.2.3"),
-            ScannerFinding(ScannerName.osv_scanner, "GHSA-sample", "high", "pnpm-lock.yaml", None,
-                           "sample@1.2.3: Update sample"),
+            ScannerFinding(
+                ScannerName.osv_scanner,
+                "CVE-sample",
+                "unknown",
+                "pnpm-lock.yaml",
+                None,
+                "sample@1.2.3",
+            ),
+            ScannerFinding(
+                ScannerName.osv_scanner,
+                "GHSA-sample",
+                "high",
+                "pnpm-lock.yaml",
+                None,
+                "sample@1.2.3: Update sample",
+            ),
         ),
     ),
     ScannerName.knip: Fixture(
-        "knip", "6.50.0", "6.50.0\n", ("--reporter", "json"),
+        "knip",
+        "6.50.0",
+        "6.50.0\n",
+        ("--reporter", "json"),
         '{"issues":[]}',
         '{"issues":[{"file":"src/service.ts","owners":[{"name":"@team"}],'
         '"exports":[{"name":"unreferenced","line":8}],"duplicates":[[{"name":"first"},{"name":"second","line":11}]],'
         '"dependencies":[]},{"file":"src/old.ts","files":[{"name":"src/old.ts"}]}]}',
         1,
         (
-            ScannerFinding(ScannerName.knip, "files", "warning", "src/old.ts", None, "src/old.ts"),
-            ScannerFinding(ScannerName.knip, "exports", "warning", "src/service.ts", 8, "unreferenced"),
-            ScannerFinding(ScannerName.knip, "duplicates", "warning", "src/service.ts", 11, "first, second"),
+            ScannerFinding(
+                ScannerName.knip, "files", "warning", "src/old.ts", None, "src/old.ts"
+            ),
+            ScannerFinding(
+                ScannerName.knip,
+                "exports",
+                "warning",
+                "src/service.ts",
+                8,
+                "unreferenced",
+            ),
+            ScannerFinding(
+                ScannerName.knip,
+                "duplicates",
+                "warning",
+                "src/service.ts",
+                11,
+                "first, second",
+            ),
         ),
     ),
     ScannerName.squawk: Fixture(
-        "squawk", "2.74.0", "squawk 2.74.0\n", ("check", "--reporter", "json", "--", "."),
+        "squawk",
+        "2.74.0",
+        "squawk 2.74.0\n",
+        ("check", "--reporter", "json", "--", "."),
         "[]",
         '[{"rule_name":"require-lock-timeout","level":"Warning","file":"migrations/001.sql",'
         '"line":0,"column":0,"message":"Set a lock timeout"}]',
         1,
-        (ScannerFinding(ScannerName.squawk, "require-lock-timeout", "warning", "migrations/001.sql", 1,
-                        "Set a lock timeout"),),
+        (
+            ScannerFinding(
+                ScannerName.squawk,
+                "require-lock-timeout",
+                "warning",
+                "migrations/001.sql",
+                1,
+                "Set a lock timeout",
+            ),
+        ),
     ),
 }
 
@@ -88,8 +174,12 @@ FIXTURES = {
 class OfflineScanners:
     def __init__(self, cwd: Path):
         self.cwd = cwd
-        self.versions = {fixture.binary: fixture.version_output for fixture in FIXTURES.values()}
-        self.reports = {fixture.binary: (0, fixture.clean) for fixture in FIXTURES.values()}
+        self.versions = {
+            fixture.binary: fixture.version_output for fixture in FIXTURES.values()
+        }
+        self.reports = {
+            fixture.binary: (0, fixture.clean) for fixture in FIXTURES.values()
+        }
         self.lookups: list[str] = []
         self.commands: list[tuple[str, ...]] = []
 
@@ -104,7 +194,9 @@ class OfflineScanners:
         if "--version" in argv:
             return subprocess.CompletedProcess(argv, 0, self.versions[binary], "")
         exit_code, output = self.reports[binary]
-        return subprocess.CompletedProcess(argv, exit_code, output, "diagnostic may contain repository data")
+        return subprocess.CompletedProcess(
+            argv, exit_code, output, "diagnostic may contain repository data"
+        )
 
 
 class ScannerStepTests(unittest.TestCase):
@@ -114,7 +206,12 @@ class ScannerStepTests(unittest.TestCase):
         self.tools = OfflineScanners(self.workdir)
 
     def scan(self, *scanners: ScannerName):
-        return run_scanners(self.workdir, scanners, lookup_binary=self.tools.lookup, run_command=self.tools.run)
+        return run_scanners(
+            self.workdir,
+            scanners,
+            lookup_binary=self.tools.lookup,
+            run_command=self.tools.run,
+        )
 
     def test_pins_and_clean_reports(self) -> None:
         self.assertEqual(set(PINNED_SCANNERS), set(ScannerName))
@@ -130,10 +227,16 @@ class ScannerStepTests(unittest.TestCase):
                 self.assertEqual(row.status, ScannerStatus.passed)
                 self.assertEqual(row.findings, ())
                 self.assertEqual(row.exit_code, 0)
-        self.assertEqual(self.tools.lookups, [fixture.binary for fixture in FIXTURES.values()])
-        self.assertEqual(self.tools.commands[5:], [
-            (f"/scanner-bin/{fixture.binary}", *fixture.scan_args) for fixture in FIXTURES.values()
-        ])
+        self.assertEqual(
+            self.tools.lookups, [fixture.binary for fixture in FIXTURES.values()]
+        )
+        self.assertEqual(
+            self.tools.commands[5:],
+            [
+                (f"/scanner-bin/{fixture.binary}", *fixture.scan_args)
+                for fixture in FIXTURES.values()
+            ],
+        )
 
     def test_findings_from_all_scanners_aggregate_in_request_order(self) -> None:
         for fixture in FIXTURES.values():
@@ -159,18 +262,35 @@ class ScannerStepTests(unittest.TestCase):
                     if expected == ScannerStatus.missing:
                         del self.tools.versions[fixture.binary]
                     else:
-                        self.tools.versions[fixture.binary] = fixture.version_output.replace(fixture.pin, different)
-                    first = ScannerName.knip if scanner == ScannerName.semgrep else ScannerName.semgrep
+                        self.tools.versions[fixture.binary] = (
+                            fixture.version_output.replace(fixture.pin, different)
+                        )
+                    first = (
+                        ScannerName.knip
+                        if scanner == ScannerName.semgrep
+                        else ScannerName.semgrep
+                    )
                     result = self.scan(first, scanner)
                     self.assertFalse(result.ok)
                     (row,) = result.results
                     self.assertEqual(row.scanner, scanner)
                     self.assertEqual(row.status, expected)
-                    self.assertEqual(row.installed_version, None if expected == ScannerStatus.missing else different)
+                    self.assertEqual(
+                        row.installed_version,
+                        None if expected == ScannerStatus.missing else different,
+                    )
                     self.assertEqual(row.detail, result.stopped_reason)
-                    self.assertIn(f"{fixture.binary} {fixture.pin} is required", result.stopped_reason or "")
-                    self.assertEqual(len(self.tools.commands), 1 if expected == ScannerStatus.missing else 2)
-                    self.assertTrue(all("--version" in argv for argv in self.tools.commands))
+                    self.assertIn(
+                        f"{fixture.binary} {fixture.pin} is required",
+                        result.stopped_reason or "",
+                    )
+                    self.assertEqual(
+                        len(self.tools.commands),
+                        1 if expected == ScannerStatus.missing else 2,
+                    )
+                    self.assertTrue(
+                        all("--version" in argv for argv in self.tools.commands)
+                    )
 
     def test_unreadable_version_cannot_match_an_unrelated_version_line(self) -> None:
         self.tools.versions["osv-scanner"] = "osv-scalibr version: 2.7.1\n"
@@ -178,12 +298,20 @@ class ScannerStepTests(unittest.TestCase):
         (row,) = result.results
         self.assertEqual(row.status, ScannerStatus.version_mismatch)
         self.assertIsNone(row.installed_version)
-        self.assertIn("Could not read the installed version", result.stopped_reason or "")
-        self.assertEqual(self.tools.commands, [("/scanner-bin/osv-scanner", "--version")])
+        self.assertIn(
+            "Could not read the installed version", result.stopped_reason or ""
+        )
+        self.assertEqual(
+            self.tools.commands, [("/scanner-bin/osv-scanner", "--version")]
+        )
 
     def test_malformed_reports_and_tool_errors_are_failed(self) -> None:
         for scanner, fixture in FIXTURES.items():
-            for code, output in ((0, "not json"), (0, '{"unexpected":[]}'), (2, fixture.report)):
+            for code, output in (
+                (0, "not json"),
+                (0, '{"unexpected":[]}'),
+                (2, fixture.report),
+            ):
                 with self.subTest(scanner=scanner, code=code, output=output):
                     self.tools.reports[fixture.binary] = (code, output)
                     result = self.scan(scanner)
@@ -192,7 +320,10 @@ class ScannerStepTests(unittest.TestCase):
                     self.assertEqual(row.status, ScannerStatus.failed)
                     self.assertEqual(row.findings, ())
                     self.assertEqual(row.exit_code, code)
-                    self.assertIn("invalid JSON report" if code == 0 else "exited with code 2", row.detail or "")
+                    self.assertIn(
+                        "invalid JSON report" if code == 0 else "exited with code 2",
+                        row.detail or "",
+                    )
 
     def test_semgrep_reported_errors_fail_the_scan(self) -> None:
         report = '{"results":[],"errors":[{"type":"PartialParsing"}]}'
@@ -214,7 +345,15 @@ class ScannerStepTests(unittest.TestCase):
 
     def test_squawk_targets_are_passed_as_path_arguments(self) -> None:
         paths = ("migrations/001 add.sql", "-migration.sql")
-        result = run_scanners(self.workdir, (ScannerName.squawk,), squawk_paths=paths,
-                              lookup_binary=self.tools.lookup, run_command=self.tools.run)
+        result = run_scanners(
+            self.workdir,
+            (ScannerName.squawk,),
+            squawk_paths=paths,
+            lookup_binary=self.tools.lookup,
+            run_command=self.tools.run,
+        )
         self.assertTrue(result.ok)
-        self.assertEqual(self.tools.commands[-1], ("/scanner-bin/squawk", "check", "--reporter", "json", "--", *paths))
+        self.assertEqual(
+            self.tools.commands[-1],
+            ("/scanner-bin/squawk", "check", "--reporter", "json", "--", *paths),
+        )

@@ -42,7 +42,11 @@ class TimedOut:
 
 def ended(result: int | TimedOut) -> str:
     """How a command ended, for its evidence."""
-    return f"did not end within {result.seconds:.0f} seconds" if isinstance(result, TimedOut) else f"exited with {result}"
+    return (
+        f"did not end within {result.seconds:.0f} seconds"
+        if isinstance(result, TimedOut)
+        else f"exited with {result}"
+    )
 
 
 @dataclass(frozen=True)
@@ -66,8 +70,16 @@ class ContainerSpec:
 
 class ContainerHost(Protocol):
     def create(self, spec: ContainerSpec, timeout: float) -> str: ...
-    def run(self, name: str, command: str, *, cwd: Path, log: CheckLog | None, timeout: float,
-            cancel: Future[None] | None = None) -> int | TimedOut: ...
+    def run(
+        self,
+        name: str,
+        command: str,
+        *,
+        cwd: Path,
+        log: CheckLog | None,
+        timeout: float,
+        cancel: Future[None] | None = None,
+    ) -> int | TimedOut: ...
     def running(self, name: str) -> bool: ...
     def isolate(self, name: str) -> None: ...
     def leftovers(self, label: str) -> list[str]: ...
@@ -76,7 +88,12 @@ class ContainerHost(Protocol):
 
 def mount_argument(mount: Mount) -> str:
     """docker's --mount value, CSV-quoted so a comma or quote in the path stays part of it."""
-    fields = ["type=bind", f"source={mount.path}", f"target={mount.path}", *(["readonly"] if mount.read_only else [])]
+    fields = [
+        "type=bind",
+        f"source={mount.path}",
+        f"target={mount.path}",
+        *(["readonly"] if mount.read_only else []),
+    ]
     line = io.StringIO()
     csv.writer(line, lineterminator="").writerow(fields)
     return line.getvalue()
@@ -84,16 +101,48 @@ def mount_argument(mount: Mount) -> str:
 
 def create_arguments(name: str, spec: ContainerSpec) -> list[str]:
     """The docker run arguments: the image, its own network, its mounts and the names of its test values, and nothing else."""
-    return ["run", "--detach", "--rm", "--init", "--name", name, "--label", f"{LABEL}={spec.label}", "--network", name,
-            "--workdir", str(spec.workdir), *(argument for mount in spec.mounts for argument in ("--mount", mount_argument(mount))),
-            *(argument for secret in spec.secrets for argument in ("--env", secret)), spec.image, "tail", "-f", "/dev/null"]
+    return [
+        "run",
+        "--detach",
+        "--rm",
+        "--init",
+        "--name",
+        name,
+        "--label",
+        f"{LABEL}={spec.label}",
+        "--network",
+        name,
+        "--workdir",
+        str(spec.workdir),
+        *(
+            argument
+            for mount in spec.mounts
+            for argument in ("--mount", mount_argument(mount))
+        ),
+        *(argument for secret in spec.secrets for argument in ("--env", secret)),
+        spec.image,
+        "tail",
+        "-f",
+        "/dev/null",
+    ]
 
 
-def stream(args: Sequence[str], log: CheckLog | None, timeout: float, *,
-           cancel: Future[None] | None = None) -> int | TimedOut:
+def stream(
+    args: Sequence[str],
+    log: CheckLog | None,
+    timeout: float,
+    *,
+    cancel: Future[None] | None = None,
+) -> int | TimedOut:
     """Stream output and wait for exit. A supervised exec takes EOF as its stop signal."""
-    with subprocess.Popen(args, stdin=subprocess.PIPE if cancel is not None else subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace") as process:
+    with subprocess.Popen(
+        args,
+        stdin=subprocess.PIPE if cancel is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+    ) as process:
         control = process.stdin
         if cancel is not None and control is not None:
             cancel.add_done_callback(lambda _: control.close())
@@ -104,6 +153,7 @@ def stream(args: Sequence[str], log: CheckLog | None, timeout: float, *,
             for line in output:
                 if log is not None:
                     log(line)
+
         reader = threading.Thread(target=pump, daemon=True)
         reader.start()
         try:
@@ -163,17 +213,35 @@ exit "$status"
 class DockerHost:
     """The docker CLI. Each container gets a network of its own with the same name, removed with it."""
 
-    def _docker(self, *args: str, timeout: float = DOCKER_SECONDS, env: Mapping[str, str] | None = None,
-                ok: Sequence[int] = (0,)) -> subprocess.CompletedProcess[str]:
+    def _docker(
+        self,
+        *args: str,
+        timeout: float = DOCKER_SECONDS,
+        env: Mapping[str, str] | None = None,
+        ok: Sequence[int] = (0,),
+    ) -> subprocess.CompletedProcess[str]:
         try:
-            result = subprocess.run(["docker", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
-                                    timeout=timeout, env=None if env is None else {**os.environ, **env})
+            result = subprocess.run(
+                ["docker", *args],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=timeout,
+                env=None if env is None else {**os.environ, **env},
+            )
         except subprocess.TimeoutExpired:
-            raise ContainerUnavailable(f"docker {args[0]} did not end within {timeout:.0f} seconds.") from None
+            raise ContainerUnavailable(
+                f"docker {args[0]} did not end within {timeout:.0f} seconds."
+            ) from None
         except OSError as exc:
-            raise ContainerUnavailable(f"docker could not run ({exc}). Install docker, or start colima, on the Foreman host.") from None
+            raise ContainerUnavailable(
+                f"docker could not run ({exc}). Install docker, or start colima, on the Foreman host."
+            ) from None
         if result.returncode not in ok:
-            raise ContainerUnavailable(f"docker {args[0]} exited with {result.returncode}: {result.stderr.strip()}")
+            raise ContainerUnavailable(
+                f"docker {args[0]} exited with {result.returncode}: {result.stderr.strip()}"
+            )
         return result
 
     def create(self, spec: ContainerSpec, timeout: float) -> str:
@@ -181,21 +249,38 @@ class DockerHost:
         self._docker("network", "create", "--label", f"{LABEL}={spec.label}", name)
         try:
             # docker run pulls a missing image, so the pull counts toward the time a container has to be ready.
-            self._docker(*create_arguments(name, spec), timeout=timeout, env=spec.secrets)
+            self._docker(
+                *create_arguments(name, spec), timeout=timeout, env=spec.secrets
+            )
         except BaseException:
             self.stop([name])
             raise
         return name
 
-    def run(self, name: str, command: str, *, cwd: Path, log: CheckLog | None, timeout: float,
-            cancel: Future[None] | None = None) -> int | TimedOut:
+    def run(
+        self,
+        name: str,
+        command: str,
+        *,
+        cwd: Path,
+        log: CheckLog | None,
+        timeout: float,
+        cancel: Future[None] | None = None,
+    ) -> int | TimedOut:
         args = ["docker", "exec", "--workdir", str(cwd)]
         if cancel is None:
             return stream([*args, name, "sh", "-c", command], log, timeout)
-        return stream([*args, "--interactive", name, "sh", "-c", SUPERVISED_EXEC, "sh", command], log, timeout, cancel=cancel)
+        return stream(
+            [*args, "--interactive", name, "sh", "-c", SUPERVISED_EXEC, "sh", command],
+            log,
+            timeout,
+            cancel=cancel,
+        )
 
     def running(self, name: str) -> bool:
-        state = self._docker("container", "inspect", "--format", "{{.State.Running}}", name, ok=(0, 1))
+        state = self._docker(
+            "container", "inspect", "--format", "{{.State.Running}}", name, ok=(0, 1)
+        )
         return state.returncode == 0 and state.stdout.strip() == "true"
 
     def isolate(self, name: str) -> None:
@@ -203,7 +288,15 @@ class DockerHost:
         self._docker("network", "disconnect", name, name)
 
     def leftovers(self, label: str) -> list[str]:
-        listed = self._docker("container", "ls", "--all", "--filter", f"label={LABEL}={label}", "--format", "{{.Names}}")
+        listed = self._docker(
+            "container",
+            "ls",
+            "--all",
+            "--filter",
+            f"label={LABEL}={label}",
+            "--format",
+            "{{.Names}}",
+        )
         return listed.stdout.split()
 
     def stop(self, names: Sequence[str]) -> None:
@@ -212,4 +305,3 @@ class DockerHost:
             return
         self._docker("stop", "--time", "5", *names, ok=(0, 1))
         self._docker("network", "rm", *names, ok=(0, 1))
-

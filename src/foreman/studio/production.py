@@ -25,7 +25,10 @@ def pending(sha: str) -> bool:
     try:
         connection.request("GET", f"/production/{sha}")
         response = connection.getresponse()
-        return response.status != 200 or Receipt.model_validate_json(response.read()).status == "pending"
+        return (
+            response.status != 200
+            or Receipt.model_validate_json(response.read()).status == "pending"
+        )
     except (OSError, http.client.HTTPException, ValidationError):
         return True
     finally:
@@ -36,4 +39,8 @@ def pending_release(target: "RunState", workspace: Workspace, sha: str) -> bool:
     if target.repo.casefold() != TOOLS:
         return False
     text = workspace.tracked_file(target.base_sha, CONTRACT_PATH)
-    return text is not None and parse_contract(text).production_check.command == PRODUCTION_COMMAND and pending(sha)
+    return (
+        text is not None
+        and parse_contract(text).production_check.command == PRODUCTION_COMMAND
+        and pending(sha)
+    )

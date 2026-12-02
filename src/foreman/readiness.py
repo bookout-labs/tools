@@ -9,10 +9,23 @@ from pydantic import BaseModel as PydanticModel
 
 MergeMethod = Literal["MERGE", "REBASE", "SQUASH"]
 PullRequestState = Literal["OPEN", "CLOSED", "MERGED"]
-MergeQueueEntryState = Literal["QUEUED", "AWAITING_CHECKS", "MERGEABLE", "UNMERGEABLE", "LOCKED"]
+MergeQueueEntryState = Literal[
+    "QUEUED", "AWAITING_CHECKS", "MERGEABLE", "UNMERGEABLE", "LOCKED"
+]
 
 
-Outcome = Literal["ready", "conflict", "pending", "uncomputed", "red", "policy", "head_changed", "closed", "retargeted", "queue_rejected"]
+Outcome = Literal[
+    "ready",
+    "conflict",
+    "pending",
+    "uncomputed",
+    "red",
+    "policy",
+    "head_changed",
+    "closed",
+    "retargeted",
+    "queue_rejected",
+]
 
 
 class StrictModel(PydanticModel, strict=True):
@@ -38,7 +51,9 @@ class PullSnapshot(StrictModel):
 
 class Requirement(StrictModel):
     context: str
-    integration_id: int | None = Field(default=None, validation_alias=AliasChoices("integration_id", "app_id"))
+    integration_id: int | None = Field(
+        default=None, validation_alias=AliasChoices("integration_id", "app_id")
+    )
 
 
 class Parameters(StrictModel):
@@ -117,7 +132,10 @@ class Observation(StrictModel):
     queue_policy: QueuePolicy | None = None
 
     def detail(self) -> str:
-        checks = ", ".join(f"{c.context}={c.state}" for c in self.checks) or "no check evidence"
+        checks = (
+            ", ".join(f"{c.context}={c.state}" for c in self.checks)
+            or "no check evidence"
+        )
         return f"PR #{self.pr.number} head={self.pr.head.sha} base={self.pr.base.ref}@{self.pr.base.sha}: {self.outcome}; {checks}. {self.recovery}"
 
 

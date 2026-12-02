@@ -41,6 +41,8 @@ foreman = ["glossary.toml", "models.toml", "stages/*.md", "skills/*.md", "roles/
 
 [tool.ruff]
 src = ["src", "tests"]
+# grok.py is frozen while #171 is parked.
+extend-exclude = ["src/foreman/adapters/grok.py"]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I", "B", "UP", "PGH003", "PGH004", "RUF100", "ANN401", "TID251"]

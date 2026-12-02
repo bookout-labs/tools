@@ -1,6 +1,5 @@
 """implement.mutate: plain code flips a capped sample of the changed lines, and a mutation no test notices goes back to edit (IM6, IM12)."""
 
-
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -38,16 +37,32 @@ MUTATE = """while IFS= read -r line; do
 done
 """
 FLIP = "flip-items-txt-1"
-FINDING = {"id": "equivalent", "kind": "correctness", "weight": {"path": "A real run reaches the affected code.", "likelihood": "some runs", "cost": "wrong merge"}, "ruling_id": None,
-           "location": {"side": "head", "path": "items.txt", "line": 1},
-           "summary": f"The equivalent claim for {FLIP} is wrong.",
-           "impact": "The view can list an item twice.", "evidence": "The flipped line changes which items are listed.",
-           "demonstration": None, "cites": None}
+FINDING = {
+    "id": "equivalent",
+    "kind": "correctness",
+    "weight": {
+        "path": "A real run reaches the affected code.",
+        "likelihood": "some runs",
+        "cost": "wrong merge",
+    },
+    "ruling_id": None,
+    "location": {"side": "head", "path": "items.txt", "line": 1},
+    "summary": f"The equivalent claim for {FLIP} is wrong.",
+    "impact": "The view can list an item twice.",
+    "evidence": "The flipped line changes which items are listed.",
+    "demonstration": None,
+    "cites": None,
+}
 
 
 def git(root: Path, *args: str) -> str:
-    return subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.test", *args], cwd=root, check=True,
-                          capture_output=True, text=True).stdout.strip()
+    return subprocess.run(
+        ["git", "-c", "user.name=T", "-c", "user.email=t@example.test", *args],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
 
 
 class SampleTest(unittest.TestCase):
@@ -63,8 +78,17 @@ class SampleTest(unittest.TestCase):
         self.base = git(self.root, "rev-parse", "HEAD")
         self.containers = HostContainers()
 
-    def run_sample(self, command: str, cap: int, claims: dict[str, str] | None = None, findings=(), tests: tuple[str, ...] = ()):
-        (self.root / CONTRACT_PATH).write_bytes(contract_text(mutation=command, sample_cap=cap, wrapped=False))
+    def run_sample(
+        self,
+        command: str,
+        cap: int,
+        claims: dict[str, str] | None = None,
+        findings=(),
+        tests: tuple[str, ...] = (),
+    ):
+        (self.root / CONTRACT_PATH).write_bytes(
+            contract_text(mutation=command, sample_cap=cap, wrapped=False)
+        )
         git(self.root, "add", "--all")
         git(self.root, "commit", "-qm", "Contract")
         base = git(self.root, "rev-parse", "HEAD")
@@ -74,9 +98,19 @@ class SampleTest(unittest.TestCase):
             (self.root / path).write_text("one\ntwo\nthree\nfour\n")
         workspace = LiveWorkspace(self.root, containers=self.containers)
         self.addCleanup(workspace.remove_container)
-        checks = ChecksState(mutation=command, sample_cap=cap, checked_tree=workspace.tree(None), equivalent_mutations=claims or {})
-        state = {"work": WorkState(), "run": RunState(base_sha=base), "checks": checks, "plan": PlanState(),
-                 "review": ReviewState(findings=list(findings))}
+        checks = ChecksState(
+            mutation=command,
+            sample_cap=cap,
+            checked_tree=workspace.tree(None),
+            equivalent_mutations=claims or {},
+        )
+        state = {
+            "work": WorkState(),
+            "run": RunState(base_sha=base),
+            "checks": checks,
+            "plan": PlanState(),
+            "review": ReviewState(findings=list(findings)),
+        }
         return survived(workspace, state, output=CheckOutput())  # type: ignore[arg-type]
 
     def test_the_command_reads_up_to_sample_cap_changed_lines_spread_over_them(self):
@@ -88,15 +122,29 @@ class SampleTest(unittest.TestCase):
     def test_the_sample_takes_only_changed_lines_outside_test_files(self):
         """G14: the mutation command skips test files, so a sample spread over them flips nothing."""
         (self.root / "seen").mkdir()
-        self.run_sample("cat > seen/sample", 2, tests=("a_test.txt", "tests/b.txt", "test_c.txt"))
+        self.run_sample(
+            "cat > seen/sample", 2, tests=("a_test.txt", "tests/b.txt", "test_c.txt")
+        )
         self.assertEqual((self.root / "seen/sample").read_text(), "a.txt:1\na.txt:3\n")
 
-    def test_each_survived_line_is_evidence_and_a_standing_equivalent_claim_is_left_out(self):
+    def test_each_survived_line_is_evidence_and_a_standing_equivalent_claim_is_left_out(
+        self,
+    ):
         checks = self.run_sample(MUTATE, 20, claims={"flip-a-txt-2": "Same output."})
         self.assertEqual((checks.verify, checks.verify_failures), ("survived", 1))
         self.assertIn("- a.txt:1 (id flip-a-txt-1)", checks.failure_output)
         # The checks keep the sample's mutations with each result, the claimed one included.
-        self.assertEqual(checks.mutations, [{"line": f"a.txt:{line}", "id": f"flip-a-txt-{line}", "result": "survived"} for line in range(1, 5)])
+        self.assertEqual(
+            checks.mutations,
+            [
+                {
+                    "line": f"a.txt:{line}",
+                    "id": f"flip-a-txt-{line}",
+                    "result": "survived",
+                }
+                for line in range(1, 5)
+            ],
+        )
         self.assertNotIn("flip-a-txt-2", checks.failure_output)
         self.assertIn("equivalent_mutations", checks.failure_output)
 
@@ -106,7 +154,9 @@ class SampleTest(unittest.TestCase):
 
     def test_a_blocking_finding_that_names_the_id_rejects_the_claim(self):
         claims = {FLIP: "Same output.", "flip-items-txt-10": "Same output."}
-        self.assertEqual(standing(claims, [FINDING]), {"flip-items-txt-10": "Same output."})  # type: ignore[list-item]
+        self.assertEqual(
+            standing(claims, [FINDING]), {"flip-items-txt-10": "Same output."}
+        )  # type: ignore[list-item]
         self.assertEqual(standing(claims, []), claims)
 
 
@@ -114,7 +164,9 @@ class MutationTest(PublicationFixture):
     def setUp(self):
         super().setUp()
         (self.checkout / ".foreman/mutate.sh").write_text(MUTATE)
-        (self.checkout / CONTRACT_PATH).write_bytes(contract_text(self.check_source, mutation="sh .foreman/mutate.sh"))
+        (self.checkout / CONTRACT_PATH).write_bytes(
+            contract_text(self.check_source, mutation="sh .foreman/mutate.sh")
+        )
         self.git("add", "--", ".foreman/mutate.sh", CONTRACT_PATH)
         self.git("commit", "-qm", "Mutation tool")
         self.git("push", "-q", "origin", self.base)
@@ -124,7 +176,11 @@ class MutationTest(PublicationFixture):
         """Run the issue. Each builder call takes the next (files it writes, equivalent claims) from builds. With reject, the
         first round's pass (b) rejects the equivalent claim."""
         script, answers = ScriptHandler(reviews=reviews), iter(builds)
-        workspace = LiveWorkspace(self.checkout, scratch=self.checkout.with_suffix(".scratch"), containers=self.containers)
+        workspace = LiveWorkspace(
+            self.checkout,
+            scratch=self.checkout.with_suffix(".scratch"),
+            containers=self.containers,
+        )
         rejections = [FINDING] if reject else []
 
         def handler(node, model, state, instruction):
@@ -133,22 +189,43 @@ class MutationTest(PublicationFixture):
                 files, claims = next(answers)
                 for path in files:
                     (self.checkout / path).write_text("one\n")
-                return Outcome("ran", {"implementation": "Built.", "no_change": None, "human_question": None,
-                                       "equivalent_mutations": [{"id": key, "reason": "Same output."} for key in claims]},
-                               usage=SCRIPTED_USAGE)
+                return Outcome(
+                    "ran",
+                    {
+                        "implementation": "Built.",
+                        "no_change": None,
+                        "human_question": None,
+                        "equivalent_mutations": [
+                            {"id": key, "reason": "Same output."} for key in claims
+                        ],
+                    },
+                    usage=SCRIPTED_USAGE,
+                )
             if node == "review" and rejections and PASS_LABELS["b"] in instruction:
-                return Outcome("ran", {"findings": [rejections.pop()], "human_question": None}, usage=SCRIPTED_USAGE,
-                               session_id=SCRIPTED_SESSION_ID, totals=SCRIPTED_TOTALS)
+                return Outcome(
+                    "ran",
+                    {"findings": [rejections.pop()], "human_question": None},
+                    usage=SCRIPTED_USAGE,
+                    session_id=SCRIPTED_SESSION_ID,
+                    totals=SCRIPTED_TOTALS,
+                )
             return script(node, model, state, instruction)
 
         self.doctor_passed()
-        return run_live_delivery(repo="Example/Engine", issue=8, checkpoint=self.checkpoint,
-                                 run=LiveRun(LiveForge(), workspace), dispatcher=handler)
+        return run_live_delivery(
+            repo="Example/Engine",
+            issue=8,
+            checkpoint=self.checkpoint,
+            run=LiveRun(LiveForge(), workspace),
+            dispatcher=handler,
+        )
 
     def builders(self):
         return [checks for node, checks in self.calls if node == "implement"]
 
-    def test_IM6_a_surviving_mutation_returns_to_edit_and_commit_waits_until_every_sampled_mutation_fails_a_test(self):
+    def test_IM6_a_surviving_mutation_returns_to_edit_and_commit_waits_until_every_sampled_mutation_fails_a_test(
+        self,
+    ):
         result = self.deliver([(["items.txt"], []), (["kills.txt"], [])])
         self.assertEqual(result["stop"], "merged", result.get("halt_detail"))
         first, second = self.builders()
@@ -158,7 +235,15 @@ class MutationTest(PublicationFixture):
         # The surviving round counted toward the failed-check cap, and only the tree whose mutations all fail a test published.
         self.assertEqual(result["checks"].verify_failures, 1)
         self.assertEqual(len(self.created), 1)
-        self.assertEqual(self.git("--git-dir", str(self.remote), "show", f"{result['work'].head_sha}:kills.txt"), "one")
+        self.assertEqual(
+            self.git(
+                "--git-dir",
+                str(self.remote),
+                "show",
+                f"{result['work'].head_sha}:kills.txt",
+            ),
+            "one",
+        )
 
     def test_surviving_rounds_stop_at_the_failed_check_cap_and_nothing_publishes(self):
         cap = load_config().max_review_rounds
@@ -171,8 +256,13 @@ class MutationTest(PublicationFixture):
     def test_im14_ready_reenters_edit_after_a_surviving_mutation_cap(self):
         cap = load_config().max_review_rounds
         halted = self.deliver([(["items.txt"], [])] * cap)
-        self.assertEqual((halted["stop"], halted["steps"][-1]), ("failed_check_cap", "implement.mutate"))
-        self.assertIn("retry `implement.edit` with the saved failure evidence", self.status)
+        self.assertEqual(
+            (halted["stop"], halted["steps"][-1]),
+            ("failed_check_cap", "implement.mutate"),
+        )
+        self.assertIn(
+            "retry `implement.edit` with the saved failure evidence", self.status
+        )
         self.labels = ["slice", "Ready"]
         self.ready_id += 1
         resumed = self.deliver([(["kills.txt"], [])])
@@ -180,19 +270,43 @@ class MutationTest(PublicationFixture):
         self.assertEqual(resumed["checks"].verify_failures, cap)
         self.assertEqual(resumed["start"].failed_checks_at_start, cap)
         self.assertEqual(self.builders()[-1].mutations, halted["checks"].mutations)
-        self.assertEqual(resumed["steps"][len(halted["steps"]):][:2], ["implement.prepare", "implement.edit"])
-        self.assertEqual(resumed["attempts"][:len(halted["attempts"])], halted["attempts"])
+        self.assertEqual(
+            resumed["steps"][len(halted["steps"]) :][:2],
+            ["implement.prepare", "implement.edit"],
+        )
+        self.assertEqual(
+            resumed["attempts"][: len(halted["attempts"])], halted["attempts"]
+        )
 
-    def test_IM12_an_equivalent_claim_leaves_the_sample_goes_to_review_and_a_rejected_one_samples_again(self):
+    def test_IM12_an_equivalent_claim_leaves_the_sample_goes_to_review_and_a_rejected_one_samples_again(
+        self,
+    ):
         # The repair addresses the finding with an edit, whose own line is sampled too.
-        result = self.deliver([(["items.txt"], []), ([], [FLIP]), (["notes.txt"], []), (["kills.txt"], [])],
-                              reviews=["approve", "approve"], reject=True)
+        result = self.deliver(
+            [
+                (["items.txt"], []),
+                ([], [FLIP]),
+                (["notes.txt"], []),
+                (["kills.txt"], []),
+            ],
+            reviews=["approve", "approve"],
+            reject=True,
+        )
         self.assertEqual(result["stop"], "merged", result.get("halt_detail"))
         # Pass (b) rejected the claim with a blocking finding that carries no demonstration, and it routed to implement.
         first = history({"rounds": result["review"].review_findings}).rounds[0]
-        rejected, = (finding for finding in first.findings if finding.id == FINDING["id"])
-        self.assertEqual((rejected.review_pass, rejected.demonstration, rejected.cites, bool(first.blockers)),
-                         ("b", None, FINDING["location"], True))
+        (rejected,) = (
+            finding for finding in first.findings if finding.id == FINDING["id"]
+        )
+        self.assertEqual(
+            (
+                rejected.review_pass,
+                rejected.demonstration,
+                rejected.cites,
+                bool(first.blockers),
+            ),
+            ("b", None, FINDING["location"], True),
+        )
         reviews = [checks for node, checks in self.calls if node == "review"]
         # The claim left the next sample, so the claimed tree published, and review saw the claim with its reason.
         self.assertEqual(reviews[0].equivalent_mutations, {FLIP: "Same output."})

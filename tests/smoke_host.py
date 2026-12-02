@@ -27,7 +27,12 @@ HUMAN = "ghost"
 # The commit the smoke runs from, and by default the one the fake receiver's install runs.
 COMMIT = "c0ffee" + "0" * 34
 # The variables through which gh reads a token instead of its stored session, as gh documents them.
-GH_TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+GH_TOKENS = (
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+)
 
 
 def unused_port() -> int:
@@ -54,7 +59,11 @@ if sys.argv[1:3] == ["api", "user"]:
 
 
 def gh_calls(log: Path) -> list[dict[str, list[str]]]:
-    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    return (
+        [json.loads(line) for line in log.read_text().splitlines()]
+        if log.exists()
+        else []
+    )
 
 
 class FakeHost:
@@ -62,29 +71,55 @@ class FakeHost:
     run waits at arm, then the queue's merge as a pull_request delivery once it waits at observe. A delivery named in lost
     never comes."""
 
-    def __init__(self, root: Path, *, lost=(), merges_at_arm=False, receiver=True, release=COMMIT):
+    def __init__(
+        self, root: Path, *, lost=(), merges_at_arm=False, receiver=True, release=COMMIT
+    ):
         self.state = root / "state"
         self.store = self.state / "foreman/checkpoints.sqlite3"
         # The commit the receiver's install runs, which its runs save at their first start.
         self.release = Mock(return_value=release)
-        self.receiver, self.lost, self.commands, self.results, self.sent, self.errors = receiver, set(lost), [], [], [], []
+        (
+            self.receiver,
+            self.lost,
+            self.commands,
+            self.results,
+            self.sent,
+            self.errors,
+        ) = receiver, set(lost), [], [], [], []
         self.fake = FakeGitHub(labels=[])
         # The smoke repository's own variables hold the human login and its share of the smoke's caps.
-        self.fake.settings = {"FOREMAN_HUMAN_LOGIN": HUMAN, "FOREMAN_MAX_TOKENS": "1000000", "FOREMAN_MAX_BUDGET_USD": "1.25"}
+        self.fake.settings = {
+            "FOREMAN_HUMAN_LOGIN": HUMAN,
+            "FOREMAN_MAX_TOKENS": "1000000",
+            "FOREMAN_MAX_BUDGET_USD": "1.25",
+        }
         self.fake.queue_merges = merges_at_arm
         self.forge = Mock(wraps=self.fake)
         self.forge.smoke_identity = Mock(return_value=(True, True, True))
         self.forge.smoke_issues = Mock(return_value=[])
         self.forge.smoke_pull_requests = Mock(return_value=[])
         checked = [] if merges_at_arm else ["pending"]
+
         def readiness(*args):
             observation = self.fake.readiness(*args)
-            return observation.model_copy(update={"outcome": checked.pop()}) if checked else observation
+            return (
+                observation.model_copy(update={"outcome": checked.pop()})
+                if checked
+                else observation
+            )
+
         self.forge.readiness.side_effect = readiness
         self.workspace = FakeWorkspace(root / "run")
         self.workspace.run = Mock(return_value=0)
         self.handler = ScriptHandler()
-        self.server = listener(("127.0.0.1", 0), SECRET, CheckpointRuns(self.store), self.command, lambda answer: [], self.forge)
+        self.server = listener(
+            ("127.0.0.1", 0),
+            SECRET,
+            CheckpointRuns(self.store),
+            self.command,
+            lambda answer: [],
+            self.forge,
+        )
 
     @property
     def port(self) -> int:
@@ -93,39 +128,84 @@ class FakeHost:
     def dispatch(self, node, *args):
         if node == "implement":
             from foreman.workspace import WorktreeState
-            self.workspace.current = WorktreeState(self.workspace.current.head, False, self.workspace.current.branch)
+
+            self.workspace.current = WorktreeState(
+                self.workspace.current.head, False, self.workspace.current.branch
+            )
         outcome = self.handler(node, *args)
-        return replace(outcome, prompt_bytes=123, native_usage={
-            "family": args[0].family, "aggregation": "turn_total",
-            "entries": {"turn": {"input_tokens": 1, "output_tokens": 1, "cache_read_input_tokens": 0,
-                                 "cache_creation_input_tokens": 0, "total_cost_usd": 0.0}}})
+        return replace(
+            outcome,
+            prompt_bytes=123,
+            native_usage={
+                "family": args[0].family,
+                "aggregation": "turn_total",
+                "entries": {
+                    "turn": {
+                        "input_tokens": 1,
+                        "output_tokens": 1,
+                        "cache_read_input_tokens": 0,
+                        "cache_creation_input_tokens": 0,
+                        "total_cost_usd": 0.0,
+                    }
+                },
+            },
+        )
 
     def command(self, argv):
         """The receiver's start or wake, run by the real runner as foreman start and wake run it, in the receiver's thread."""
         self.commands.append(argv)
         action, repo, issue = argv[0], argv[2], int(argv[4])
         try:
-            result = run_live_delivery(repo=repo, issue=issue, checkpoint=self.store, dispatcher=self.dispatch,
-                                       run=LiveRun(self.forge, self.workspace, skills=fixture_skills), wake=action == "wake")
+            result = run_live_delivery(
+                repo=repo,
+                issue=issue,
+                checkpoint=self.store,
+                dispatcher=self.dispatch,
+                run=LiveRun(self.forge, self.workspace, skills=fixture_skills),
+                wake=action == "wake",
+            )
         except BaseException as exc:
             self.errors.append(exc)
             raise
         self.results.append(result)
         if result["stop"] == "merge_pending":
             if result.get("merge") is None or result["merge"].status != "armed":
-                self.deliver("check_suite", {"action": "completed", "repository": {"full_name": repo},
-                                             "check_suite": {"head_sha": result["checks"].verified_head, "pull_requests": []}})
+                self.deliver(
+                    "check_suite",
+                    {
+                        "action": "completed",
+                        "repository": {"full_name": repo},
+                        "check_suite": {
+                            "head_sha": result["checks"].verified_head,
+                            "pull_requests": [],
+                        },
+                    },
+                )
             else:
                 self.fake.queue_merges = True
-                self.deliver("pull_request", {"action": "closed", "repository": {"full_name": repo},
-                                              "pull_request": {"number": 12, "merged": True}})
+                self.deliver(
+                    "pull_request",
+                    {
+                        "action": "closed",
+                        "repository": {"full_name": repo},
+                        "pull_request": {"number": 12, "merged": True},
+                    },
+                )
         return 0
 
     def add_ready(self, repo, issue):
         """The human adds Ready, and GitHub delivers the label event with the human as its sender."""
         self.fake.issue_labels[issue].append("Ready")
-        self.deliver("issues", {"action": "labeled", "label": {"name": "Ready"}, "repository": {"full_name": repo},
-                                "issue": {"number": issue}, "sender": {"login": HUMAN}})
+        self.deliver(
+            "issues",
+            {
+                "action": "labeled",
+                "label": {"name": "Ready"},
+                "repository": {"full_name": repo},
+                "issue": {"number": issue},
+                "sender": {"login": HUMAN},
+            },
+        )
 
     def deliver(self, event, payload):
         if event in self.lost:
@@ -133,27 +213,53 @@ class FakeHost:
         self.sent.append(event)
         body = json.dumps(payload).encode()
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
-        connection.request("POST", "/", body, {"X-GitHub-Event": event, "Content-Length": str(len(body)),
-                                               "X-Hub-Signature-256": "sha256=" + hmac.new(SECRET, body, hashlib.sha256).hexdigest()})
+        connection.request(
+            "POST",
+            "/",
+            body,
+            {
+                "X-GitHub-Event": event,
+                "Content-Length": str(len(body)),
+                "X-Hub-Signature-256": "sha256="
+                + hmac.new(SECRET, body, hashlib.sha256).hexdigest(),
+            },
+        )
         assert connection.getresponse().status == 202
         connection.close()
 
     def outside(self, **kwargs):
         """A run that the receiver did not start: the smoke, or anything else, moving the run on itself."""
-        raise AssertionError(f"a run was moved on outside the receiver: {kwargs.get('repo')}#{kwargs.get('issue')}")
+        raise AssertionError(
+            f"a run was moved on outside the receiver: {kwargs.get('repo')}#{kwargs.get('issue')}"
+        )
 
     @contextmanager
     def serving(self):
         with ExitStack() as stack:
-            stack.enter_context(patch.dict(os.environ, {"XDG_STATE_HOME": str(self.state)}))
+            stack.enter_context(
+                patch.dict(os.environ, {"XDG_STATE_HOME": str(self.state)})
+            )
             # A host with no live receiver: nothing answers on the receiver's port.
-            stack.enter_context(patch("foreman.smoke_command.PORT", self.port if self.receiver else unused_port()))
-            stack.enter_context(patch("foreman.smoke_command.LiveForge", return_value=self.forge))
-            stack.enter_context(patch("foreman.smoke_command.add_ready", side_effect=self.add_ready))
+            stack.enter_context(
+                patch(
+                    "foreman.smoke_command.PORT",
+                    self.port if self.receiver else unused_port(),
+                )
+            )
+            stack.enter_context(
+                patch("foreman.smoke_command.LiveForge", return_value=self.forge)
+            )
+            stack.enter_context(
+                patch("foreman.smoke_command.add_ready", side_effect=self.add_ready)
+            )
             stack.enter_context(patch("foreman.smoke_command.human_session"))
-            stack.enter_context(patch("foreman.smoke_command.release", return_value=COMMIT))
+            stack.enter_context(
+                patch("foreman.smoke_command.release", return_value=COMMIT)
+            )
             stack.enter_context(patch("foreman.runner.release", self.release))
-            stack.enter_context(patch("foreman.cli.run_live_delivery", side_effect=self.outside))
+            stack.enter_context(
+                patch("foreman.cli.run_live_delivery", side_effect=self.outside)
+            )
             if self.receiver:
                 threading.Thread(target=self.server.serve_forever, daemon=True).start()
             try:
@@ -167,4 +273,12 @@ class FakeHost:
                         worker.join(timeout=30)
 
 
-__all__ = ["COMMIT", "FakeHost", "HUMAN", "SMOKE_REPO", "fake_gh", "gh_calls", "unused_port"]
+__all__ = [
+    "COMMIT",
+    "FakeHost",
+    "HUMAN",
+    "SMOKE_REPO",
+    "fake_gh",
+    "gh_calls",
+    "unused_port",
+]
