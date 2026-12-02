@@ -741,3 +741,132 @@ class LargePlanAdmissionTests(unittest.TestCase):
         for reply in ("approved", expected[:-1] + "d", expected.replace("b" * 40, "e" * 40)):
             self.assertIsNone(prompt.answer_in(f"{prompt.answer_marker}\n{reply}"))
         self.assertIsNone(newer.answer_in(f"{prompt.answer_marker}\n{expected}"))
+
+
+from test_runner import WakeTest
+
+
+class SpecReadyTest(WakeTest):
+    def test_ready_after_a_repeated_checker_rejection_returns_to_draft(self):
+        from dataclasses import replace
+        from foreman.config import load_config
+        from foreman.contract import CONTRACT_PATH
+        from foreman.delivery import LiveRun
+        from foreman.runner import run_live_delivery
+        from test_runner import EMPTY_SLICE, FakeWorkspace, slice_body
+
+        self.github.body = "Save with a unique ID.\n\n" + slice_body({**EMPTY_SLICE, "files": [CONTRACT_PATH]})
+        workspace = FakeWorkspace(self.cwd)
+        config = replace(load_config(), max_review_rounds=1, pstack=self.pin,
+                         matt_skills=self.pin.model_copy(update={"directory": "skills"}))
+        script = ScriptHandler()
+        drafts = iter(("Save with a unique ID.", "Save with a unique ID.", "Save with a revised ID rule."))
+        calls = []
+
+        def handler(node, model, state, instruction):
+            calls.append(node)
+            if node == "spec":
+                return Outcome("ran", {
+                    "spec": next(drafts), "slices": [{**WORKER_SLICE, "title": "Save"}],
+                    "spec_gate": "ready", "questions": [], "assumptions": [],
+                }, usage=SCRIPTED_USAGE)
+            if node == "spec_check" and scripted_weights(instruction) is None:
+                return Outcome("ran", {"findings": [FINDING], "human_question": None}, usage=SCRIPTED_USAGE,
+                               session_id=SCRIPTED_SESSION_ID, totals=SCRIPTED_TOTALS)
+            return script(node, model, state, instruction)
+
+        def start():
+            return run_live_delivery(repo="Example/Engine", issue=8, checkpoint=self.checkpoint,
+                                     run=LiveRun(self.github, workspace), dispatcher=handler)
+
+        with patch("foreman.runner.load_config", return_value=config):
+            self.assertEqual(start()["stop"], "spec_cap")
+            self.github.ready_again(8)
+            checked = start()
+            self.assertEqual((checked["stop"], checked["steps"][-1]), ("spec_cap", "spec.check"))
+
+            self.github.ready_again(8)
+            before_repeat = len(calls)
+            repeated = start()
+            self.assertEqual((repeated["stop"], repeated["steps"][-1]), ("invalid_output", "spec.validate"))
+            self.assertIn("Revision repeats a rejected plan.", repeated["halt_detail"])
+            self.assertEqual(repeated["plan"].rejected_revisions, checked["plan"].rejected_revisions)
+            self.assertEqual(calls[before_repeat:], ["spec"])
+
+            self.github.ready_again(8)
+            before_resume = len(calls)
+            resumed = start()
+        self.assertEqual((resumed["stop"], resumed["steps"][-1]), ("spec_cap", "spec.check"))
+        self.assertEqual(calls[before_resume:], ["spec", "spec_check", "spec_check"])
+        self.assertEqual(resumed["plan"].rejected_revisions[:-1], checked["plan"].rejected_revisions)
+        self.assertEqual(resumed["plan"].spec_failures, checked["plan"].spec_failures + 1)
+
+
+    def test_sc12_ready_at_a_supplied_slice_cap_drafts_with_a_fresh_allowance(self):
+        from dataclasses import replace
+        from foreman.config import load_config
+        from foreman.contract import CONTRACT_PATH
+        from foreman.delivery import LiveRun
+        from foreman.runner import run_live_delivery
+        from test_runner import EMPTY_SLICE, FakeWorkspace, slice_body
+
+        protected = {**EMPTY_SLICE, "files": [CONTRACT_PATH]}
+        self.github.body = "Save with a unique ID.\n\n" + slice_body(protected)
+        workspace = FakeWorkspace(self.cwd)
+        config = replace(load_config(), pstack=self.pin, matt_skills=self.pin.model_copy(update={"directory": "skills"}))
+        script = ScriptHandler()
+        calls = []
+        good = {**WORKER_SLICE, "title": "Save"}
+        wrapped = {**good, "builds": ["unexpected"]}
+        drafts = iter((
+            {"spec": "Save with a unique ID.", "slices": [good]},
+            {"spec": "Bad schema", "slices": [wrapped]},
+            {"spec": "Bad path", "slices": [{**good, "files": [CONTRACT_PATH]}]},
+            {"spec": "Bad schema", "slices": [wrapped]},
+        ))
+
+        def handler(node, model, state, instruction):
+            calls.append(node)
+            if node == "spec":
+                reply = {**next(drafts), "spec_gate": "ready", "questions": [], "assumptions": []}
+                return Outcome("ran", reply, usage=SCRIPTED_USAGE)
+            if node == "spec_check":
+                if (weights := scripted_weights(instruction)) is not None:
+                    return Outcome("ran", weights, usage=SCRIPTED_USAGE)
+                return Outcome("ran", {"findings": [FINDING], "human_question": None}, usage=SCRIPTED_USAGE,
+                               session_id=SCRIPTED_SESSION_ID, totals=SCRIPTED_TOTALS)
+            return script(node, model, state, instruction)
+
+        def start(limit):
+            with patch("foreman.runner.load_config", return_value=replace(config, max_review_rounds=limit)):
+                return run_live_delivery(repo="Example/Engine", issue=8, checkpoint=self.checkpoint,
+                                         run=LiveRun(self.github, workspace), dispatcher=handler)
+
+        supplied = start(1)
+        self.assertEqual((supplied["stop"], supplied["steps"][-1]), ("spec_cap", "spec.validate"))
+        self.assertIn("start again at `spec.draft`", self.github.status["Example/Engine", 8])
+        self.github.ready_again(8)
+        revised = start(3)
+        self.assertEqual(revised["stop"], "spec_cap", revised.get("halt_detail"))
+        self.assertEqual(revised["plan"].spec_failures, 4)
+        self.assertEqual(revised["start"].spec_rejections_at_start, 1)
+        self.assertEqual(revised["plan"].rejected_revisions[:1], supplied["plan"].rejected_revisions)
+        self.assertEqual(revised["attempts"][:len(supplied["attempts"])], supplied["attempts"])
+        self.assertEqual(revised["run"], supplied["run"])
+        self.assertEqual(calls, ["triage", "spec", "spec_check", "spec_check", "spec", "spec"])
+        self.assertFalse(self.github.created)
+
+        self.github.settings["FOREMAN_MAX_TOKENS"] = "1"
+        self.github.ready_again(8)
+        exhausted = start(3)
+        self.assertEqual((exhausted["stop"], exhausted["start"].budget_attempt_offset), ("budget_exceeded", 0))
+        self.assertEqual(exhausted["attempts"], revised["attempts"])
+
+        del self.github.settings["FOREMAN_MAX_TOKENS"]
+        self.github.ready_again(8)
+        repeated = start(3)
+        self.assertEqual((repeated["stop"], repeated["steps"][-1]), ("invalid_output", "spec.draft"))
+        self.assertIn("Revision repeats a rejected plan.", repeated["halt_detail"])
+        self.assertEqual(repeated["plan"].rejected_revisions, revised["plan"].rejected_revisions)
+        self.assertEqual(calls[-2:], ["spec", "spec"])
+        self.assertFalse(self.github.created)

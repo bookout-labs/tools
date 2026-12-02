@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated, Literal, NotRequired
 
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
-from pydantic import BaseModel, PlainValidator
+from pydantic import BaseModel, NonNegativeInt, PlainValidator
 from typing_extensions import TypedDict
 
 from foreman.adapters import Session
@@ -40,15 +40,19 @@ class RunState(BaseModel, frozen=True, extra="forbid"):
 
 
 class StartSettings(BaseModel, frozen=True, extra="forbid"):
-    """The human login and budget caps the run's last start read from the repository's variables.
+    """The last Ready start's repository settings, consumed event and round baselines.
 
-    Answers and stops count only from this login, and dispatch's allowance is these caps minus what the run has spent.
+    Answers and stops count only from this login. Dispatch applies the budget caps to the saved ledger.
     """
 
     human_login: str
     max_tokens: int
     max_budget_usd: str
     budget_attempt_offset: int = 0
+    spec_rejections_at_start: NonNegativeInt = 0
+    failed_checks_at_start: NonNegativeInt = 0
+    review_round_offset: NonNegativeInt = 0
+    ready_event_id: int | None = None
 
 
 # A failed check, weakened checks and a surviving mutation each return to the builder with their evidence.
@@ -94,7 +98,7 @@ class ChecksState(BaseModel, frozen=True, extra="forbid"):
                            failure_output=self.failure_output if self.verify in FAILED else "")
 
 
-SCHEMA_VERSION = 51
+SCHEMA_VERSION = 52
 
 
 def checkpoint_serializer() -> JsonPlusSerializer:

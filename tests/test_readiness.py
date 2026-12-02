@@ -228,14 +228,21 @@ class ReadinessTest(unittest.TestCase):
         """The stop read compares a comment's creation with the issue's latest Ready label event, both as GitHub reports them."""
         events = [[{"event": "labeled", "created_at": "2026-11-20T10:00:00Z", "label": {"name": "Ready", "color": "0e8a16"}},
                    {"event": "unlabeled", "created_at": "2026-11-21T08:00:00Z", "label": {"name": "Ready", "color": "0e8a16"}},
-                   {"event": "labeled", "created_at": "2026-11-21T09:00:00Z", "label": {"name": "Ready", "color": "0e8a16"}}],
-                  [{"event": "labeled", "created_at": "2026-11-22T09:00:00Z", "label": {"name": "Doing", "color": "1d76db"}},
+                   {"id": 12, "event": "labeled", "created_at": "2026-11-21T09:00:00Z", "label": {"name": "Ready", "color": "0e8a16"}}],
+                  [{"id": 11, "event": "labeled", "created_at": "2026-11-21T09:00:00Z", "label": {"name": "Ready"}},
+                   {"event": "labeled", "created_at": "2026-11-22T09:00:00Z", "label": {"name": "Doing", "color": "1d76db"}},
                    {"event": "closed", "created_at": "2026-11-23T09:00:00Z", "label": None}]]
         for pages, latest in ((events, "2026-11-21T09:00:00+00:00"), ([[]], None)):
             with self.subTest(latest=latest), projected_github(REPO, return_value=json.dumps(pages)) as command:
                 found = LiveForge().ready_labeled_at(REPO, 8)
                 self.assertEqual(found.isoformat() if found else None, latest)
                 self.assertEqual(command.call_args.args[1], ["gh", "api", f"repos/{REPO}/issues/8/events?per_page=100", "--paginate", "--slurp"])
+        with projected_github(REPO, return_value=json.dumps(events)):
+            self.assertEqual(LiveForge().ready_event_id(REPO, 8), 12)
+        removed = {"id": 14, "event": "unlabeled", "created_at": "2026-11-21T09:00:00Z", "label": {"name": "Ready"}}
+        for pages in ([[]], [*events, [removed]]):
+            with projected_github(REPO, return_value=json.dumps(pages)), self.assertRaisesRegex(ForgeError, "Ready label event ID"):
+                LiveForge().ready_event_id(REPO, 8)
         comment = {"id": 3, "body": "foreman stop", "user": {"login": "fixture-owner"}, "created_at": "2026-11-21T09:00:01Z",
                    "updated_at": "2026-11-24T09:00:00Z"}
         with projected_github(REPO, return_value=json.dumps([[comment]])):

@@ -79,7 +79,7 @@ Baseline files [`src/foreman/delivery.py`](https://github.com/bookout-labs/tools
 
 ## Verify
 
-Exact published PR head in the exclusive target_checkout inside the attempt container, slice acceptance, related services started from the contract, and a read-only copy of the verify skill directory from the run's pinned base. The verifier runs the app and edits nothing.
+Exact published PR head in the exclusive target_checkout inside the attempt container, slice acceptance, related services started from the contract, and a read-only copy of the verify skill directory from the candidate base. Use the recorded merged base when present or the run's pinned base. The verifier runs the app and edits nothing.
 
 Entry `src/foreman/steps/verify.py::compile_stage`. Maximum 160 physical lines in the owner module.
 

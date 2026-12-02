@@ -15,7 +15,7 @@ class HaltPolicyTest(unittest.TestCase):
         for code, row in HALTS.items():
             with self.subTest(code=code):
                 self.assertTrue(row.reason.strip())
-                self.assertEqual(exit_code(code), 75 if code in RESUMABLE_HALTS else 1)
+                self.assertEqual(exit_code(code), 1 if code in {Halt.not_ready, Halt.merged_unreviewed} else 75)
                 self.assertIs(type(halted(code, "failed")["halt"]), str)
         self.assertEqual(exit_code(None), 1)
 
@@ -25,13 +25,10 @@ class HaltPolicyTest(unittest.TestCase):
                 checkpoint_state(dict(schema_version=SCHEMA_VERSION, halt=code, run=RunState(repo="Example/Engine"), start=StartSettings(human_login="fixture-owner", max_tokens=100, max_budget_usd="3"), check="true", steps=[]))
 
     def test_merge_halts_retry_and_github_failures_are_routes_not_halts(self):
-        self.assertEqual(RESUMABLE_HALTS, {"merge_held", "merge_not_armed", "readiness_unavailable", "env_unavailable", "publish_failed",
-                                           "publication_unreconciled", "git_failed", "implementation_rejected", "review_not_posted",
-                                           "budget_exceeded", "worker_unavailable", "dirty_worktree", "base_check_failed", "base_protected_changed",
-                                           "criterion_unverified", "production_unconfirmed", "invalid_output", "skill_missing"})
+        self.assertEqual(set(Halt) - RESUMABLE_HALTS, {Halt.not_ready, Halt.merged_unreviewed})
         self.assertFalse({"pr_conflict", "ci_pending", "ci_red", "queue_rejected"} & {code.value for code in Halt})
 
     def test_a_budget_halt_resumes_after_the_cap_is_raised(self):
         # Item 19: the operator raises the cap and adds Ready again, so the halt exits as resumable.
         self.assertEqual(exit_code(Halt.budget_exceeded), 75)
-        self.assertIn("FOREMAN_MAX_BUDGET_USD", HALTS[Halt.budget_exceeded].reason)
+        self.assertNotIn("halted", {code.value for code in Halt})

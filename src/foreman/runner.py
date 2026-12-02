@@ -26,12 +26,12 @@ from foreman.budget import reservation_with_known_charges
 from foreman.config import ModelSpec, SkillPin, load_config
 from foreman.contracts import InvalidOutput
 from foreman.lane_questions import lane_questions, latest_replies
-from foreman.outcomes import PAUSES, RELEASED_STOPS, Halt, RESUMABLE_HALTS
+from foreman.outcomes import PAUSES, RELEASED_STOPS, Halt, ReadyAction, RESUMABLE_HALTS, ready_step
 from foreman.delivery import LiveRun, compile_delivery, halted, read_delivery_state, shape
 from foreman.lane_wave import resume_lane_build
 from foreman.lane_workspace import LaneWorkspace, confirmed_heads
 from foreman.lanes import LanePlan, pinned_lanes
-from foreman.readiness import Escape, MergeState, MergeWait
+from foreman.readiness import Escape, MergeState, MergeWait, Observation
 from foreman.redaction import register_public_shas
 from foreman.release import release
 from foreman.state import (ReviewState, PlanState, ChecksState, CutOffCall, RunState, StartSettings, SCHEMA_VERSION,
@@ -41,18 +41,19 @@ from foreman.adapters import Outcome
 from foreman.dispatch import Handler
 from foreman.doctor import REFUSALS, GreenChecks, NotReady, ReadFailed, repository
 from foreman.skill_rules import SkillMissing
-from foreman.github import READY_LABEL, Forge, ForgeError, human_comment_records, human_comments, run_label
+from foreman.github import READY_LABEL, Forge, ForgeError, ReadyEvents, human_comment_records, human_comments, run_label
 from foreman.report import Running, run_report
 from foreman.scorers import Ask, score_run
 from foreman.stage_output import DispatchResume, GateReply, HumanAnswer, HumanPrompt, SpecCandidate, parse_output
 from foreman.slices import batch, prefix
-from foreman.status import Status, not_continued, question_status, refused, running, status_of, write_status
+from foreman.status import Status, not_continued, question_status, ready_action, refused, running, status_of, write_status
 from foreman.steps import SPEC_ENTRIES, STAGE_ENTRIES, TOO_LATE, StepResume, is_escape, read_stop, resumed, settle_cancellation
 from foreman.workspace import LargePlan, LiveWorkspace, Workspace, WorkState, WorkspaceError, commit_sha, lock_file
 from foreman.worker import AttemptJournal, CliWorker, worker_lock
 
 _CHECKPOINT_STATE = TypeAdapter(DeliveryGraphState)
 _DELIVERY_UPDATE = TypeAdapter(DeliveryGraphUpdate)
+_DISPATCH_RESUME = TypeAdapter(DispatchResume)
 Graph = CompiledStateGraph[DeliveryState, LiveRun, DeliveryGraphState, DeliveryResult]
 
 
@@ -192,8 +193,6 @@ def halted_step(graph: Graph, saver: SqliteSaver, saved: StateSnapshot, stage: s
             for snapshot in graph.get_state_history(nested):
                 task = next((task for task in snapshot.tasks if is_dict(task.result) and task.result.get("halt")), None)
                 if task is not None and is_dict(result := task.result):
-                    if saved.values.get("halt") == Halt.criterion_unverified:
-                        return "verify.drive", {}
                     continuation: DispatchResume = {}
                     if result["halt"] in {Halt.budget_exceeded, Halt.skill_missing} and task.state is not None:
                         # A step can invoke Dispatch several times. Its parent's checkpoint identifies all of those calls.
@@ -202,11 +201,11 @@ def halted_step(graph: Graph, saver: SqliteSaver, saved: StateSnapshot, stage: s
                         values = calls[0].checkpoint["channel_values"] if calls else {}
                         attempts = values.get("attempts", [])
                         if values.get("halt") == Halt.skill_missing:
-                            continuation = cast(DispatchResume, {key: values[key] for key in (
+                            continuation = _DISPATCH_RESUME.validate_python({key: values[key] for key in (
                                 "plan", "fingerprint", "index", "followup", "sessions", "reservation") if key in values})
                         elif values.get("halt") == Halt.budget_exceeded and (
                                 not attempts or attempts[-1]["outcome"] not in {"interrupted", "budget_exhausted"}):
-                            continuation = cast(DispatchResume, {key: values[key] for key in (
+                            continuation = _DISPATCH_RESUME.validate_python({key: values[key] for key in (
                                 "plan", "fingerprint", "index", "followup") if key in values})
                     return f"{stage}.{task.name}", continuation
     return "", {}
@@ -323,16 +322,21 @@ def _asked(graph: Graph, saver: SqliteSaver, config: RunnableConfig) -> StateSna
                                       for task in saved.tasks))
 
 
-def resumes_on_ready(saved: CheckpointTuple) -> bool:
-    """Whether Ready added again resumes the saved run: one on a resumable halt, or an interrupted one (intake.policy). Read
-    under the run's lock, a run that has not ended, is not halted and is neither paused at a gate nor waiting in merge has a
-    step under way that no process runs, as after a host crash or a killed process."""
+def _ready_action(saved: CheckpointTuple | None) -> ReadyAction | None:
+    if saved is None:
+        return "fresh"
     values = saved.checkpoint["channel_values"]
     if _pauses(saved):
-        return False
-    if (halt := values.get("halt")) is not None:
-        return halt in RESUMABLE_HALTS and (halt != Halt.skill_missing or bool(RunState.model_validate(values["run"]).base_sha))
-    return values.get("stop") not in RELEASED_STOPS
+        return None
+    if values.get("stop") == "cancelled":
+        return "fresh"
+    if (halt := values.get("halt")) == Halt.merged_unreviewed:
+        return "readback"
+    if halt == Halt.skill_missing and not RunState.model_validate(values["run"]).base_sha:
+        return "fresh"
+    if halt is not None:
+        return "resume" if halt in RESUMABLE_HALTS else None
+    return "resume" if values.get("stop") not in RELEASED_STOPS else None
 
 
 def open_run(checkpoint: Path, thread: str) -> OpenRun | None:
@@ -578,7 +582,11 @@ def released_issues(checkpoint: Path, thread: str) -> list[str]:
 
 def ready_resumes(checkpoint: Path, thread: str) -> bool:
     """Whether a Ready label added again resumes the issue's saved run (intake.policy)."""
-    return (saved := _saved(checkpoint, thread)) is not None and resumes_on_ready(saved)
+    return ready_action_for(checkpoint, thread) == "resume"
+
+
+def ready_action_for(checkpoint: Path, thread: str) -> ReadyAction | None:
+    return _ready_action(_saved(checkpoint, thread))
 
 
 class SavedRun(NamedTuple):
@@ -636,7 +644,7 @@ def _with_run_report(status: Status, workspace: Workspace, state: DeliveryState 
 
 
 def _register_run_shas(state: DeliveryState | DeliveryResult) -> None:
-    work = state.get("work", WorkState())
+    work, merge = state.get("work", WorkState()), state.get("merge", MergeState())
     register_public_shas((
         state["run"].base_sha,
         state.get("pstack_pin", {}).get("commit", ""),
@@ -645,21 +653,81 @@ def _register_run_shas(state: DeliveryState | DeliveryResult) -> None:
         work.head_sha or "",
         state["checks"].merged_base,
         state["checks"].verified_head,
-        state.get("merge", MergeState()).merge_commit_sha,
+        merge.merge_commit_sha,
+        merge.observed_head,
     ))
 
 
-def _shown(result: DeliveryResult, saved: StateSnapshot, workspace: Workspace) -> Status | None:
+def _shown(result: DeliveryResult, saved: StateSnapshot | None, workspace: Workspace, *, entry: str = "") -> Status | None:
     """The status the issue shows for the run's result, with the question it is paused on and, once admitted, its report."""
     _register_run_shas(result)
-    pending = saved.interrupts[0].value if saved.interrupts else None
+    pending = saved.interrupts[0].value if saved and saved.interrupts else None
     prompt = parse_output(HumanPrompt, pending) if result["stop"] == "needs_human" and pending is not None else None
     last = next(iter(result.get("steps", [])[-1:]), "").partition(".")[0] or None
-    status = status_of(result, last, prompt)
+    status = status_of(result, last, prompt, entry=entry)
     if status is None or not result["run"].base_sha:
         return status
     return _with_run_report(status, workspace, result, result.get("start"), cut_off=result.get("cut_off"),
-                            wave=_saved_wave(saved))
+                            wave=_saved_wave(saved) if saved else None)
+
+
+class HaltEntry(NamedTuple):
+    restart: str
+    dispatch: DispatchResume
+    halted: str
+
+
+def _halt_entry(graph: Graph, saver: SqliteSaver, saved: StateSnapshot, state: DeliveryState,
+                workspace: Workspace, thread: str) -> HaltEntry:
+    code = state.get("halt")
+    if code is None:
+        return HaltEntry("", {}, "")
+    stage = saved_stage(graph, {"configurable": {"thread_id": thread}}, saved)
+    assert stage is not None
+    step, continuation = halted_step(graph, saver, saved, stage, thread)
+    step = step or next(iter(state.get("steps", [])[-1:]), f"{stage}.{STAGE_ENTRIES[stage]}")
+    build = state.get("lane_build")
+    lanes = pinned_lanes(workspace, state) if build is not None and stage == "implement" else None
+    lane = step == "implement.lane_wave" or (build is not None and lanes is not None and (
+        (build.trace is not None and not build.trace.digest)
+        or any(build.cursors[lane.id].next.slice < len(lane.slices) for lane in lanes.lanes)))
+    entry = ready_step(Halt(code), step, lane=lane, detail=state.get("halt_detail", ""))
+    return HaltEntry(entry, continuation if entry == step else {}, step)
+
+
+def _active_stage(saved: StateSnapshot) -> StateSnapshot | None:
+    return next((task.state for task in saved.tasks if isinstance(task.state, StateSnapshot) and task.state.values), None)
+
+
+def _resume_baselines(state: DeliveryGraphState, start: StartSettings) -> StartSettings:
+    previous = state["start"]
+    halt = state.get("halt")
+    return start.model_copy(update={
+        "budget_attempt_offset": previous.budget_attempt_offset,
+        "spec_rejections_at_start": (state["plan"].spec_failures if halt == Halt.spec_cap
+                                     else previous.spec_rejections_at_start),
+        "failed_checks_at_start": (state["checks"].verify_failures if halt == Halt.failed_check_cap
+                                   else previous.failed_checks_at_start),
+        "review_round_offset": (len(state["review"].review_findings) if halt == Halt.review_cap
+                                else previous.review_round_offset),
+    })
+
+
+def _read_back_merge(client: Forge, result: DeliveryResult) -> str:
+    target = result["run"]
+    merge = result.get("merge", MergeState())
+    assert target.issue is not None and merge.observation is not None
+    observed = Observation.model_validate(merge.observation)
+    number = observed.pr.number
+    try:
+        check = client.readiness(target.repo, target.issue, result.get("work", WorkState()).branch,
+                                 merge.observed_head, merged_pr=number)
+        if (check.repo.lower(), check.pr.number, check.pr.merged, check.pr.head.sha) != (
+                target.repo.lower(), number, True, merge.observed_head):
+            raise ForgeError("GitHub did not confirm the saved merged pull request and head.")
+    except ForgeError as exc:
+        return f"GitHub could not reread merged PR #{number}. {exc}"
+    return ""
 
 
 class Wake(NamedTuple):
@@ -769,33 +837,19 @@ def run_live_delivery(
         channels = prior.checkpoint["channel_values"] if prior else {}
         if prior is not None:
             require_schema_version(channels, thread)
-        replacing = not wake and answer is None and channels.get("stop") == "cancelled"
-        starting = not wake and (replacing or prior is None or resumes_on_ready(prior))
-        loaded = client.load_issue(repo, issue, retry=False) if starting else None
+        action = _ready_action(prior) if not wake else None
+        if answer is not None and action != "resume":
+            action = None
+        loaded = client.load_issue(repo, issue, retry=False) if action else None
         if loaded is not None:
             if (loaded["repo"].lower(), loaded["number"]) != (repo.lower(), issue):
                 raise ValueError("The issue does not match the requested repository and number.")
             if READY_LABEL not in map(run_label, loaded["labels"]):
                 return None
 
-        checkpoint.parent.mkdir(parents=True, exist_ok=True)
-        saver = stack.enter_context(SqliteSaver.from_conn_string(str(checkpoint)))
-        saver.serde = checkpoint_serializer()
-        scratch = stack.enter_context(TemporaryDirectory(prefix="foreman-skills-", dir=checkpoint.parent))
-        connection = stack.enter_context(closing(sqlite3.connect(checkpoint, check_same_thread=False)))
-        if replacing:
-            prior, channels = None, {}
-        if starting and prior is None and latest is not None:
-            # A thread holds one run. A new run inherits nothing from a cancelled run or an input-only save.
-            saver.delete_thread(thread)
-        refusal: NotReady | ReadFailed | None = None
-        # Every later wake and answer uses the login and caps of the run's last start unchanged (the saved start, read below).
-        start: StartSettings | None = None
-        if starting:
-            try:
-                start = repository(client, repo)
-            except (NotReady, ReadFailed) as exc:
-                refusal = exc
+        saved_run = RunState.model_validate(channels["run"]) if prior is not None else None
+        if action and saved_run is not None and (saved_run.repo.lower(), saved_run.issue) != (repo.lower(), issue):
+            raise ValueError("The issue does not match the saved repository and number.")
         def mirror(status: Status) -> None:
             """The issue shows the checkpoint's state. A GitHub failure here never changes the run."""
             try:
@@ -803,6 +857,89 @@ def run_live_delivery(
             except ForgeError as exc:
                 log(f"status not written: {exc}")
 
+        if action == "readback":
+            result = read_delivery_state(channels)
+            failure = _read_back_merge(client, result)
+            shown = _shown(result, None, run.workspace)
+            assert shown is not None
+            mirror(replace(shown, text=f"{failure}\n\n{shown.text}") if failure else shown)
+            report(result)
+            return result
+
+        refusal: NotReady | ReadFailed | None = None
+        event_id = None
+        if action and isinstance(client, ReadyEvents):
+            try:
+                event_id = client.ready_event_id(repo, issue)
+            except ForgeError as exc:
+                refusal = ReadFailed(f"The read of the Ready label event failed. {exc}")
+
+        checkpoint.parent.mkdir(parents=True, exist_ok=True)
+        saver = stack.enter_context(SqliteSaver.from_conn_string(str(checkpoint)))
+        saver.serde = checkpoint_serializer()
+        view = shape(saver)
+        saved = _asked(view, saver, config)
+        saved_values = checkpoint_state(saved.values)
+        start = saved_values["start"] if saved_values is not None else None
+        # get_state includes the Command's update when an interrupted stage is still running.
+        same_start = event_id is not None and start is not None and event_id == start.ready_event_id
+        if same_start and not saved.next:
+            result = snapshot_result(saved)
+            assert saved_values is not None
+            entry = _halt_entry(view, saver, saved, saved_values, run.workspace, thread).restart
+            if (shown := _shown(result, saved, run.workspace, entry=entry)) is not None:
+                mirror(shown)
+            report(result)
+            return result
+
+        starting = action is not None and not same_start
+        if starting and refusal is None:
+            try:
+                start = repository(client, repo).model_copy(update={"ready_event_id": event_id})
+            except (NotReady, ReadFailed) as exc:
+                refusal = exc
+        if refusal is not None:
+            kept: dict[str, object] = dict(saved_values) if saved_values is not None else {
+                "schema_version": SCHEMA_VERSION, "run": RunState(repo=repo, issue=issue, workspace=workspace),
+                "checks": ChecksState(), "plan": PlanState(), "review": ReviewState()}
+            code = Halt.not_ready if isinstance(refusal, NotReady) else Halt.git_failed
+            result = read_delivery_state({**kept, **halted(code, refusal.halt_detail()), "stop": code})
+            shown = refused(code, str(refusal) if isinstance(refusal, NotReady) else refusal.halt_detail(),
+                            resumed=saved_values is not None)
+            retry = ""
+            if saved_values is not None and (saved_halt := saved_values.get("halt")) is not None:
+                entry = _halt_entry(view, saver, saved, saved_values, run.workspace, thread).restart
+                previous = snapshot_result(saved)
+                _register_run_shas(previous)
+                if isinstance(refusal, NotReady):
+                    retry = (f"Fix the requirement above, then remove and add Ready. Foreman reruns doctor's checks before it "
+                             f"resumes at `{entry}`. The saved halt stays in place until those checks pass. "
+                             f"{ready_action(previous, Halt(saved_halt), entry)}")
+                    if evidence := previous.get("halt_detail"):
+                        retry += f"\n\n{evidence}"
+                elif (halt_status := status_of(previous, None, None, entry=entry)) is not None:
+                    retry = halt_status.text
+            elif isinstance(refusal, NotReady):
+                retry = ready_action(result, code, "triage.admit")
+            if retry:
+                shown = replace(shown, text=f"{shown.text}\n\n{retry}")
+            report(result)
+            try:
+                write_status(client, repo, issue, shown)
+            except ForgeError as exc:
+                log(f"status not written: GitHub {exc.answer}.\n{shown.text}")
+            return result
+
+        if starting and action == "fresh":
+            prior, channels, saved_run, saved_values = None, {}, None, None
+            if latest is not None:
+                saver.delete_thread(thread)
+                saved = view.get_state(config)
+        elif starting and start is not None and saved_values is not None:
+            start = _resume_baselines(saved_values, start)
+
+        scratch = stack.enter_context(TemporaryDirectory(prefix="foreman-skills-", dir=checkpoint.parent))
+        connection = stack.enter_context(closing(sqlite3.connect(checkpoint, check_same_thread=False)))
         def rewrite(state: DeliveryState, call: Running | None) -> None:
             """Rewrite the admitted run's report at a moment inside the run, from the state its checkpoint holds then."""
             if state["run"].base_sha:
@@ -832,7 +969,6 @@ def run_live_delivery(
         run = replace(run, journal=journal, rewrite=rewrite, greens=GreenChecks(connection),
                       reverts=partial(recorded_revert, checkpoint), production_confirmation=partial(production_confirmation, checkpoint),
                       lane_handler=run.lane_handler or lane_handler, lane_workspaces={})
-        saved_run = RunState.model_validate(channels["run"]) if prior is not None else None
         delivery_config = load_config(model_orders=saved_run.model_orders if saved_run is not None else None)
         run_state = saved_run or RunState(
             repo=repo, issue=issue, workspace=workspace, request=request or "", release=release(),
@@ -870,27 +1006,13 @@ def run_live_delivery(
             for lane_workspace in run.lane_workspaces.values():
                 lane_workspace.remove_container()
 
-        saved = _asked(graph, saver, config)
-        if start is None:
-            start = saved.values.get("start")
-        # Every reader inside the graph takes the login and caps from the run context, filled at every invoke.
-        saved_values = checkpoint_state(saved.values)
-        if start is not None and saved_values is not None:
-            start = start.model_copy(update={"budget_attempt_offset": saved_values["start"].budget_attempt_offset})
+        # Every reader inside the graph uses the same start, including a wake and an answered gate.
         run = replace(run, start=start)
         if presentation is not None and saved.values:
             presentation.restore(saved)
         saved_workspace = saved_values["run"].workspace if saved_values else None
         if saved_workspace and saved_workspace != workspace:
             raise ValueError(f"Run this issue from {saved_workspace}.")
-        if refusal is not None:
-            # The runner's not_ready or git_failed is not a saved halt. A new run keeps nothing. A resumed run keeps its checkpoint and halt.
-            kept: dict[str, object] = dict(saved_values) if saved_values is not None else {
-                "schema_version": SCHEMA_VERSION, "run": run_state, "checks": ChecksState(), "plan": PlanState(),
-                "review": ReviewState()}
-            code, detail = Halt.not_ready if isinstance(refusal, NotReady) else Halt.git_failed, refusal.halt_detail()
-            early_result = read_delivery_state({**kept, **halted(code, detail), "stop": code})
-            early_status = refused(code, detail, resumed=saved_values is not None)
         pause: object = saved.interrupts[0].value if saved.interrupts else None
         merge_wait = is_dict(pause) and pause.get("reason") in PAUSES
         if wake and merge_wait:
@@ -902,13 +1024,11 @@ def run_live_delivery(
         resumes = early_result is None and not woken.stopped
         finished = bool(saved_values and (saved_values.get("stop") in RELEASED_STOPS or (
             saved_values.get("halt") is not None and saved_values.get("halt") not in RESUMABLE_HALTS)))
-        ready = False
         if resumes and saved_values is not None and saved_values["run"].base_sha and not finished:
             # A resumed run keeps the identity triage admitted, in a checkout of the same repository.
             saved_run = saved_values["run"]
             if loaded is None:
                 loaded = client.load_issue(repo, issue)
-            ready = READY_LABEL in map(run_label, loaded["labels"])
             if (loaded["repo"].lower(), loaded["number"]) != (repo.lower(), issue) or (saved_run.repo.lower(), saved_run.issue) != (repo.lower(), issue):
                 raise ValueError("The issue does not match the saved repository and number.")
             try:
@@ -916,7 +1036,15 @@ def run_live_delivery(
             except WorkspaceError as exc:
                 early_result = read_delivery_state({**saved_values, **halted(Halt.git_failed, str(exc)),
                                                     "stop": Halt.git_failed})
-                resumes = False  # Like any early result, the origin's refusal resumes nothing.
+                if action == "resume":
+                    entry = _halt_entry(graph, saver, saved, saved_values, run.workspace, thread).restart
+                    if not entry and saved.next:
+                        stage = saved.next[0]
+                        active = _active_stage(saved)
+                        first = SPEC_ENTRIES[saved_values["plan"].triage] if stage == "spec" else STAGE_ENTRIES[stage]
+                        entry = f"{stage}.{active.next[0] if active is not None and active.next else first}"
+                    early_status = _shown(early_result, saved, run.workspace, entry=entry)
+                resumes = False
         prompt: HumanPrompt | None = None
         marker_revision: str | None = None
         merge_changed = False
@@ -1013,36 +1141,29 @@ def run_live_delivery(
             graph.invoke(None, config, context=run, durability="sync")
         elif wake and _saved_wave(saved) is not None:
             invoke(None)
-        elif starting and (ready or saved.next or saved_values.get("halt") != Halt.budget_exceeded or not batch(saved_values)):
+        elif action == "resume":
             assert start is not None
             update: dict[str, object] = {"start": start}
             interrupted = bool(saved.next)
-            # A start cut off after scheduling a halted stage may still need that stage's saved entry.
-            previous = graph.get_state(saved.parent_config) if interrupted and saved.parent_config else saved
+            # A scheduled halt retains its old entry until its subgraph starts.
+            active = _active_stage(saved) is not None
+            previous = (graph.get_state(saved.parent_config) if interrupted and not active and saved.parent_config else saved)
             restart = None
             resume_at = ""
             continuation: DispatchResume = {}
             resume_steps = tuple(saved_values.get("steps", []))
             stop: DeliveryUpdate = {}
-            if previous.values.get("halt") in RESUMABLE_HALTS:
+            if previous.values.get("halt") in RESUMABLE_HALTS and (not interrupted or not active):
                 stage = saved_stage(graph, config, previous)
                 assert stage is not None
-                lane_build = saved_values.get("lane_build")
-                lanes = pinned_lanes(run.workspace, saved_values) if lane_build is not None and stage == "implement" else None
-                if lane_build is not None and lanes is not None and (
-                        (lane_build.trace is not None and not lane_build.trace.digest)
-                        or any(lane_build.cursors[lane.id].next.slice < len(lane.slices) for lane in lanes.lanes)):
-                    resume_at = "implement.prepare"
-                else:
-                    resume_at, continuation = halted_step(graph, saver, previous, stage, thread)
+                halted_values = checkpoint_state(previous.values)
+                assert halted_values is not None
+                resume_at, continuation, halted_at = _halt_entry(graph, saver, previous, halted_values, run.workspace, thread)
                 entry = SPEC_ENTRIES[saved_values["plan"].triage] if stage == "spec" else STAGE_ENTRIES[stage]
-                if resume_at == "merge.observe" and saved_values.get("halt") in RESUMABLE_HALTS:
-                    # Reconcile an arm whose observation failed before carrying on with merge.
-                    resume_at = "merge.arm"
+                if resume_at == "merge.arm" and halted_at == "merge.observe":
                     merge = saved_values.get("merge", MergeState())
                     update["merge"] = merge.model_copy(update={"status": None})
-                if resume_at and resume_at != f"{stage}.{entry}":
-                    steps = [*saved_values.get("steps", []), f"{stage}.{entry}"]
+                if resume_at != f"{stage}.{entry}":
                     login = start.human_login
                     stop, failure = settle_cancellation(
                         saved_values, client, lambda: read_stop(client, login, repo, issue)[0],
@@ -1051,31 +1172,30 @@ def run_live_delivery(
                         _, exc = failure
                         code = Halt.readiness_unavailable if stage == "merge" else Halt.git_failed
                         stop = {**halted(code, f"GitHub could not settle the cancellation ({exc})."), "stop": code}
-                    if stop.get("stop"):
-                        graph.update_state(config, {**update, "halt": None, "halt_detail": "", "steps": steps, **stop}, as_node=stage)
-                    else:
+                        early_result = read_delivery_state({**saved_values, **stop})
+                        early_status = _shown(early_result, saved, run.workspace, entry=resume_at)
+                    elif stop.get("stop"):
+                        graph.update_state(config, {**update, "halt": None, "halt_detail": "", **stop}, as_node=stage)
+                if not stop.get("stop"):
+                    update.update(halt=None, halt_detail=stop.get("halt_detail", ""), stop="")
+                    if not interrupted:
+                        if saved_values.get("halt") == Halt.budget_exceeded and batch(saved_values):
+                            caps, attempts = saved_values["start"], saved_values.get("attempts", [])
+                            if reservation_with_known_charges(caps.max_tokens, caps.max_budget_usd,
+                                                              attempts[caps.budget_attempt_offset:], saved_values.get("halt_detail", "")):
+                                start = start.model_copy(update={"budget_attempt_offset": len(attempts)})
+                                run = replace(run, start=start)
+                                update["start"] = start
+                        scheduled: DeliveryGraphUpdate = {"start": start}
+                        if (lane_build := saved_values.get("lane_build")) is not None and resume_at == "implement.prepare":
+                            scheduled["lane_build"] = resume_lane_build(lane_build, start)
+                        restart = (saved.config, Command(goto=stage, update=scheduled), stage)
+                    if resume_at != f"{stage}.{entry}":
+                        steps = [*resume_steps, f"{stage}.{entry}"]
                         resumed_state: DeliveryGraphState = {**saved_values, "steps": steps}
                         rewrite(resumed_state, None)
-                        if saved_values.get("halt") in RESUMABLE_HALTS:
-                            update["steps"] = steps
-                            resume_steps = tuple(steps)
-                if saved_values.get("halt") in RESUMABLE_HALTS:
-                    update.update(halt=None, halt_detail=stop.get("halt_detail", ""), stop="")
-                if not interrupted and not stop.get("stop"):
-                    # Keep the halt until stream enters the blocked stage. Saving the offset here lets a crash recover both
-                    # the scheduled stage and its original dispatch continuation.
-                    scheduled: DeliveryGraphUpdate = {}
-                    if lane_build is not None and resume_at == "implement.prepare":
-                        scheduled["lane_build"] = resume_lane_build(lane_build, start)
-                    if resume_at and saved_values.get("halt") == Halt.budget_exceeded and batch(saved_values):
-                        caps, attempts = saved_values["start"], saved_values.get("attempts", [])
-                        if reservation_with_known_charges(caps.max_tokens, caps.max_budget_usd,
-                                                          attempts[caps.budget_attempt_offset:], saved_values.get("halt_detail", "")):
-                            start = start.model_copy(update={"budget_attempt_offset": len(attempts)})
-                            run = replace(run, start=start)
-                            update["start"] = start
-                            scheduled["start"] = start
-                    restart = (saved.config, Command(goto=stage, update=scheduled or None), stage)
+                        update["steps"] = steps
+                        resume_steps = tuple(steps)
             if not stop.get("stop") and (restart is not None or interrupted):
                 # The interrupted step and any answer it took already live on the checkpoint.
                 if interrupted and _saved_wave(saved) is None:
@@ -1087,6 +1207,18 @@ def run_live_delivery(
 
         saved = _asked(graph, saver, config)
         result = early_result if early_result is not None else snapshot_result(saved)
+        if early_result is None and action == "resume" and result.get("stop") == Halt.not_ready:
+            # Admission refused this Ready before dispatch. Keep the prior halt and discard the refusal's graph writes.
+            assert prior is not None
+            cutoff = (thread, prior.checkpoint["id"])
+            with saver.conn:
+                saver.conn.execute("DELETE FROM writes WHERE thread_id = ? AND checkpoint_id > ?", cutoff)
+                saver.conn.execute("DELETE FROM checkpoints WHERE thread_id = ? AND checkpoint_id > ?", cutoff)
+            early_result = result
+            detail = result.get("halt_detail", "")
+            early_status = refused(Halt.not_ready, f"{detail}\n\n"
+                                   "The saved halt stays in place. The next Ready retries `triage.admit` before any worker call.",
+                                   resumed=True)
         if score is not None and early_result is None and not saved.interrupts and (
                 result.get("stop") in RELEASED_STOPS or (code := result.get("halt")) is not None and code not in RESUMABLE_HALTS):
             # Each scorer grades the finished run once, in the checkout, before release removes it (scorers.when).
@@ -1094,7 +1226,9 @@ def run_live_delivery(
         final_status = None
         if early_result is None:
             try:
-                final_status = _shown(result, saved, run.workspace)
+                current = checkpoint_state(saved.values)
+                entry = _halt_entry(graph, saver, saved, current, run.workspace, thread).restart if current else ""
+                final_status = _shown(result, saved, run.workspace, entry=entry)
             except (WorkspaceError, InvalidOutput) as exc:
                 log(f"status not written: {exc}")
         if result.get("stop") in RELEASED_STOPS and early_result is None:

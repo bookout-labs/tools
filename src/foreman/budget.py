@@ -90,7 +90,7 @@ def token_summary(attempts: Sequence[AttemptRecord]) -> TokenSummary:
 
 def dollar_detail(limit: str, attempts: Sequence[AttemptRecord]) -> str:
     spend = claude_spend(attempts)
-    return (f"Run Claude spend: ${spend}." if spend is not None else "Run Claude spend: unknown.") + f" Dollar allowance: ${limit}."
+    return (f"Run Claude spend: ${spend}." if spend is not None else "Run Claude spend: unknown.") + f" Dollar allowance: ${limit}. Set by FOREMAN_MAX_BUDGET_USD."
 
 
 def budget_stop(cap: int, limit: str, attempts: Sequence[AttemptRecord]) -> str | None:
@@ -99,12 +99,12 @@ def budget_stop(cap: int, limit: str, attempts: Sequence[AttemptRecord]) -> str 
     note = (last.get("detail") or "") if last else ""
     charged = f" {note}" if note.startswith("usage_unknown") else ""
     if (work := work_tokens(attempts)) is None:
-        return "usage_unknown: A launched attempt has unknown work usage; the work cap cannot be enforced."
+        return "usage_unknown: A launched attempt has unknown work usage; the work cap cannot be enforced. Set by FOREMAN_MAX_TOKENS."
     if work >= cap and last is not None:
         spent = (f"was charged the remaining allowance of {last['work_charge']} work tokens"
                  if "work_charge" in last else f"used {work_tokens([last])} work tokens. Measured work overshoot: {work - cap}")
         return (f"Run used {work} work tokens; cap is {cap}. Last attempt: {last['stage']} {last['model']} {spent}. "
-                f"An in-flight attempt can overshoot the cap.{charged}")
+                f"An in-flight attempt can overshoot the cap.{charged} Set by FOREMAN_MAX_TOKENS.")
     match dollar_admission(BudgetUsd(Decimal(limit)), attempts):
         case CostUnknown():
             return ("usage_unknown: A Claude attempt ran without a dollar cost. The allowance cannot be enforced. "

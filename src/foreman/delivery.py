@@ -91,8 +91,9 @@ def load_slice(raw: object, plan: PlanState) -> PlanState:
 
 def stage_update(
     name: str, output: StageOutput, state: DeliveryState, model: str | None = None, *, workspace: Workspace | None = None, accepted_model: ModelSpec | None = None, config: Config | None = None, attempt: AttemptRecord | None = None,
+    spec_rejections_at_start: int = 0,
 ) -> DeliveryUpdate:
-    update = STAGES[name].accept(output, Acceptance(state, accepted_model or model, workspace, config, attempt))
+    update = STAGES[name].accept(output, Acceptance(state, accepted_model or model, workspace, config, attempt, spec_rejections_at_start))
     if model:
         used = state.get("models_used", {})
         update["models_used"] = {**used, name: model}
@@ -170,6 +171,8 @@ def compile_delivery(
                            name == "implement" or (name == "implement_tests" and isinstance(workspace, LaneWorkspace)), prepare_plan, validate,
                            run.start, owned, with_skills if scratch is not None else None)
 
+    spec_rejections_at_start = run.start.spec_rejections_at_start if run.start else 0
+
     def answer(name: DispatchStage, state: DeliveryState, model: str | None, output: dict[str, object],
                attempt: AttemptRecord | None = None, *, workspace: Workspace = run.workspace) -> DeliveryUpdate:
         """The stage's update for an answer, after its schema and the stage's own checks of it."""
@@ -178,7 +181,8 @@ def compile_delivery(
         _, citation_context = STAGES[name].project(state, workspace)
         parsed = parse_output(contract, output, context=citation_context)
         return stage_update(name, parsed, state, model, workspace=workspace,
-                            accepted_model=ModelSpec.parse(model) if model else None, config=config, attempt=attempt)
+                            accepted_model=ModelSpec.parse(model) if model else None, config=config, attempt=attempt,
+                            spec_rejections_at_start=spec_rejections_at_start)
 
     def apply(name: DispatchStage, state: DeliveryState, result: DispatchResult, *,
               workspace: Workspace = run.workspace) -> DeliveryUpdate:
@@ -202,7 +206,8 @@ def compile_delivery(
             update = answer(name, state, model, result["output"], attempts[-1], workspace=workspace)
         except InvalidSlicePlan as exc:
             revision = spec_digest([state["run"].target(), result["output"]])
-            return {**stopped, **reject_candidate(state["plan"], revision, str(exc), config.max_review_rounds, exc.reason)}
+            return {**stopped, **reject_candidate(state["plan"], revision, str(exc), config.max_review_rounds, exc.reason,
+                                                 spec_rejections_at_start=spec_rejections_at_start)}
         except WorkspaceError as exc:
             return {**stopped, **halted(Halt.git_failed, str(exc))}
         if "session" in result:

@@ -435,11 +435,13 @@ class WaveTest(TestCase):
         self.assertEqual(halted["halt"], Halt.budget_exceeded)
         self.assertEqual(halted["lane_build"].cursors["alpha"].question, "Question for alpha?")
 
-    def test_terminal_check_cap_preserves_active_sibling(self):
+    def test_im25_check_cap_then_ready_preserves_active_sibling(self):
         def fail(lane, state, cursor, result):
             advanced = self.advance(lane, state, cursor, result)
-            return advanced.model_copy(update={"checks": ChecksState(verify_failures=2),
-                                               "halt": LaneHalt(code=Halt.failed_check_cap, detail="cap") if lane.id == "alpha" else None})
+            if lane.id != "alpha":
+                return advanced.model_copy(update={"checks": ChecksState(verify_failures=2)})
+            return cursor.model_copy(update={"checks": ChecksState(verify_failures=cursor.checks.verify_failures + 2),
+                                             "dispatch": {}, "halt": LaneHalt(code=Halt.failed_check_cap, detail="cap")})
 
         self.steps = replace(self.steps, advance=fail)
         result = self.execute(self.prepare(self.state()))
@@ -450,8 +452,63 @@ class WaveTest(TestCase):
         self.assertFalse(self.prepare(result)["lane_build"].wave)
         self.assertIsNone(self.dry.pull_request)
 
+        fresh = self.start.model_copy(update={"failed_checks_at_start": 4, "max_tokens": 1_000_000, "max_budget_usd": "3"})
+        self.run = replace(self.run, start=fresh)
+        self.start = fresh
+        resumed = {**result, "halt": None, "stop": "", "lane_build": resume_lane_build(result["lane_build"], fresh)}
+        self.assertIsNone(resumed["lane_build"].cursors["alpha"].halt)
+        planned = self.prepare(resumed)
+        self.assertEqual([turn.lane for turn in planned["lane_build"].wave], ["alpha", "gamma"])
+        again = self.execute(planned)
+        self.assertEqual((again["halt"], again["checks"].verify_failures), (Halt.failed_check_cap, 8))
+        self.assertEqual(again["lane_build"].cursors["beta"], result["lane_build"].cursors["beta"])
+        self.assertEqual([row["slice_issue"] for row in again["attempts"]], [11, 12, 11, 13])
+
+
+    def test_im25_integration_counts_only_failures_since_ready(self):
+        from foreman.check_output import ReportUnreadable
+        from foreman.lane_integration import prepare_integration
+
+        state = {**self.state(), "work": WorkState(), "checks": ChecksState(verify_failures=2)}
+        error = ReportUnreadable("Integration report is incomplete.")
+        with patch("foreman.lane_integration.integration_checks", side_effect=error):
+            capped = prepare_integration(state, self.run, PLAN)
+            self.assertEqual((capped["halt"], capped["checks"].verify_failures), (Halt.failed_check_cap, 3))
+            fresh = replace(self.run, start=self.start.model_copy(update={"failed_checks_at_start": 3}))
+            rechecked = prepare_integration(applied(state, capped), fresh, PLAN)
+            self.assertEqual((rechecked["halt"], rechecked["checks"].verify_failures),
+                             (Halt.implementation_rejected, 4))
+        self.assertEqual(rechecked["checks"].failure_output, str(error))
+        self.assertEqual(self.calls, [])
+
 
 class GitWaveTest(TestCase):
+    def test_im25_a_surviving_lane_mutation_moves_its_cursor_to_edit_before_the_cap(self):
+        test_lane_workspace.LaneWorkspaceTest.setUp(self)
+        plan = LanePlan((PLAN.lanes[0],), PLAN.integration)
+        branch = test_lane_workspace.PARENT_BRANCH
+        lane = LaneWorkspace(self.parent, branch, "alpha")
+        lane.open(self.base)
+        work = WorkState(branch=lane.branch, base="main", attempt_head=self.base)
+        checks = ChecksState(verify_failures=2)
+        cursor = LaneCursor(next=LaneNext(step="mutate"), work=work, checks=checks)
+        state = {**state_for(plan, base=self.base), "checks": checks, "lane_build": LaneBuild(cursors={"alpha": cursor})}
+        dry = DryRun()
+        with sqlite3.connect(":memory:") as connection:
+            journal = AttemptJournal(connection)
+            local = StageRun(lane, dry, None, 3, Mock(return_value=Mock(journal=journal)), Mock())
+            start = StartSettings(human_login="owner", max_tokens=10, max_budget_usd="1")
+            run = replace(local, workspace=self.parent, start=start, for_lane=lambda branch, name: local)
+            steps = lane_steps(run, plan, branch)
+            saved = applied(state, prepare_wave(state, run, plan, steps))
+            proof = ChecksState(verify="survived", verify_failures=3, failure_output="A mutation survived.")
+            with patch("foreman.steps.implement.survived", return_value=proof):
+                halted = applied(saved, run_wave(saved, run, plan, steps))
+        self.assertEqual((halted["halt"], halted["checks"].verify_failures, halted["attempts"]),
+                         (Halt.failed_check_cap, 3, []))
+        retained = halted["lane_build"].cursors["alpha"]
+        self.assertEqual((retained.next.step, retained.checks, retained.halt), ("edit", proof, None))
+
     def test_commit_and_lost_push_recover_through_saved_wave(self):
         test_lane_workspace.LaneWorkspaceTest.setUp(self)
         plan = LanePlan((PLAN.lanes[0], replace(PLAN.lanes[1], prerequisites=PLAN.lanes[0].slices)), PLAN.integration)
@@ -471,6 +528,16 @@ class GitWaveTest(TestCase):
             run = replace(local, workspace=self.parent, start=StartSettings(human_login="owner", max_tokens=10, max_budget_usd="1"),
                           for_lane=lambda branch, name: local)
             steps = lane_steps(run, plan, branch)
+            without_model = state["lane_build"].cursors["alpha"].model_copy(update={"model": None})
+            missing = {**state, "lane_build": state["lane_build"].model_copy(update={
+                "cursors": {**state["lane_build"].cursors, "alpha": without_model}})}
+            pending = applied(missing, prepare_wave(missing, run, plan, steps))
+            rejected = run_wave(pending, run, plan, steps)
+            self.assertEqual(rejected["halt"], Halt.publication_model_missing)
+            self.assertEqual(rejected["lane_build"].cursors["alpha"].next.step, "commit")
+            self.assertEqual(rejected.get("attempts"), [])
+            self.assertEqual(lane.inspect().head, self.base)
+            self.assertIsNone(resume_lane_build(rejected["lane_build"], run.start).cursors["alpha"].halt)
             saved = applied(state, prepare_wave(state, run, plan, steps))
             first = run_wave(saved, run, plan, steps)["lane_build"].cursors["alpha"].work.head_sha
             committed = applied(saved, run_wave(saved, run, plan, steps))

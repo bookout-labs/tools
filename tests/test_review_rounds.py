@@ -33,7 +33,7 @@ from foreman.adapters.claude import EXEC_TOOL
 from foreman.dry_run import CLEAR, SCRIPTED_SESSION_ID, SCRIPTED_TOTALS, SCRIPTED_USAGE, ScriptHandler, scripted_weights
 from skill_fixture import skill_fixture
 from test_adapters import codex_events, codex_process, fixture_process, worker_process
-from test_runner import APPROVE, FINDING, BASE, HEAD, EMPTY_SLICE, FakeGitHub, FakeWorkspace
+from test_runner import APPROVE, FINDING, BASE, HEAD, EMPTY_SLICE, FakeGitHub, FakeWorkspace, WakeTest
 
 
 @contextmanager
@@ -191,7 +191,7 @@ class ReviewRoundsTest(unittest.TestCase):
 
     def run_rounds(self, reviews, *, initial=None, crash=False, post_crash=False, review_crash=False, review_quota=False,
                    rerun=False, answer=None, trees=None, repo="Example/Repo", mutate=None, later=None, weigh=scripted_weights,
-                   reviewed=None):
+                   reviewed=None, restore_checkout=False):
         self.prompts = []
         self.forge = MergeReadbackForge() if repo.startswith("bookout-labs/foreman-smoke") else FakeGitHub()
         original_post = self.forge.post_review
@@ -297,6 +297,9 @@ class ReviewRoundsTest(unittest.TestCase):
                 if answer is not None:
                     asked = graph.get_state(config).interrupts[0].id
                     result = graph.invoke(Command(resume=GateReply(interrupt=asked, answer=answer)), config)
+                if restore_checkout:
+                    self.assertEqual(result["halt"], "dirty_worktree")
+                    workspace.current = replace(workspace.current, clean=True, changed_paths=())
                 if rerun:
                     from foreman.runner import run_live_delivery
                     from unittest.mock import patch
@@ -666,10 +669,18 @@ class ReviewRoundsTest(unittest.TestCase):
                         workspace.current = replace(workspace.current, clean=False)
 
                 result = self.run_rounds([APPROVE], reviewed=dirty)
-                self.assertEqual(result.get("halt"), "git_failed")
+                self.assertEqual(result.get("halt"), "dirty_worktree")
+                self.assertIn("changes at the verified head", result["halt_detail"])
                 self.assertFalse(self.forge.reviews)
                 if review_pass == "a":
                     self.assertFalse(any(PASS_LABELS["b"] in text for _, _, text in self.prompts))
+
+                resumed = self.run_rounds([APPROVE], reviewed=dirty, rerun=True, restore_checkout=True)
+                self.assertEqual(resumed["stop"], "merged", resumed.get("halt_detail"))
+                self.assertEqual([node for node, _, _ in self.prompts].count("review"), 3)
+                self.assertEqual(len(self.forge.reviews), 1)
+                self.assertEqual(resumed["start"].review_round_offset, 0)
+                self.assertEqual(resumed["review"].review_receipt["id"], 1)
 
     def test_later_review_passes_receive_earlier_findings(self):
         note = {**FINDING, "weight": {**FINDING["weight"], "cost": "misleading text"}}
@@ -835,9 +846,82 @@ class LargePlanReviewTest(unittest.TestCase):
             update={"review_pass": "a", "demonstration_exit": 1})
         rounds = [ReviewRound(reviewed_head=head, base=BASE, findings=[blocker], passes=["a", "b", "c"]).model_dump(mode="json")
                   for head in (HEAD, "e" * 40)]
-        run = Mock(max_rounds=4)
+        run = Mock(max_rounds=4, start=None)
         target = {"run": RunState(request=f"Batch\n\nlarge plan {'d' * 40} plan.yaml")}
         first = review.route({**target, "review": ReviewState(review_findings=rounds[:1])}, run)
         self.assertEqual(first, {"stop": "blocking", "builder_session": None})
         second = review.route({**target, "review": ReviewState(review_findings=rounds)}, run)
         self.assertEqual(second["halt"], "review_cap")
+        run.start = StartSettings(human_login="owner", max_tokens=100, max_budget_usd="3", review_round_offset=2)
+        self.assertEqual(review.route({**target, "review": ReviewState(review_findings=rounds)}, run),
+                         {"stop": "blocking", "builder_session": None})
+        latest = [rounds[0], rounds[1], *[rounds[1]] * 2]
+        self.assertEqual(review.route({**target, "review": ReviewState(review_findings=latest)}, run)["halt"],
+                         "review_cap")
+
+
+
+class ReviewReadyTest(WakeTest):
+    def test_rv13_ready_routes_posted_blockers_under_a_fresh_allowance(self):
+        from foreman.config import load_config
+        from foreman.delivery import LiveRun
+        from foreman.runner import run_live_delivery
+
+        changes = {**APPROVE, "findings": [FINDING]}
+        for cap in (1, 3):
+            with self.subTest(cap=cap):
+                self.github = FakeGitHub()
+                self.checkpoint = self.cwd.parent / f"review-cap-{cap}.sqlite3"
+                config = replace(load_config(), max_review_rounds=cap, pstack=self.pin,
+                                 matt_skills=self.pin.model_copy(update={"directory": "skills"}))
+                workspace = FakeWorkspace(self.cwd)
+                with patch("foreman.runner.load_config", return_value=config):
+                    first = self.walk([{"triage": "plan"}, *[{"implementation": "built"}, changes] * cap],
+                                      workspace=workspace)
+                    self.assertEqual(first["stop"], "review_cap", first.get("halt_detail"))
+                    self.assertIn("Add Ready to run `review.route`", self.github.status["Example/Engine", 8])
+                    booked = len(self.github.reviews)
+                    self.assertEqual(booked, cap)
+                    self.github.ready_again(8)
+                    called = []
+                    script = ScriptHandler(reviews=["changes"] * cap)
+
+                    def dispatch(node, model, state, instruction):
+                        called.append(node)
+                        if node == "implement":
+                            workspace.current = replace(workspace.current, clean=False)
+                        return script(node, model, state, instruction)
+
+                    resumed = run_live_delivery(repo="Example/Engine", issue=8, checkpoint=self.checkpoint,
+                                                run=LiveRun(self.github, workspace), dispatcher=dispatch)
+                self.assertEqual(resumed["stop"], "review_cap", resumed.get("halt_detail"))
+                self.assertEqual(called[0], "implement")
+                self.assertEqual(resumed["steps"][len(first["steps"]):][:3], ["review.inspect", "review.route", "implement.prepare"])
+                self.assertEqual(len(self.github.reviews), cap * 2)
+                self.assertEqual(resumed["start"].review_round_offset, cap)
+                self.assertEqual(resumed["review"].review_findings[:cap], first["review"].review_findings)
+                self.assertEqual(resumed["attempts"][:len(first["attempts"])], first["attempts"])
+
+    def test_rv12_review_distinguishes_checkout_edits_wrong_branch_and_git_failure(self):
+        from foreman.dry_run import DryRun
+        from foreman.steps import StageRun, review
+        from foreman.workspace import WorktreeInspectionFailed
+
+        for tree, reason, evidence in (
+            (WorktreeState(HEAD, False, BRANCH, ("changed file",)), "dirty_worktree", "changed file"),
+            (WorktreeState(HEAD, True, "other"), "dirty_worktree", "other instead of the owned branch"),
+            (WorktreeInspectionFailed("git status failed"), "git_failed", "git status failed"),
+        ):
+            with self.subTest(reason=reason, evidence=evidence):
+                workspace = FakeWorkspace(self.cwd)
+                inspect = Mock(side_effect=tree) if isinstance(tree, BaseException) else Mock(return_value=tree)
+                workspace.inspect = inspect
+                run = StageRun(workspace, DryRun(), None, 3, Mock(), Mock(),
+                               start=StartSettings(human_login="owner", max_tokens=100, max_budget_usd="3"))
+                state = {"run": RunState(repo="Example/Engine", issue=8), "plan": PlanState(),
+                         "review": ReviewState(), "checks": ChecksState(verified_head=HEAD), "work": WorkState(branch=BRANCH)}
+                result = review.inspect(state, run)
+                self.assertEqual(result["halt"], reason)
+                self.assertIn(evidence, result["halt_detail"])
+                inspect.assert_called_once()
+                run.dispatch.assert_not_called()

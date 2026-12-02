@@ -156,6 +156,7 @@ class WorktreeState:
     head: str
     clean: bool
     branch: str | None
+    changed_paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -718,9 +719,10 @@ class LiveWorkspace:
         head = os.fsdecode(self._git("rev-parse", "HEAD")).strip()
         if commit_sha(head) is None:
             raise WorktreeInspectionFailed("Git did not report a full 40-hex HEAD SHA.")
-        status = self._git("status", "--porcelain")
+        status = self._git("status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all")
+        paths = tuple(os.fsdecode(entry[3:]) for entry in status.split(b"\0") if entry)
         branch = os.fsdecode(self._git("branch", "--show-current")).strip()
-        return WorktreeState(head, not status, branch or None)
+        return WorktreeState(head, not paths, branch or None, paths)
 
     def filesystem_path_key(self) -> Callable[[str], str]:
         ignore_case, precompose = (

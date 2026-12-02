@@ -170,7 +170,8 @@ class PublicationFixture(unittest.TestCase):
         self.mergeable = True
         # When GitHub created each human comment, by body, and when Ready was last added to the issue.
         self.comment_times: dict[str, str] = {}
-        self.ready_at: str | None = None
+        self.ready_at = "2026-11-21T09:00:00Z"
+        self.ready_id = 1
         self.pr_comments: list[str] = []
         # The queue merges an armed pull request unless a test holds it.
         self.queue_merges = True
@@ -204,7 +205,7 @@ class PublicationFixture(unittest.TestCase):
             case ["api", "repos/bookout-labs/tools/issues"]:
                 response = {"number": 101}
             case ["api", "repos/Example/Engine/issues/8/events?per_page=100"]:
-                response = [[{"event": "labeled", "label": {"name": "Ready"}, "created_at": self.ready_at}] if self.ready_at else []]
+                response = [[{"id": self.ready_id, "event": "labeled", "label": {"name": "Ready"}, "created_at": self.ready_at}]]
             case ["api", "repos/Example/Engine/issues/8/dependencies/blocking"]:
                 response = [[]]
             case ["api", "repos/Example/Engine/issues/8/dependencies/blocked_by"]:
@@ -318,6 +319,7 @@ class PublicationFixture(unittest.TestCase):
              answer=None, check_log=None, ask=None, model_edit=None, no_change=None):
         if answer is None and ready_resumes(self.checkpoint, issue_thread(REPO, 8)) and "Ready" not in self.labels:
             self.labels = [label for label in self.labels if label not in RUN_LABELS] + ["Ready"]
+            self.ready_id += 1
         script = ScriptHandler(reviews=reviews)
         self.calls = script.calls
         workspace = LiveWorkspace(self.checkout, scratch=self.checkout.with_suffix(".scratch"), containers=self.containers)

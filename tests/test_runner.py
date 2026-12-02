@@ -447,9 +447,9 @@ class FakeGitHub:
     def post_review(self, repo, target, body, comments, *, marker):
         self.reviews.append((repo, target.number, target.headRefOid, body, comments))
         return {"id": len(self.reviews), "state": "COMMENTED", "commit_id": target.headRefOid}
-    def readiness(self, repo, issue, branch, sha):
+    def readiness(self, repo, issue, branch, sha, *, merged_pr=None):
         # The queue merges an armed head unless a test holds it in the queue.
-        merged = self.queue_merges and any(call[3] == sha for call in self.merge_calls)
+        merged = (merged_pr in self.merged or self.queue_merges and any(call[3] == sha for call in self.merge_calls))
         return Observation(repo=repo, pr=PullSnapshot(number=12, state="closed" if merged else "open", draft=False, merged=merged,
             head={"sha": sha, "ref": branch}, base={"sha": self.base, "ref": "main"},
             mergeable=True, merge_commit_sha=MERGE_COMMIT if merged else None, mergeable_state="clean"),
@@ -1408,7 +1408,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
     def test_merge_of_an_unreviewed_head_earns_no_credit_or_release(self):
         self.github.parents[("Example/Engine", 8)] = 7
         merged = self.github.readiness("Example/Engine", 8, BRANCH, HEAD)
-        merged.pr.state, merged.pr.merged, merged.pr.head.sha = "closed", True, "c" * 40
+        merged.pr.state, merged.pr.merged, merged.pr.head.sha, merged.pr.number = "closed", True, "c" * 40, 13
         readings = iter([self.github.readiness("Example/Engine", 8, BRANCH, HEAD)])
         with patch.object(self.github, "readiness", side_effect=lambda *args: next(readings, merged)):
             result = self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE])
@@ -1417,6 +1417,31 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
         self.assertEqual(self.github.release_labels(), [])
         # The merge cannot be undone by a retry, so the run ends. It files no issue and writes only to its own issue and pull request.
         self.assertEqual(run_exit_code(result), 1)
+        thread = issue_thread("Example/Engine", 8)
+        original = saved_run(self.checkpoint, thread)
+        no_work = Mock(side_effect=AssertionError("Ready readback paid for work"))
+        def start():
+            return run_live_delivery(repo="Example/Engine", issue=8, checkpoint=self.checkpoint,
+                                     run=LiveRun(self.github, FakeWorkspace(self.cwd)), dispatcher=no_work, score=no_work)
+
+        for failure in (None, ForgeError("GitHub unavailable"), None):
+            self.github.ready_again(8)
+            with (patch.object(self.github, "readiness", side_effect=failure, return_value=merged) as reread,
+                  patch("foreman.runner.repository", side_effect=AssertionError("readback ran doctor")),
+                  patch("foreman.runner.load_config", side_effect=AssertionError("readback loaded models"))):
+                self.assertEqual(start(), result)
+            reread.assert_called_once_with("Example/Engine", 8, BRANCH, "c" * 40, merged_pr=13)
+            status = self.github.status["Example/Engine", 8]
+            self.assertIn("Adding Ready rereads PR #13 without calling a worker.", status)
+            self.assertIn(f"merged head {'c' * 40} and decide whether to revert it", status)
+            self.assertEqual("GitHub unavailable" in status, failure is not None)
+            self.assertEqual(self.run_labels(), ["Stopped"])
+            self.assertEqual(saved_run(self.checkpoint, thread), original)
+        with patch.object(self.github, "readiness", side_effect=AssertionError("stale Ready read the PR")):
+            self.assertIsNone(start())
+        no_work.assert_not_called()
+        self.assertEqual(self.github.release_labels(), [])
+
         self.assertEqual(self.github.created, [])
         self.assertEqual(set(self.github.comments), {("Example/Engine", 12)})
         evidence, = self.github.comments["Example/Engine", 12]
@@ -2140,7 +2165,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                 ["run", "delivery", "--repo", "Example/Engine", "--issue", "8"],
                 worker_runner=worker, checkpoint=self.checkpoint, live_run=LiveRun(self.github, FakeWorkspace(self.cwd)),
             )
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 75)
         self.assertIn("done skill_missing", stdout.getvalue())
         self.assertIn(f"method missing at pin ({absent})", stdout.getvalue())
         self.assertIn(commit, stdout.getvalue())
@@ -2168,7 +2193,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                 with patch("foreman.runner.load_config", return_value=config), patch.object(self.github, "load_issue", wraps=self.github.load_issue) as load_issue:
                     result = self.walk([])
                 self.assertEqual(result.get("stop", ""), "skill_missing")
-                self.assertEqual(run_exit_code(result), 1)
+                self.assertEqual(run_exit_code(result), 75)
                 self.assertEqual(result.get("skill_reason", ""), "method_missing")
                 self.assertIn(method, result.get("halt_detail", ""))
                 self.assertIn(commit, result.get("halt_detail", ""))
@@ -2186,7 +2211,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         with SqliteSaver.from_conn_string(str(self.checkpoint)) as saver:
             saver.serde = checkpoint_serializer()
             saved = saver.get({"configurable": {"thread_id": "example/engine#8"}})
-        self.assertEqual(run_exit_code(result), 1)
+        self.assertEqual(run_exit_code(result), 75)
         self.assertEqual(result["skill_reason"], "pin_unavailable")
         self.assertEqual(result["halt_detail"], f"pstack pin unavailable, commit {commit}")
         self.assertEqual(self.calls, [])
@@ -2257,12 +2282,15 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                 self.assertEqual(paused["stop"], "needs_human")
                 self.assertEqual(paused["attempts"][-1]["stage"], "review")
                 self.github.answer(self.question, "Active items only.")
+                workspace = FakeWorkspace(self.cwd)
+                work = paused["work"]
+                workspace.current = WorktreeState(work.head_sha, True, work.branch)
                 with patch.dict(os.environ):
                     if wake_order is None:
                         os.environ.pop("FOREMAN_MODELS", None)
                     else:
                         os.environ["FOREMAN_MODELS"] = wake_order
-                    resumed = self.walk([APPROVE], issue=issue, wake=True)
+                    resumed = self.walk([APPROVE], issue=issue, wake=True, workspace=workspace)
                 self.assertEqual(resumed["stop"], "merged")
                 attempts = resumed["attempts"][len(paused["attempts"]):]
                 self.assertTrue(attempts)
@@ -2460,8 +2488,8 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                     return pr.model_copy(update={"baseRefOid": self.base, "state": "MERGED" if 12 in self.merged else pr.state})
                 return pr
 
-            def readiness(self, repo, issue, branch, sha):
-                seen = super().readiness(repo, issue, branch, sha)
+            def readiness(self, repo, issue, branch, sha, *, merged_pr=None):
+                seen = super().readiness(repo, issue, branch, sha, merged_pr=merged_pr)
                 if 12 in self.merged:
                     return seen.model_copy(update={"pr": seen.pr.model_copy(
                         update={"merged": True, "state": "closed", "merge_commit_sha": MERGE_COMMIT})})
@@ -2739,6 +2767,42 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         dispatcher.assert_not_called()
         self.assertEqual(self.checkpoint.read_bytes(), before)
 
+    def test_large_plan_budget_resume_keeps_the_combined_repair_allowance(self):
+        from foreman.stage_output import LARGE_PLAN_TRACE
+
+        workspace, draft = self.large_plan()
+        self.github.settings["FOREMAN_MAX_TOKENS"] = "18"
+        self.assertEqual(self.walk([draft], workspace=workspace, usage=ONE_TOKEN)["stop"], "needs_human")
+        self.github.answer(self.question, re.search(r"approve [0-9a-f ]{146}", self.question)[0])
+
+        def evidence(head):
+            return {"tested_head": head, "criteria": [
+                {"criterion": label, "observation": "Fixture completed unaided.", "result": "passed", "evidence": "capture"}
+                for label in ("#101 criterion 1", "#102 criterion 1", LARGE_PLAN_TRACE)
+            ]}
+
+        changes = {**APPROVE, "findings": [FINDING]}
+        halted = self.walk([{"implementation": "First slice."}, {"implementation": "Second slice."},
+                            evidence(HEAD), changes], workspace=workspace, wake=True, usage=ONE_TOKEN)
+        self.assertEqual((halted["stop"], halted["steps"][-1]), ("budget_exceeded", "implement.edit"))
+        self.assertEqual(len(self.github.reviews), 1)
+        self.github.ready_again(8)
+        reply = workspace.reply
+
+        def check_repair(args, output):
+            if output.get("implementation") == "Extra repair.":
+                self.fail("Ready allowed a second paid combined repair.")
+            return reply(args, output)
+
+        with patch.object(workspace, "reply", side_effect=check_repair):
+            resumed = self.walk([{"implementation": "Combined fix."}, evidence("f" * 40), changes,
+                                 {"implementation": "Extra repair."}], workspace=workspace, usage=ONE_TOKEN)
+        self.assertEqual((resumed["stop"], resumed["steps"][-1]), ("review_cap", "review.route"))
+        self.assertEqual(resumed["steps"][len(halted["steps"]):].count("implement.edit"), 1)
+        self.assertEqual(resumed["attempts"][:len(halted["attempts"])], halted["attempts"])
+        self.assertEqual(len(self.github.opened), 1)
+        self.assertEqual(len(self.github.reviews), 2)
+
     def test_large_plan_builds_and_merges_35_slices_under_budget(self):
         from foreman.stage_output import LARGE_PLAN_TRACE
 
@@ -2786,7 +2850,9 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.assertEqual(blocked["attempts"], capped["attempts"])
         self.assertFalse(workspace.pushes)
         status = self.github.status["Example/Engine", 8]
-        self.assertIn("Raise the FOREMAN_MAX_TOKENS", status)
+        self.assertIn("Raise each blocking cap named below", status)
+        self.assertIn("FOREMAN_MAX_TOKENS", status)
+        self.assertIn("usage_unknown", status)
 
     def test_large_plan_resumes_with_accepted_tests_and_protects_earlier_slice(self):
         from foreman.stage_output import LARGE_PLAN_TRACE
@@ -3218,6 +3284,13 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.assertEqual(result["halt"], "merged_unreviewed", result.get("halt_detail"))
         self.assertFalse(result.get("released"))
         self.assertEqual(self.github.merge_calls, [])
+        self.github.ready_again(8)
+        readback = self.walk([], workspace=workspace)
+        self.assertEqual(readback, result)
+        shown = self.github.status["Example/Engine", 8]
+        self.assertIn("Adding Ready rereads PR #12 without calling a worker.", shown)
+        self.assertIn("without the required review and authorization", shown)
+        self.assertEqual(self.run_labels(), ["Stopped"])
 
     def test_ready_dependents_wait_for_batch_production_confirmation(self):
         self.github = FakeGitHub(["Ready"])
@@ -3603,7 +3676,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.assertEqual(self.github.label_calls, [])
         self.assertEqual(self.github.load_issue("Example/Engine", 8)["labels"], ["slice", "Ready"])
         self.assertIn("Foreman halted with git_failed.", self.github.status["Example/Engine", 8])
-        self.assertIn("Remove and add Ready to resume at the halted step.", self.github.status["Example/Engine", 8])
+        self.assertIn("add Ready to retry `triage.admit`. This step calls no worker.", self.github.status["Example/Engine", 8])
         self.assertEqual(self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE])["stop"], "merged")
         self.assertEqual(self.run_labels(), ["Done"])
 
@@ -4096,10 +4169,10 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.assertIn("Blocker: The browser harness was unavailable.", halted["halt_detail"])
         # Ready alone resumes at drive only for a cause outside the verify skill, the contract and the plan's proof.
         self.assertIn(
-            "Foreman halted with criterion_unverified. Verify could not prove a drivable criterion. If the fix changes the verify "
-            "skill, the contract, or the plan's proof, post a foreman stop comment, which ends this run cancelled and closes its "
-            "pull request. Once the issue shows the Done label, add Ready, which admits a new run on the current base. For a cause "
-            "outside those files, fix it first. Remove and add Ready to resume at the halted step.\n\n"
+            "Foreman halted with criterion_unverified. Verify could not prove a drivable criterion.\n\n"
+            "After fixing a cause outside the pinned inputs, add Ready to retry `verify.drive`. "
+            "It can call the verifier under the remaining run budget. If the fix changes the pinned skill, contract, or plan proof, "
+            "post `foreman stop`, wait for Done, then add Ready to admit a new run.\n\n"
             + halted["halt_detail"], self.github.status["Example/Engine", 8])
         self.assertEqual(self.github.reviews, [])
         self.github.ready_again(8)
@@ -4172,15 +4245,19 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.assertEqual(self.github.merge_calls, [("Example/Engine", 8, BRANCH, HEAD)])
 
     def test_live_workspace_reports_head_status_and_branch(self):
-        for status, branch in (("", BRANCH + "\n"), ("?? untracked\n", ""), ("", "")):
+        status_args = ["git", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"]
+        cases = ((b"", BRANCH + "\n", ()),
+                 (b"?? untracked file\nname\0 M tracked\0", "", ("untracked file\nname", "tracked")),
+                 (b"", "", ()))
+        for status, branch, paths in cases:
             with self.subTest(status=status, branch=branch), patch("foreman.workspace.subprocess.run", side_effect=[
                 subprocess.CompletedProcess(["git", "rev-parse", "HEAD"], 0, (HEAD + "\n").encode()),
-                subprocess.CompletedProcess(["git", "status", "--porcelain"], 0, status.encode()),
+                subprocess.CompletedProcess(status_args, 0, status),
                 subprocess.CompletedProcess(["git", "branch", "--show-current"], 0, branch.encode()),
             ]) as run:
-                self.assertEqual(LiveWorkspace(self.cwd).inspect(), WorktreeState(HEAD, not status, branch.strip() or None))
+                self.assertEqual(LiveWorkspace(self.cwd).inspect(), WorktreeState(HEAD, not status, branch.strip() or None, paths))
                 self.assertEqual([call.args[0] for call in run.call_args_list], [
-                    ["git", "rev-parse", "HEAD"], ["git", "status", "--porcelain"], ["git", "branch", "--show-current"],
+                    ["git", "rev-parse", "HEAD"], status_args, ["git", "branch", "--show-current"],
                 ])
                 self.assertTrue(all(call.kwargs["cwd"] == self.cwd for call in run.call_args_list))
 
@@ -4913,6 +4990,41 @@ class WakeTest(unittest.TestCase):
             return reply(workspace, args, output)
         self.enterContext(patch.object(FakeWorkspace, "reply", during))
         return woken
+
+
+class AdmissionReadyTest(WakeTest):
+    def test_full_doctor_refusal_preserves_the_missing_slice_checkpoint(self):
+        repo, issue = "Example/Engine", 8
+        thread = issue_thread(repo, issue)
+        start = ["start", "--repo", repo, "--issue", str(issue)]
+        self.github.ready_event_id = lambda *_: len(self.github.ready_events)
+        original, self.github.body = self.github.body, "No slice"
+        self.assertEqual(self.command(start)[2]["stop"], "missing_slice")
+        saved = saved_run(self.checkpoint, thread)
+        self.assertIsNotNone(saved)
+
+        self.github.body = original
+        self.github.ready_again(issue)
+        tracked_file = FakeWorkspace.tracked_file
+
+        def read(workspace, base, path):
+            return None if path == CONTRACT_PATH else tracked_file(workspace, base, path)
+
+        with patch.object(FakeWorkspace, "tracked_file", read):
+            code, _, refused = self.command(start)
+        self.assertEqual((code, refused["stop"], refused.get("attempts", [])), (1, "not_ready", []))
+        self.assertEqual(saved_run(self.checkpoint, thread), saved)
+        self.assertTrue(ready_resumes(self.checkpoint, thread))
+        status = self.github.status[repo, issue]
+        self.assertEqual(status.splitlines()[0], "Foreman did not resume this run (not_ready).")
+        self.assertIn(CONTRACT_PATH, status)
+        self.assertIn("`triage.admit`", status)
+        self.assertIn("Ready", self.github.edited[issue])
+
+        self.github.ready_again(issue)
+        resumed = self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE])
+        self.assertEqual(resumed["stop"], "merged", resumed.get("halt_detail"))
+        self.assertEqual(resumed["steps"][:2], ["triage.admit", "triage.admit"])
 
 
 class StopWakeTest(WakeTest):
@@ -5978,8 +6090,16 @@ class SkillsWakeTest(WakeTest):
                 repository = Path(pin.repository)
                 offline = repository.with_suffix(".offline")
                 repository.rename(offline)
+                init = FakeWorkspace.__init__
+
+                def checkout(workspace, *args, **kwargs):
+                    init(workspace, *args, **kwargs)
+                    work = asked["work"]
+                    workspace.current = WorktreeState(work.head_sha, True, work.branch)
+
                 try:
-                    code, out, halted = self.command(["wake", "--repo", "Example/Engine", "--issue", str(issue)])
+                    with patch.object(FakeWorkspace, "__init__", checkout):
+                        code, out, halted = self.command(["wake", "--repo", "Example/Engine", "--issue", str(issue)])
                 finally:
                     offline.rename(repository)
                 self.assertEqual((code, halted["stop"]), (75, "skill_missing"))
@@ -5992,8 +6112,9 @@ class SkillsWakeTest(WakeTest):
                 status = self.github.status_writes[-1][2]
                 self.assertIn("Foreman halted with skill_missing.", status)
                 self.assertIn(f"{source} pin unavailable, commit {pin.commit}", status)
-                self.assertIn("Remove and add Ready", status)
-                resumed = self.walk([APPROVE], issue=issue)
+                self.assertIn("Add Ready to retry `review.inspect` with the saved skill version.", status)
+                with patch.object(FakeWorkspace, "__init__", checkout):
+                    resumed = self.walk([APPROVE], issue=issue)
                 self.assertEqual(resumed["stop"], "merged")
                 self.assertEqual(resumed["human_answers"], ["Active items only."])
 
@@ -6038,7 +6159,7 @@ class HaltExitCodeTest(unittest.TestCase):
             )
         return code, output.getvalue()
 
-    def assert_halt(self, result, reason, detail, code=1):
+    def assert_halt(self, result, reason, detail, code=75):
         self.assertEqual(result[0], code, result[1])
         self.assertIn(f"done {reason}\n{detail}\n", result[1])
 
@@ -6150,10 +6271,17 @@ class HaltedRunTest(unittest.TestCase):
         self.assertEqual((stored["run"].issue, stored["run"].workspace, stored["run"].repo, stored["checks"].check, stored["start"].max_tokens),
                          (8, str(self.root.resolve()), "Example/Engine", "", 20_000_000))
         self.assertEqual(stored["pstack_pin"], first["pstack_pin"])
-        self.assertEqual(self.invoke(), first)
+        self.fake.edited[8] = ["slice", "Stopped"]
+        self.assertIsNone(self.invoke())
+        self.assertEqual(self.stored(), stored)
         missing.assert_called_once()
-        # The start reads Ready before exporting skills. Replaying this terminal halt reads no issue.
-        self.forge.load_issue.assert_called_once_with("Example/Engine", 8, retry=False)
+        self.fake.ready_again(8)
+        second = self.invoke()
+        self.assertEqual((second["stop"], second["steps"]), ("skill_missing", ["triage.admit"]))
+        self.assertFalse(second.get("attempts"))
+        self.assertEqual(missing.call_count, 2)
+        self.assertEqual(self.forge.load_issue.call_args_list[-2:], [
+            call("Example/Engine", 8, retry=False), call("Example/Engine", 8, retry=False)])
         self.forge.create_issue.assert_not_called()
         self.forge.comment_issue.assert_not_called()
 
