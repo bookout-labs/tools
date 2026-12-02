@@ -48,7 +48,7 @@ def running(stage: str, report: str = "") -> Status:
 
 
 def refused(code: Halt, detail: str, *, resumed: bool) -> Status:
-    """The runner's report of a start it refused before the graph. It is no halt, so the run label stays as it is."""
+    """The runner's report of a refused start or resume, which keeps the current run label."""
     return Status(None, f"Foreman did not {'resume' if resumed else 'start'} this run ({code}).\n\n{detail}")
 
 
@@ -163,7 +163,7 @@ def status_of(result: DeliveryResult, stage: str | None, prompt: HumanPrompt | N
     if (code := result.get("halt")) is not None:
         reason = Halt(code)
         last = next(iter(result.get("steps", [])[-1:]), "triage.admit")
-        step = entry or ready_step(reason, last, lane=last == "implement.lane_wave")
+        step = entry or ready_step(reason, last, lane=last == "implement.lane_wave", detail=detail)
         action = ready_action(result, reason, step)
         if step == "implement.prepare" and (build := result.get("lane_build")) is not None:
             affected = [f"Lane {lane} at {cursor.next.step}." for lane, cursor in build.cursors.items()

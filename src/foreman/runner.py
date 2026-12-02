@@ -691,7 +691,7 @@ def _halt_entry(graph: Graph, saver: SqliteSaver, saved: StateSnapshot, state: D
     lane = step == "implement.lane_wave" or (build is not None and lanes is not None and (
         (build.trace is not None and not build.trace.digest)
         or any(build.cursors[lane.id].next.slice < len(lane.slices) for lane in lanes.lanes)))
-    entry = ready_step(Halt(code), step, lane=lane)
+    entry = ready_step(Halt(code), step, lane=lane, detail=state.get("halt_detail", ""))
     return HaltEntry(entry, continuation if entry == step else {}, step)
 
 
@@ -699,17 +699,17 @@ def _active_stage(saved: StateSnapshot) -> StateSnapshot | None:
     return next((task.state for task in saved.tasks if isinstance(task.state, StateSnapshot) and task.state.values), None)
 
 
-def _resume_baselines(graph: Graph, saved: StateSnapshot, state: DeliveryGraphState, start: StartSettings) -> StartSettings:
-    nested = _active_stage(saved) if saved.next else None
-    committed = graph.get_state(nested.config).values if nested is not None else {}
-    plan = PlanState.model_validate(committed.get("plan", state["plan"]))
-    checks = ChecksState.model_validate(committed.get("checks", state["checks"]))
-    review = ReviewState.model_validate(committed.get("review", state["review"]))
+def _resume_baselines(state: DeliveryGraphState, start: StartSettings) -> StartSettings:
+    previous = state["start"]
+    halt = state.get("halt")
     return start.model_copy(update={
-        "spec_rejections_at_start": plan.spec_failures,
-        "failed_checks_at_start": checks.verify_failures,
-        "review_round_offset": len(review.review_findings) - int(bool(
-            review.review_findings and review.reviewed_head and not review.review_receipt)),
+        "budget_attempt_offset": previous.budget_attempt_offset,
+        "spec_rejections_at_start": (state["plan"].spec_failures if halt == Halt.spec_cap
+                                     else previous.spec_rejections_at_start),
+        "failed_checks_at_start": (state["checks"].verify_failures if halt == Halt.failed_check_cap
+                                   else previous.failed_checks_at_start),
+        "review_round_offset": (len(state["review"].review_findings) if halt == Halt.review_cap
+                                else previous.review_round_offset),
     })
 
 
@@ -936,8 +936,7 @@ def run_live_delivery(
                 saver.delete_thread(thread)
                 saved = view.get_state(config)
         elif starting and start is not None and saved_values is not None:
-            start = _resume_baselines(view, saved, saved_values, start).model_copy(
-                update={"budget_attempt_offset": saved_values["start"].budget_attempt_offset})
+            start = _resume_baselines(saved_values, start)
 
         scratch = stack.enter_context(TemporaryDirectory(prefix="foreman-skills-", dir=checkpoint.parent))
         connection = stack.enter_context(closing(sqlite3.connect(checkpoint, check_same_thread=False)))
@@ -1208,6 +1207,18 @@ def run_live_delivery(
 
         saved = _asked(graph, saver, config)
         result = early_result if early_result is not None else snapshot_result(saved)
+        if early_result is None and action == "resume" and result.get("stop") == Halt.not_ready:
+            # Admission refused this Ready before dispatch. Keep the prior halt and discard the refusal's graph writes.
+            assert prior is not None
+            cutoff = (thread, prior.checkpoint["id"])
+            with saver.conn:
+                saver.conn.execute("DELETE FROM writes WHERE thread_id = ? AND checkpoint_id > ?", cutoff)
+                saver.conn.execute("DELETE FROM checkpoints WHERE thread_id = ? AND checkpoint_id > ?", cutoff)
+            early_result = result
+            detail = result.get("halt_detail", "")
+            early_status = refused(Halt.not_ready, f"{detail}\n\n"
+                                   "The saved halt stays in place. The next Ready retries `triage.admit` before any worker call.",
+                                   resumed=True)
         if score is not None and early_result is None and not saved.interrupts and (
                 result.get("stop") in RELEASED_STOPS or (code := result.get("halt")) is not None and code not in RESUMABLE_HALTS):
             # Each scorer grades the finished run once, in the checkout, before release removes it (scorers.when).

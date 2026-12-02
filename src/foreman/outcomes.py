@@ -97,13 +97,16 @@ HALTS: Final[Mapping[Halt, Policy]] = {
 
 RESUMABLE_HALTS = frozenset(Halt) - {Halt.not_ready, Halt.merged_unreviewed}
 ReadyAction = Literal["fresh", "resume", "readback"]
+REPEATED_SPEC_REVISION = "Revision repeats a rejected plan."
 
 
-def ready_step(reason: Halt, halted_step: str, *, lane: bool = False) -> str:
+def ready_step(reason: Halt, halted_step: str, *, lane: bool = False, detail: str = "") -> str:
     """The graph entry for Ready, including the reconciliation of a saved halt."""
     if lane:
         return "implement.prepare"
-    if reason == Halt.spec_cap:
+    if reason == Halt.spec_cap or (
+        reason == Halt.invalid_output and halted_step == "spec.validate" and detail.startswith(REPEATED_SPEC_REVISION)
+    ):
         return "spec.draft"
     if reason == Halt.failed_check_cap and halted_step == "implement.mutate":
         return "implement.edit"

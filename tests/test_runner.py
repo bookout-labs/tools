@@ -2767,6 +2767,42 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         dispatcher.assert_not_called()
         self.assertEqual(self.checkpoint.read_bytes(), before)
 
+    def test_large_plan_budget_resume_keeps_the_combined_repair_allowance(self):
+        from foreman.stage_output import LARGE_PLAN_TRACE
+
+        workspace, draft = self.large_plan()
+        self.github.settings["FOREMAN_MAX_TOKENS"] = "18"
+        self.assertEqual(self.walk([draft], workspace=workspace, usage=ONE_TOKEN)["stop"], "needs_human")
+        self.github.answer(self.question, re.search(r"approve [0-9a-f ]{146}", self.question)[0])
+
+        def evidence(head):
+            return {"tested_head": head, "criteria": [
+                {"criterion": label, "observation": "Fixture completed unaided.", "result": "passed", "evidence": "capture"}
+                for label in ("#101 criterion 1", "#102 criterion 1", LARGE_PLAN_TRACE)
+            ]}
+
+        changes = {**APPROVE, "findings": [FINDING]}
+        halted = self.walk([{"implementation": "First slice."}, {"implementation": "Second slice."},
+                            evidence(HEAD), changes], workspace=workspace, wake=True, usage=ONE_TOKEN)
+        self.assertEqual((halted["stop"], halted["steps"][-1]), ("budget_exceeded", "implement.edit"))
+        self.assertEqual(len(self.github.reviews), 1)
+        self.github.ready_again(8)
+        reply = workspace.reply
+
+        def check_repair(args, output):
+            if output.get("implementation") == "Extra repair.":
+                self.fail("Ready allowed a second paid combined repair.")
+            return reply(args, output)
+
+        with patch.object(workspace, "reply", side_effect=check_repair):
+            resumed = self.walk([{"implementation": "Combined fix."}, evidence("f" * 40), changes,
+                                 {"implementation": "Extra repair."}], workspace=workspace, usage=ONE_TOKEN)
+        self.assertEqual((resumed["stop"], resumed["steps"][-1]), ("review_cap", "review.route"))
+        self.assertEqual(resumed["steps"][len(halted["steps"]):].count("implement.edit"), 1)
+        self.assertEqual(resumed["attempts"][:len(halted["attempts"])], halted["attempts"])
+        self.assertEqual(len(self.github.opened), 1)
+        self.assertEqual(len(self.github.reviews), 2)
+
     def test_large_plan_builds_and_merges_35_slices_under_budget(self):
         from foreman.stage_output import LARGE_PLAN_TRACE
 
@@ -4954,6 +4990,41 @@ class WakeTest(unittest.TestCase):
             return reply(workspace, args, output)
         self.enterContext(patch.object(FakeWorkspace, "reply", during))
         return woken
+
+
+class AdmissionReadyTest(WakeTest):
+    def test_full_doctor_refusal_preserves_the_missing_slice_checkpoint(self):
+        repo, issue = "Example/Engine", 8
+        thread = issue_thread(repo, issue)
+        start = ["start", "--repo", repo, "--issue", str(issue)]
+        self.github.ready_event_id = lambda *_: len(self.github.ready_events)
+        original, self.github.body = self.github.body, "No slice"
+        self.assertEqual(self.command(start)[2]["stop"], "missing_slice")
+        saved = saved_run(self.checkpoint, thread)
+        self.assertIsNotNone(saved)
+
+        self.github.body = original
+        self.github.ready_again(issue)
+        tracked_file = FakeWorkspace.tracked_file
+
+        def read(workspace, base, path):
+            return None if path == CONTRACT_PATH else tracked_file(workspace, base, path)
+
+        with patch.object(FakeWorkspace, "tracked_file", read):
+            code, _, refused = self.command(start)
+        self.assertEqual((code, refused["stop"], refused.get("attempts", [])), (1, "not_ready", []))
+        self.assertEqual(saved_run(self.checkpoint, thread), saved)
+        self.assertTrue(ready_resumes(self.checkpoint, thread))
+        status = self.github.status[repo, issue]
+        self.assertEqual(status.splitlines()[0], "Foreman did not resume this run (not_ready).")
+        self.assertIn(CONTRACT_PATH, status)
+        self.assertIn("`triage.admit`", status)
+        self.assertIn("Ready", self.github.edited[issue])
+
+        self.github.ready_again(issue)
+        resumed = self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE])
+        self.assertEqual(resumed["stop"], "merged", resumed.get("halt_detail"))
+        self.assertEqual(resumed["steps"][:2], ["triage.admit", "triage.admit"])
 
 
 class StopWakeTest(WakeTest):

@@ -67,6 +67,7 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return {}
     target = state["run"].target()
     repo, base = target["repo"], target["base"]
+    spec_rejections_at_start = run.start.spec_rejections_at_start if run.start else 0
     verify_skill = state.get("checks", ChecksState()).verify_skill
     supplied = plan.slice is not None and not plan.spec_gate
     pending = [plan.slice] if supplied and plan.slice is not None else plan.slices
@@ -97,8 +98,7 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         if index is not None and len(index.get("lanes", [])) > 1 and exc.reason["kind"] == "file_path":
             return stopped(Halt.invalid_output, str(exc))
         return reject_candidate(plan, spec_digest([target, plan.spec, plan.work_kind, pending, plan.assumptions]), str(exc),
-                                run.max_rounds, exc.reason,
-                                spec_rejections_at_start=run.start.spec_rejections_at_start if run.start else 0)
+                                run.max_rounds, exc.reason, spec_rejections_at_start=spec_rejections_at_start)
     except InvalidOutput as exc:
         return stopped(Halt.invalid_output, str(exc))
     except WorkspaceError as exc:
@@ -119,7 +119,7 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             return stopped(Halt.git_failed, str(exc))
         if expected != slices:
             return reject_candidate(plan, spec_digest([target, plan.spec, pending]), "Use the exact slices in the pinned plan index.",
-                                    run.max_rounds, spec_rejections_at_start=run.start.spec_rejections_at_start if run.start else 0)
+                                    run.max_rounds, spec_rejections_at_start=spec_rejections_at_start)
         if len(assignments) == 1:
             by_title = {item["title"]: item for item in slices}
             slices = [by_title[title] for title in assignments[0].slices]
@@ -135,7 +135,8 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                                       for item in slices],
                               assumptions=assumptions, spec=spec, work_kind=kind, author=author, target=target)
     if candidate.revision in plan.rejected_revisions:
-        return reject_candidate(plan, candidate.revision, "The checker already rejected this scope.", run.max_rounds)
+        return reject_candidate(plan, candidate.revision, "The checker already rejected this scope.",
+                                run.max_rounds, spec_rejections_at_start=spec_rejections_at_start)
     # One candidate slice is built by this run, whether the issue carried it or spec drafted it. More are filed as children.
     single = len(slices) == 1
     planning = candidate.update(plan if single else plan.model_copy(update={"slice": None}), single=single)

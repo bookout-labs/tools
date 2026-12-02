@@ -12,7 +12,7 @@ from typing import ClassVar, Literal, TYPE_CHECKING, cast
 from foreman.contract import CONTRACT_PATH, parse_contract, protected
 from foreman.config import Config, ModelSpec, order_for, contributors_for, family
 from foreman.skill_rules import SkillMethod, SkillRule
-from foreman.outcomes import Halt, stopped
+from foreman.outcomes import REPEATED_SPEC_REVISION, Halt, stopped
 from foreman.synthetic_trace import TraceCheck, TraceDraft
 from foreman.verify_evidence import bind_replay_dispositions, saved_replay
 from foreman.spec_check import SpecHistory, accept as accept_checked
@@ -190,7 +190,7 @@ def reject_candidate(plan: PlanState, revision: str, detail: str, max_rounds: in
                      reason: SpecRejection | None = None, *, spec_rejections_at_start: int = 0) -> "DeliveryUpdate":
     """Count each distinct rejection against the current start while retaining the lifetime digests."""
     if revision in plan.rejected_revisions:
-        return {"plan": plan, "human_question": "", **stopped(Halt.invalid_output, f"Revision repeats a rejected plan. {detail}")}
+        return {"plan": plan, "human_question": "", **stopped(Halt.invalid_output, f"{REPEATED_SPEC_REVISION} {detail}")}
     planning = plan.model_copy(update={"rejected_revisions": [*plan.rejected_revisions, revision], "spec_rejection": reason})
     update: "DeliveryUpdate" = {"plan": planning, "human_question": ""}
     if planning.spec_failures - spec_rejections_at_start >= max_rounds:
