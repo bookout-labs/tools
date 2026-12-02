@@ -1,8 +1,9 @@
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from importlib.machinery import ModuleSpec
 from io import StringIO
 import json
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 from types import ModuleType
 from typing import TypedDict
@@ -49,7 +50,7 @@ class DummyCommand:
             graph.add_edge("finish", END)
             with open_checkpoint(invocation) as checkpoint:
                 output = checkpoint.invoke(
-                    graph.compile(checkpointer=checkpoint.saver),
+                    graph,
                     {"value": parsed.value, "run_id": invocation.run_id},
                     context=None,
                 )
@@ -119,6 +120,11 @@ class SharedGraphsTest(unittest.TestCase):
             result = SharedResult.model_validate_json(out)
             self.assertEqual((result.graph, result.evidence), (graph, {"value": value}))
             db = self.state_home / "foreman" / "shared" / graph / result.run_id / "checkpoint.sqlite3"
+            with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as connection:
+                row = connection.execute(
+                    "SELECT 1 FROM checkpoints WHERE thread_id = ? LIMIT 1", (result.run_id,),
+                ).fetchone()
+                self.assertIsNotNone(row)
             with SqliteSaver.from_conn_string(str(db)) as saver:
                 stored = saver.get_tuple({"configurable": {"thread_id": result.run_id}})
                 self.assertIsNotNone(stored)
