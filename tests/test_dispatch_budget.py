@@ -304,6 +304,7 @@ class BudgetResumeTests(unittest.TestCase):
 
     def deliver(self, handler, *, max_budget_usd=None, max_tokens=None):
         """One invocation with the repository's variables set as given. Only a start reads them."""
+        self.forge.ensure_ready(8)
         self.forge.settings = {"FOREMAN_HUMAN_LOGIN": "fixture-owner"}
         for name, value in (("FOREMAN_MAX_BUDGET_USD", max_budget_usd), ("FOREMAN_MAX_TOKENS", max_tokens)):
             if value is not None:

@@ -27,7 +27,7 @@ import sys
 import threading
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
@@ -65,7 +65,7 @@ from foreman.studio import PRODUCTION_COMMAND
 from foreman.readiness import MergeReceipt, Observation, PullSnapshot, QueuePolicy
 from foreman.accept import MergeRun
 from foreman.check_output import CheckEvidence
-from foreman.runner import AnswerError, CheckpointRuns, call_left_running, RunPresentation, forget_run, issue_thread, open_run, ready_resumes, released_issues, run_live_delivery, runs_in_merge, saved_run, saved_stage, saved_workspace, snapshot_result
+from foreman.runner import AnswerError, CheckpointRuns, call_left_running, RunPresentation, issue_thread, open_run, ready_resumes, released_issues, run_live_delivery, runs_in_merge, saved_run, saved_stage, saved_workspace, snapshot_result
 from foreman.state import ReviewState, PlanState, ChecksState, RunState, StartSettings, checkpoint_serializer, CheckpointVersionError, SCHEMA_VERSION
 from foreman.skill_rules import SkillMissing, export_skills, git
 from foreman.stage_output import GateReply, HumanPrompt, ImplementOutput, ReviewOutput, Slice, SpecOutput, StoredSlice, parse_output, load_stored_slice as _load_slice
@@ -143,7 +143,7 @@ class FakeWorkspace(LiveWorkspace):
             return 0
         return super()._run_prepared(command, seconds, log)
 
-    def reconcile(self, parent, branch, base_branch, *, base=None):
+    def reconcile(self, parent, branch, base, *, allow_moved_head=False):
         return None if self.current.clean else {"tree": self.tree(None)}
 
     def tree(self, head):
@@ -156,6 +156,9 @@ class FakeWorkspace(LiveWorkspace):
     def changed_lines(self, base, tree):
         # The synthetic candidate's tree is no Git tree, so the mutation sample is empty.
         return []
+
+    def line_change_count(self, base, tree):
+        return 0
 
     def validate_origin(self, repo):
         pass
@@ -489,7 +492,7 @@ class FakeGitHub:
         return MergeReceipt(repo=repo, pr=12, source_head=sha, base=self.base,
                             base_ref="main", method="SQUASH", queue_policy={"merge_method": "SQUASH"}, identity="queue-test", status="QUEUED")
 
-    def load_issue(self, repo, number) -> Issue:
+    def load_issue(self, repo, number, *, retry=True) -> Issue:
         if number in self.issue_labels:
             title, body, _ = self.created[number - 101]
             return {"repo": repo, "number": number, "title": title, "body": self.bodies.get((repo, number), body),
@@ -637,11 +640,14 @@ class FakeGitHub:
         return [call for call in self.label_calls if call[1] != run_issue]
 
     def ready_again(self, number):
-        """A human puts Ready on an issue a run labelled, which starts a fresh run."""
-        labels = self.issue_labels.get(number, self.edited.get(number))
-        if labels is not None and any(label in RUN_LABELS for label in labels):
-            labels[:] = [label for label in labels if label not in RUN_LABELS] + ["Ready"]
-            self.ready_events.append(self.now())
+        """A human puts Ready on the issue to request a run."""
+        labels = self.issue_labels[number] if number in self.issue_labels else self.edited.setdefault(number, list(self.labels))
+        labels[:] = [label for label in labels if label not in RUN_LABELS] + ["Ready"]
+        self.ready_events.append(self.now())
+
+    def ensure_ready(self, number):
+        if "Ready" not in self.issue_labels.get(number, self.edited.get(number, self.labels)):
+            self.ready_again(number)
 
 
 class CliWorkerTest(unittest.TestCase):
@@ -968,8 +974,9 @@ class LiveRunnerTest(unittest.TestCase):
         self.enterContext(patch("foreman.runner.load_config", return_value=replace(load_config(), pstack=self.pin, matt_skills=self.pin.model_copy(update={"directory": "skills"}))))
 
     def walk(self, replies, *, issue=8, check="exit 0", setup=(), answer=None, snapshots=(), workspace: Workspace | None = None, skills=export_skills, presentation=None, wake=False, usage=None):
-        if saved_workspace(self.checkpoint, issue_thread("Example/Engine", issue)) is None:
-            self.github.ready_again(issue)  # A fresh run starts from Ready.
+        thread = issue_thread("Example/Engine", issue)
+        if not wake and answer is None and (saved_workspace(self.checkpoint, thread) is None or ready_resumes(self.checkpoint, thread)):
+            self.github.ensure_ready(issue)
         if answer is not None and "foreman answer " in self.question:
             # The coordinator relays the human's answer to the paused question under their identity.
             self.github.answer(self.question, answer)
@@ -1045,6 +1052,8 @@ class LiveRunnerTest(unittest.TestCase):
                 return active.reply(args, {"implementation": "retry"})
             return active.reply(args, checker_reply(args) or next(replies, {"implementation": "first"}))
         def invoke(stop=None):
+            self.github.ensure_ready(8)
+
             def compile(*args, **kwargs):
                 graph = compile_delivery(*args, **kwargs)
                 graph.interrupt_after_nodes = [stop] if stop else []
@@ -1647,7 +1656,9 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
             graph.interrupt_after_nodes = [stage]
             return graph
         with patch("foreman.runner.compile_delivery", side_effect=compile):
-            return self.walk(replies)
+            result = self.walk(replies)
+        self.github.ensure_ready(8)
+        return result
 
     def test_a_stop_from_the_human_ends_the_run_cancelled_at_the_next_stage_entry(self):
         """TR6: the next stage entry reads the human's stop and ends the run before any paid call or write. Another login's
@@ -1725,6 +1736,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
         self.github.hold = "Holding merges."
         self.assertEqual(self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE])["stop"], "merge_held")
         self.github.hold = None
+        self.github.ready_again(8)
         self.github.ruling("foreman stop")
         resumed = self.walk([])
         self.assertEqual((resumed["stop"], resumed["steps"][-1], self.github.merge_calls), ("cancelled", "merge.report", []))
@@ -1736,7 +1748,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
         self.github.ruling("foreman stop")
         self.github.ruling("Looks fine.")
         self.assertEqual(self.walk([])["stop"], "cancelled")
-        self.github.ready_events.append(self.github.now())  # The human removes and re-adds Ready.
+        self.github.ready_again(8)
         edited = self.github.rulings[-1]
         self.github.rulings[-1] = edited.model_copy(update={"body": "foreman stop"})  # GitHub keeps its created time.
         self.checkpoint, self.github.queue_merges = self.cwd.parent / "ready-again.sqlite3", False
@@ -2108,7 +2120,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                 self.assertEqual(self.calls, [])
                 self.assertEqual(self.walk([])["stop"], "missing_slice")
 
-    def test_missing_inactive_method_halts_the_cli_before_loading_the_issue(self):
+    def test_missing_inactive_method_halts_the_cli_after_reading_ready(self):
         pin = fixture_pin(self.cwd / "incomplete")
         source = Path(pin.repository)
         absent = "benchmark-checklist/SKILL.md"
@@ -2121,7 +2133,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         worker = Mock()
         with (
             patch("foreman.runner.load_config", return_value=config),
-            patch.object(self.github, "load_issue") as load_issue,
+            patch.object(self.github, "load_issue", wraps=self.github.load_issue) as load_issue,
             contextlib.redirect_stdout(io.StringIO()) as stdout,
         ):
             code = main(
@@ -2132,8 +2144,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.assertIn("done skill_missing", stdout.getvalue())
         self.assertIn(f"method missing at pin ({absent})", stdout.getvalue())
         self.assertIn(commit, stdout.getvalue())
-        # Only the status mirror reads the issue, after the halt.
-        load_issue.assert_called_once_with("Example/Engine", 8)
+        load_issue.assert_called_once_with("Example/Engine", 8, retry=False)
         worker.assert_not_called()
 
     def test_empty_method_halts_before_dispatch(self):
@@ -2154,7 +2165,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                     "-c", "commit.gpgSign=false", "commit", "--quiet", "-m", "Synthetic invalid method")
                 commit = git(source, "rev-parse", "HEAD")
                 config = replace(load_config(), pstack=pin.model_copy(update={"commit": commit}), matt_skills=pin.model_copy(update={"directory": "skills", "commit": commit}))
-                with patch("foreman.runner.load_config", return_value=config), patch.object(self.github, "load_issue") as load_issue:
+                with patch("foreman.runner.load_config", return_value=config), patch.object(self.github, "load_issue", wraps=self.github.load_issue) as load_issue:
                     result = self.walk([])
                 self.assertEqual(result.get("stop", ""), "skill_missing")
                 self.assertEqual(run_exit_code(result), 1)
@@ -2163,8 +2174,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                 self.assertIn(commit, result.get("halt_detail", ""))
                 self.assertIn("method is empty", result.get("halt_detail", ""))
                 self.assertEqual(self.calls, [])
-                # Only the status mirror reads the issue, after the halt.
-                load_issue.assert_called_once_with("Example/Engine", 8)
+                load_issue.assert_called_once_with("Example/Engine", 8, retry=False)
 
     def test_unavailable_pin_has_a_distinct_reason(self):
         commit = "f" * 40
@@ -2325,6 +2335,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
             quota(args, cwd, env)
             return worker_reply(args, checker_reply(args) or next(replies))
 
+        self.github.ready_again(8)
         resumed = run_live_delivery(
             repo="Example/Engine", issue=8, checkpoint=self.checkpoint,
             dispatcher=CliWorker(self.cwd, answer, scratch_root=self.checkpoint.parent, containers=container_route), run=LiveRun(self.github, FakeWorkspace(self.cwd)),
@@ -2425,7 +2436,8 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.assertEqual((result["plan"].slice["kind"], result["checks"].check), ("protected", proof_command("exit 0")))
         self.assertTrue(any("granted exactly as written. Run it unchanged, with no wrapper, prefix, suffix or chained command, "
                             f"and never run one segment of it alone:\n{proof_command('exit 0')}" in prompt for prompt in self.prompts))
-        self.assertTrue(any(f"{VERIFY_SKILL_PATH} at the pinned base" in prompt for prompt in self.prompts))
+        skill = f"{VERIFY_SKILL_PATH} at the candidate's base {result['run'].base_sha}"
+        self.assertTrue(any(skill in prompt for prompt in self.prompts))
 
     def test_feature_children_share_one_parent_build_review_and_merge(self):
         self.github = FakeGitHub(["Ready"])
@@ -2449,7 +2461,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         slices = [CONSUMER, BUILDER] if slices is None else slices
 
         class PlanForge(FakeGitHub):
-            def load_issue(self, repo, number):
+            def load_issue(self, repo, number, *, retry=True):
                 issue = super().load_issue(repo, number)
                 return {**issue, "author": author} if number == 8 else issue
 
@@ -2730,9 +2742,13 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.assertIn("Tokens: 6 of 6", status)
         for child, head in zip((101, 102, 103), workspace.pushes, strict=True):
             self.assertIn(f"Lane head: #{child} on `{branch}` [{head}]", status)
-        duplicate = self.walk([], workspace=workspace, usage=ONE_TOKEN)
-        self.assertEqual(duplicate["start"].budget_attempt_offset, boundary)
-        self.assertEqual(duplicate["attempts"], reviewed["attempts"])
+        before = self.checkpoint.read_bytes()
+        dispatcher = Mock()
+        duplicate = run_live_delivery(repo="Example/Engine", issue=8, checkpoint=self.checkpoint,
+                                      dispatcher=dispatcher, run=LiveRun(self.github, workspace))
+        self.assertIsNone(duplicate)
+        dispatcher.assert_not_called()
+        self.assertEqual(self.checkpoint.read_bytes(), before)
 
     def test_large_plan_builds_and_merges_35_slices_under_budget(self):
         from foreman.stage_output import LARGE_PLAN_TRACE
@@ -3462,14 +3478,11 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.assertEqual(self.walk([])["stop"], "merged")
         self.assertEqual((self.github.label_calls, self.github.status_writes), writes)
 
-    def test_an_unadmitted_issue_keeps_ready_and_gets_no_status(self):
-        for labels, dependencies in ((["slice"], {}), (["slice", "Ready"], {8: [9]})):
-            with self.subTest(labels=labels), TemporaryDirectory(dir=self.cwd.parent) as directory:
-                self.checkpoint, self.github = Path(directory) / "runs.sqlite3", FakeGitHub(labels)
-                self.github.dependencies = dependencies
-                self.assertEqual(self.walk([])["stop"], "blocked")
-                self.assertEqual((self.github.label_calls, self.github.status), ([], {}))
-                self.assertEqual(self.github.load_issue("Example/Engine", 8)["labels"], labels)
+    def test_an_issue_blocked_by_a_prerequisite_keeps_ready_and_gets_no_status(self):
+        self.github.dependencies = {8: [9]}
+        self.assertEqual(self.walk([])["stop"], "blocked")
+        self.assertEqual((self.github.label_calls, self.github.status), ([], {}))
+        self.assertEqual(self.github.load_issue("Example/Engine", 8)["labels"], ["slice", "Ready"])
 
     def test_a_pause_stays_doing_and_the_checkpoint_corrects_a_human_label_race(self):
         self.github.queue_merges = False
@@ -3809,6 +3822,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.assertEqual((workspace.containers.live, workspace.containers.stopped), ({"container-1"}, []))
 
         # The next start is a new process: its workspace has no container of its own, and the host still runs container-1.
+        self.github.ready_again(8)
         restarted = FakeWorkspace(self.cwd)
         restarted.containers = workspace.containers
         live_at_reconcile: list[set[str]] = []
@@ -3840,6 +3854,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
     def test_cli_rejects_changed_answer_without_traceback(self):
         self.walk([{"triage": "needs_human", "human_question": "Which items?"}], setup=["exit 9"])
         self.walk([{"triage": "plan"}], answer="Only open", setup=["exit 9"])
+        self.github.ready_again(8)
         stderr = io.StringIO()
         with contextlib.chdir(self.cwd), contextlib.redirect_stderr(stderr):
             code = main(
@@ -3903,12 +3918,29 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
             [{"triage": "needs_human", "human_question": "Which items?"}], setup=setup,
         )
         self.assertEqual(question.get("stop"), "needs_human")
+        self.assertNotIn("Ready", self.github.load_issue("Example/Engine", 8)["labels"])
         halted = self.walk([{"triage": "plan"}], answer="Only open", setup=setup)
         self.assertEqual(halted.get("stop"), "env_unavailable")
         self.assertEqual(halted.get("human_answers"), ["Only open"])
+        self.assertIn("Stopped", self.github.load_issue("Example/Engine", 8)["labels"])
+        (self.cwd / "ready").touch()
+        before = self.checkpoint.read_bytes()
+        forge = Mock(spec=FakeGitHub, wraps=self.github)
+        worker = Mock(side_effect=AssertionError("A replay without Ready dispatched work"))
+        with contextlib.chdir(self.cwd), contextlib.redirect_stdout(io.StringIO()) as stdout:
+            code = main(
+                ["run", "delivery", "--repo", "Example/Engine", "--issue", "8", "--answer", "Only open"],
+                checkpoint=self.checkpoint, live_run=LiveRun(forge, FakeWorkspace(self.cwd, setup=setup)),
+                worker_runner=worker,
+            )
+        self.assertEqual((code, stdout.getvalue()), (0, "not requested example/engine#8\n"))
+        self.assertEqual(self.checkpoint.read_bytes(), before)
+        self.assertEqual(forge.mock_calls, [call.load_issue("Example/Engine", 8, retry=False)])
+        worker.assert_not_called()
+
+        self.github.ready_again(8)
         with self.assertRaisesRegex(AnswerError, "already answered differently"):
             self.walk([], answer="All items", setup=setup)
-        (self.cwd / "ready").touch()
         resumed = self.walk([{"implementation": "built"}, APPROVE], answer="Only open", setup=setup)
         self.assertEqual(resumed.get("stop"), "merged")
         self.assertEqual(resumed.get("human_answers"), ["Only open"])
@@ -4266,6 +4298,8 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
             return live_run.workspace.reply(args, reply)
 
         def invoke():
+            if ready_resumes(self.checkpoint, issue_thread(repo, 8)):
+                self.github.ensure_ready(8)
             with contextlib.chdir(self.cwd), contextlib.redirect_stdout(io.StringIO()) as stdout:
                 code = main(["run", "delivery", "--repo", repo, "--issue", "8"], worker_runner=worker,
                             checkpoint=self.checkpoint, live_run=live_run)
@@ -5317,7 +5351,8 @@ class SettledRunsTest(WakeTest):
     def test_a_run_forgotten_is_dropped_and_a_new_run_in_its_thread_is_read(self):
         runs, ended, _, merging = self.saved_runs()
         thread = issue_thread("Example/Engine", ended)
-        forget_run(self.checkpoint, thread)
+        with SqliteSaver.from_conn_string(str(self.checkpoint)) as saver:
+            saver.delete_thread(thread)
         self.assertEqual(self.reads(runs), (merging, {8}))
         self.assertNotIn(thread, runs.settled)
         self.github.landed.discard(ended)
@@ -5821,7 +5856,8 @@ class FirstSaveTest(WakeTest):
             stopped, settled = self.wake()[2], {}
             runs_in_merge(self.checkpoint, settled)
             saved, stopped_history, calls = saved_run(self.checkpoint, thread), self.history(thread), len(self.calls)
-            self.walk([])
+            self.assertEqual(self.command(["run", "delivery", "--repo", "Example/Engine", "--issue", "8"]),
+                             (0, f"not requested {thread}\n", None))
             found[dead] = (halted["stop"], stage, stopped["stop"], self.where(thread), saved and saved.waiting, thread in settled,
                            self.history(thread) == stopped_history, self.calls[calls:])
         self.assertEqual(found[True], ("skill_missing", ((), "triage"), "cancelled", ((), None), False, True, True, []))
@@ -6098,8 +6134,8 @@ class HaltedRunTest(unittest.TestCase):
         self.flags = ["run", "delivery", "--repo", "Example/Engine", "--issue", "8"]
 
     def invoke(self, **kwargs):
-        if saved_workspace(self.checkpoint, "example/engine#8") is None:
-            self.fake.ready_again(8)  # A fresh run starts from Ready.
+        if saved_workspace(self.checkpoint, "example/engine#8") is None or ready_resumes(self.checkpoint, "example/engine#8"):
+            self.fake.ensure_ready(8)
         failed = lambda *args: Outcome("failed", detail="bad output", usage=SCRIPTED_USAGE)
         return run_live_delivery(repo="Example/Engine", issue=8, checkpoint=self.checkpoint, run=self.run, **({"dispatcher": failed} | kwargs))
 
@@ -6108,7 +6144,7 @@ class HaltedRunTest(unittest.TestCase):
             saver.serde = checkpoint_serializer()
             return saver.get({"configurable": {"thread_id": "example/engine#8"}})["channel_values"]
 
-    def test_a_skill_failure_before_the_graph_is_durable_and_reads_the_issue_once_per_invocation(self):
+    def test_a_skill_failure_is_durable_and_reads_ready_once(self):
         missing = Mock(side_effect=SkillMissing(load_config().pstack))
         self.run = LiveRun(self.forge, self.run.workspace, skills=missing)
         first = self.invoke()
@@ -6118,8 +6154,8 @@ class HaltedRunTest(unittest.TestCase):
         self.assertEqual(stored["pstack_pin"], first["pstack_pin"])
         self.assertEqual(self.invoke(), first)
         missing.assert_called_once()
-        # The halt comes before triage. Only the status mirror reads the issue, once per invocation.
-        self.assertEqual([call.args for call in self.forge.load_issue.call_args_list], [("Example/Engine", 8)] * 2)
+        # The start reads Ready before exporting skills. Replaying this terminal halt reads no issue.
+        self.forge.load_issue.assert_called_once_with("Example/Engine", 8, retry=False)
         self.forge.create_issue.assert_not_called()
         self.forge.comment_issue.assert_not_called()
 
@@ -6207,6 +6243,8 @@ class HaltedRunTest(unittest.TestCase):
             else:
                 saved = self.invoke()
             self.assertEqual(saved["stop"], stop)
+            if ready_resumes(self.checkpoint, "example/engine#8"):
+                self.fake.ensure_ready(8)
             stream = io.StringIO()
             with contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream):
                 actual = main(self.flags, checkpoint=self.checkpoint, live_run=self.run, worker_runner=lambda *args: subprocess.CompletedProcess([], 0, "invalid", ""))

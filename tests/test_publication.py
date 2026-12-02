@@ -29,7 +29,7 @@ from foreman.stage_output import Slice, merge_marker
 from foreman.state import ChecksState, PlanState, ReviewState, RunState
 from foreman.runner import ready_resumes, issue_thread, run_live_delivery
 from foreman.steps import CANCELLATION, implement
-from foreman.workspace import BaseMerge, WorkState, WorkspaceError, LiveWorkspace
+from foreman.workspace import WorkState, WorkspaceError, LiveWorkspace
 from foreman.container import ContainerSpec, DockerHost, Mount, TimedOut, stream
 from publication_fixture import (CHECK, EMPTY_SLICE, IMAGE, MUTATION, PROOF_LAUNCHER, PublicationFixture, REPO, TOTALS, VERIFY_SKILL_PATH, contract_text,
                                  proof_command, resume_id, run_subprocess, slice_body)
@@ -54,8 +54,8 @@ class PublicationTest(PublicationFixture):
         workspace.tracked_file.return_value = f"flowchart TD\n    a[{original}]".encode()
         body = explanation({
             "run": RunState(repo="bookout-labs/tools", base_sha=original),
-            "checks": ChecksState(), "plan": PlanState(), "review": ReviewState(),
-            "work": WorkState(head_sha=head, base_merge=BaseMerge(head=base)),
+            "checks": ChecksState(merged_base=base), "plan": PlanState(), "review": ReviewState(),
+            "work": WorkState(head_sha=head),
             "implementation": f"### How you can check it\n\n{compare}\nOriginal base: {original}\nOther: {other}\nTest: {test_value}",
         }, workspace)
         self.assertIn(compare, body)
@@ -433,25 +433,6 @@ class PublicationTest(PublicationFixture):
         self.assertEqual(result["stop"], "merged")
         self.assertEqual(result["work"].attempt_head, tip)
 
-    def test_merge_base_operational_errors_keep_their_detail(self):
-        original = LiveWorkspace._git
-        for failure in (subprocess.CompletedProcess([], 128, b"", b"fatal: object store locked"),
-                        subprocess.TimeoutExpired("git merge-base", 30)):
-            with self.subTest(failure=failure):
-                before = LiveWorkspace(self.checkout).inspect()
-                def git(workspace, *args, **kwargs):
-                    if args[:2] == ("--no-replace-objects", "merge-base"):
-                        with patch("foreman.workspace.subprocess.run", side_effect=(
-                            failure if isinstance(failure, Exception) else [failure]
-                        )):
-                            return original(workspace, *args, **kwargs)
-                    return original(workspace, *args, **kwargs)
-                with patch.object(LiveWorkspace, "_git", git), self.assertRaises(WorkspaceError) as caught:
-                    LiveWorkspace(self.checkout)._base_merge_base("main", before.head)
-                self.assertIn("locked" if isinstance(failure, subprocess.CompletedProcess) else "timed out", str(caught.exception))
-                self.assertNotIn("unshallow", str(caught.exception))
-                self.assertEqual(LiveWorkspace(self.checkout).inspect(), before)
-
     def test_prepare_transport_failures_do_not_use_cached_base(self):
         for kind in ("missing", "absent", "auth", "timeout"):
             with self.subTest(kind=kind):
@@ -543,7 +524,7 @@ class PublicationTest(PublicationFixture):
         self.assertEqual(self.git("rev-parse", "HEAD^"), heads[1])
         self.assertEqual(result["checks"].checked_tree, self.git("rev-parse", "HEAD^{tree}"))
 
-    def test_depth_one_without_local_base_prepares_and_missing_ancestry_is_explicit(self):
+    def test_depth_one_without_local_base_prepares_and_reconciles_at_the_pin(self):
         tip = self.advance_origin()
         shallow = self.checkout.parent / "shallow"
         self.git("clone", "--depth=1", "--branch=main", self.remote.as_uri(), str(shallow))
@@ -555,11 +536,10 @@ class PublicationTest(PublicationFixture):
         old = self.git("rev-parse", "main")
         self.git("--git-dir", str(self.remote), "update-ref", "refs/heads/main", old)
         before = workspace.inspect()
-        with self.assertRaisesRegex(WorkspaceError, "git fetch --unshallow origin"):
-            workspace.reconcile(tip, self.branch, "main")
+        self.assertIsNone(workspace.reconcile(tip, self.branch, tip))
         self.assertEqual(workspace.inspect(), before)
 
-    def test_rewritten_and_rewound_origin_keep_checkout_and_comparison_semantics(self):
+    def test_rewritten_origin_keeps_checkout_and_comparison_at_the_pin(self):
         parent = self.advance_origin()
         workspace = LiveWorkspace(self.checkout)
         workspace.create_branch(self.branch, "main")
@@ -567,14 +547,11 @@ class PublicationTest(PublicationFixture):
         before = workspace.inspect()
         old = self.git("rev-parse", "main")
         self.git("--git-dir", str(self.remote), "update-ref", "refs/heads/main", old)
-        candidate = workspace.reconcile(parent, self.branch, "main")
-        self.assertIsNotNone(candidate)
-        self.assertEqual(workspace._base_merge_base("main", parent), old)
         unrelated = self.git("commit-tree", "HEAD^{tree}", "-m", "Unrelated")
         self.git("--git-dir", str(self.remote), "fetch", str(self.checkout), unrelated)
         self.git("--git-dir", str(self.remote), "update-ref", "refs/heads/main", unrelated)
-        with self.assertRaisesRegex(WorkspaceError, "restore related base history"):
-            workspace.reconcile(parent, self.branch, "main")
+        candidate = workspace.reconcile(parent, self.branch, parent)
+        self.assertIsNotNone(candidate)
         self.assertEqual(workspace.inspect(), before)
 
     def test_refresh_adopts_only_the_observed_remote_repair(self):
@@ -1014,10 +991,9 @@ class PublicationTest(PublicationFixture):
         self.assertEqual(recovered["attempts"][:len(rejected["attempts"])], rejected["attempts"])
 
     def test_reconcile_git_errors_remain_git_failed(self):
-        for operation in ("merge-base",):
-            for detail in ("timed out", "index.lock"):
-                with self.subTest(operation=operation, detail=detail):
-                    self.check_reconcile_git_error(detail, operation)
+        for detail in ("timed out", "index.lock"):
+            with self.subTest(detail=detail):
+                self.check_reconcile_git_error(detail, "--diff-filter=d")
 
     def check_reconcile_git_error(self, detail, operation):
         self.reset_fixture()

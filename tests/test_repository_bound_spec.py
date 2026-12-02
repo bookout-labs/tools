@@ -11,7 +11,7 @@ from foreman.contract import CONTRACT_PATH
 from foreman.delivery import LiveRun
 from foreman.dry_run import CLEAR, SCRIPTED_SESSION_ID, SCRIPTED_TOTALS, SCRIPTED_USAGE, ScriptHandler
 from foreman.github import IssueBlocker
-from foreman.runner import AnswerError, issue_thread, run_live_delivery, saved_workspace
+from foreman.runner import AnswerError, issue_thread, ready_resumes, run_live_delivery, saved_workspace
 from foreman.skill_rules import git
 from foreman.spec_check import SpecHistory
 from foreman.stage_output import SpecCandidate, StoredSlice, load_stored_slice
@@ -101,15 +101,21 @@ class RepositoryBoundSpecTests(unittest.TestCase):
                 self.workspace.current = type(self.workspace.current)(self.base, False, self.workspace.current.branch)
             return self.script(stage, model, state, instruction)
 
-        if saved_workspace(self.checkpoint, issue_thread(TARGET, issue)) is None:
-            self.forge.ready_again(issue)
+        thread = issue_thread(TARGET, issue)
+        if answer is None and (saved_workspace(self.checkpoint, thread) is None or ready_resumes(self.checkpoint, thread)):
+            self.forge.ensure_ready(issue)
         return run_live_delivery(repo=TARGET, issue=issue, dispatcher=dispatch,
             run=LiveRun(self.forge, self.workspace, skills=fixture_skills),
             checkpoint=self.checkpoint, answer=answer)
 
     def test_admission_rejects_foreign_issue_and_open_parent_blocker_before_workers(self):
-        with patch.object(self.forge, "load_issue", return_value={"repo": OTHER, "number": 8,
-                "title": "Foreign issue", "body": self.forge.body, "labels": ["slice"]}):
+        load = self.forge.load_issue
+
+        def issue_read(repo, number, *, retry=True):
+            issue = load(repo, number)
+            return {**issue, "repo": OTHER} if retry else issue
+
+        with patch.object(self.forge, "load_issue", side_effect=issue_read):
             self.assertEqual(self.invoke()["halt"], "invalid_output")
         self.assertEqual(self.calls, [])
         self.checkpoint = self.checkpoint.with_name("blocked.sqlite3")

@@ -2,13 +2,16 @@
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 from subprocess import CompletedProcess
 import sys
+from tempfile import TemporaryDirectory
 from typing import ClassVar
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
@@ -22,8 +25,10 @@ from foreman.adapters import (
     NativeUsageTokens,
     Outcome,
     OutcomeKind,
+    SESSION_ID_PATTERN,
     Usage,
     build_outcome,
+    less,
 )
 from foreman.config import ModelSpec
 from foreman.redaction import redact
@@ -194,8 +199,85 @@ def _python_exec_roots() -> list[Path]:
     ]
 
 
-def _stage_home(call: Call, token_source: Path, docker_host: str | None) -> Path:
-    isolated_home = call.temp_dir / ISOLATED_HOME_NAME
+def _session_store(root: Path | None, session_id: str | None) -> Path | None:
+    if root is None or session_id is None or not re.fullmatch(SESSION_ID_PATTERN, session_id):
+        return None
+    store = root / session_id
+    if root.is_symlink() or store.is_symlink():
+        return None
+    return store
+
+
+def _conversation_db(root: Path, session_id: str) -> Path | None:
+    db = root / "conversations" / f"{session_id}.db"
+    if any(path.is_symlink() for path in (root, db.parent, db)) or not db.is_file():
+        return None
+    return db
+
+
+def _resume_db(call: Call) -> Path | None:
+    store = _session_store(call.session_dir, call.resume["id"] if call.resume else None)
+    return _conversation_db(store, store.name) if store is not None else None
+
+
+def _workdir(call: Call) -> Path:
+    return call.workdir or (call.route.workdir if call.route is not None else Path.cwd().absolute())
+
+
+def _turn_directory(call: Call) -> Path:
+    if call.host_temp_dir is not None:
+        return call.host_temp_dir
+    # A direct caller's attempt directory can be under the mounted scratch root. Start beside the checkout.
+    workdir = _workdir(call)
+    checkout = call.route.workdir if call.route is not None else workdir
+    parent = checkout.resolve().parent
+    for path in (workdir, call.scratch, *call.git_dirs, *call.read_roots):
+        root = path.resolve()
+        if parent.is_relative_to(root):
+            parent = root.parent
+    return parent / f"foreman-antigravity-{sha256(os.fsencode(call.temp_dir.absolute())).hexdigest()}"
+
+
+def _ignore_brain_entries(folder: str, names: list[str]) -> list[str]:
+    ignored: list[str] = []
+    for name in names:
+        path = Path(folder) / name
+        if (name in {TOKEN_RELATIVE_PATH.name, "builtin", "log", "presence"}
+                or path.is_symlink() or not (path.is_file() or path.is_dir())):
+            ignored.append(name)
+    return ignored
+
+
+def _copy_conversation(db: Path, dest: Path) -> None:
+    source = db.parent.parent
+    (dest / "conversations").mkdir(parents=True, exist_ok=True)
+    for database in (db, source / "conversation_summaries.db"):
+        for name in (database.name, f"{database.name}-wal", f"{database.name}-journal"):
+            path = database.with_name(name)
+            if not path.is_symlink() and path.is_file():
+                shutil.copyfile(path, dest / path.relative_to(source))
+    brain = source / "brain" / db.stem
+    if not brain.parent.is_symlink() and not brain.is_symlink() and brain.is_dir():
+        shutil.copytree(brain, dest / "brain" / db.stem, ignore=_ignore_brain_entries)
+
+
+def _save_conversation(home: Path, session_dir: Path | None, session_id: str | None) -> None:
+    store = _session_store(session_dir, session_id)
+    cli_dir = home / TOKEN_RELATIVE_PATH.parent
+    if store is None or home.is_symlink() or cli_dir.parent.is_symlink():
+        return
+    if (db := _conversation_db(cli_dir, store.name)) is None:
+        return
+    store.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with TemporaryDirectory(dir=store.parent) as pending:
+        snapshot = Path(pending) / "conversation"
+        _copy_conversation(db, snapshot)
+        if store.exists():
+            shutil.rmtree(store)
+        snapshot.replace(store)
+
+
+def _stage_home(call: Call, isolated_home: Path, token_source: Path, docker_host: str | None) -> None:
     config_dir = isolated_home / ".gemini" / "config"
     cli_dir = isolated_home / ".gemini" / "antigravity-cli"
     config_dir.mkdir(parents=True, exist_ok=True)
@@ -223,7 +305,6 @@ def _stage_home(call: Call, token_source: Path, docker_host: str | None) -> Path
     else:
         mcp_config = {"mcpServers": {}}
     (config_dir / "mcp_config.json").write_text(json.dumps(mcp_config), encoding="utf-8")
-    return isolated_home
 
 
 def _build_settings(call: Call, workdir: Path, isolated_home: Path) -> dict[str, object]:
@@ -309,6 +390,7 @@ def _build_seatbelt_profile(
     denied_both_subpaths = _both((
         real_home / ".gemini",
         real_home / ".t3" / "userdata",
+        *((call.session_dir,) if call.session_dir is not None else ()),
         *(root / ".agents" / name for root in repo_roots for name in ("hooks.json", "mcp_config.json")),
     ))
 
@@ -468,31 +550,41 @@ class AntigravityAdapter:
         token_source = resolve_token_file()
         if call.shell and call.route is None:
             raise CapabilityUnavailable("Antigravity: the call has no attempt container to run its commands in")
-        workdir = call.workdir or (call.route.workdir if call.route is not None else Path.cwd().absolute())
+        workdir = _workdir(call)
         real_home = Path.home()
         docker_host, docker_sock = _docker_endpoint(real_home) if call.shell else (None, None)
-        isolated_home = _stage_home(call, token_source, docker_host)
-        settings_path = call.temp_dir / SETTINGS_NAME
-        settings_path.write_text(json.dumps(_build_settings(call, workdir, isolated_home)), encoding="utf-8")
-        profile_path = call.temp_dir / PROFILE_NAME
-        profile_path.write_text(
-            _build_seatbelt_profile(
-                real_home=real_home,
-                isolated_home=isolated_home,
-                workdir=workdir,
-                call=call,
-                binary=binary,
-                settings_path=settings_path,
-                docker_sock=docker_sock,
-            ),
-            encoding="utf-8",
-        )
+        directory = _turn_directory(call)
+        if call.host_temp_dir is None:
+            directory.mkdir(mode=0o700)
+        isolated_home = directory / ISOLATED_HOME_NAME
+        settings_path = directory / SETTINGS_NAME
+        profile_path = directory / PROFILE_NAME
+        conversation: tuple[str, ...] = ()
+        try:
+            if (db := _resume_db(call)) is not None:
+                _copy_conversation(db, isolated_home / TOKEN_RELATIVE_PATH.parent)
+                conversation = ("--conversation", db.stem)
+            _stage_home(call, isolated_home, token_source, docker_host)
+            settings_path.write_text(json.dumps(_build_settings(call, workdir, isolated_home)), encoding="utf-8")
+            profile_path.write_text(
+                _build_seatbelt_profile(
+                    real_home=real_home,
+                    isolated_home=isolated_home,
+                    workdir=workdir,
+                    call=call,
+                    binary=binary,
+                    settings_path=settings_path,
+                    docker_sock=docker_sock,
+                ),
+                encoding="utf-8",
+            )
+        except BaseException:
+            shutil.rmtree(directory)
+            raise
         directories = [str(root) for root in call.read_roots]
         if call.shell:
             directories.append(str(call.scratch))
         scope = [arg for directory in directories for arg in ("--add-dir", directory)]
-        # Each call runs in a fresh isolated HOME that does not persist Antigravity conversation stores across turns,
-        # so call.resume falls back cleanly to a fresh session whose result.usage is strictly this turn's own.
         return [
             str(sandbox_exec),
             "-f",
@@ -507,6 +599,7 @@ class AntigravityAdapter:
             "--settings",
             str(settings_path),
             *scope,
+            *conversation,
             "--output-format",
             "stream-json",
             "--json-schema",
@@ -516,10 +609,10 @@ class AntigravityAdapter:
         ]
 
     def read(self, process: CompletedProcess[str], call: Call) -> Outcome:
-        # Remove the isolated HOME so direct callers and kept verify directories never retain credentials.
-        shutil.rmtree(call.temp_dir / ISOLATED_HOME_NAME, ignore_errors=True)
-
+        directory = _turn_directory(call)
+        isolated_home = directory / ISOLATED_HOME_NAME
         turn = AntigravityTurn()
+        previous = None
         try:
             for line in process.stdout.splitlines():
                 if line.strip():
@@ -530,6 +623,13 @@ class AntigravityAdapter:
             if process.returncode and _has_quota_code(stderr, ()):
                 return Outcome("quota", session_id=turn.session_id, detail=detail)
             return Outcome("failed", session_id=turn.session_id, detail=detail)
+        finally:
+            try:
+                if (resume := call.resume) and turn.session_id == resume["id"] and _resume_db(call) is not None:
+                    previous = resume["totals"]
+                _save_conversation(isolated_home, call.session_dir, turn.session_id)
+            finally:
+                shutil.rmtree(directory, ignore_errors=True)
 
         kind, output, detail = self._result(process, turn, call)
         outcome = build_outcome(
@@ -544,20 +644,22 @@ class AntigravityAdapter:
             usage = Usage(input_tokens=0, output_tokens=0, cache_read_input_tokens=0, cache_creation_input_tokens=0)
         if usage is None:
             return outcome
-        report = NativeUsage(
-            family=self.model.family,
-            aggregation="turn_total",
-            entries={
-                "turn": NativeUsageTokens(
-                    input_tokens=usage.input_tokens,
-                    output_tokens=usage.output_tokens,
-                    cache_read_input_tokens=usage.cache_read_input_tokens,
-                    cache_creation_input_tokens=usage.cache_creation_input_tokens,
-                    total_cost_usd=usage.total_cost_usd,
-                ),
-            },
+        counts = NativeUsageTokens(
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            cache_read_input_tokens=usage.cache_read_input_tokens,
+            cache_creation_input_tokens=usage.cache_creation_input_tokens,
+            total_cost_usd=usage.total_cost_usd,
         )
-        return replace(outcome, usage=usage, native_usage=report, totals=report)
+        report = NativeUsage(family=self.model.family, aggregation="turn_total", entries={"turn": counts})
+        if previous is None:
+            return replace(outcome, usage=usage, native_usage=report, totals=report)
+        if outcome.usage is None:
+            return replace(outcome, usage=usage, native_usage=report, totals=previous)
+        baseline = previous["entries"].get("turn")
+        delta = less(counts, baseline) if baseline is not None else None
+        return replace(outcome, usage=Usage.model_validate(delta) if delta is not None else None,
+                       native_usage=report, totals=report)
 
     def _result(
         self, process: CompletedProcess[str], turn: AntigravityTurn, call: Call
