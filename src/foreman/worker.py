@@ -288,7 +288,8 @@ class CliWorker:
             try:
                 call = Call(prompt, schema, edit=edit, checks=checks, drive=drive,
                             read_roots=read_roots, temp_dir=directory, budget_usd=BudgetUsd(Decimal(budget)) if budget else None,
-                            resume=plan.resume if plan else None, workdir=cwd.absolute())
+                            resume=plan.resume if plan else None, workdir=cwd.absolute(),
+                            session_dir=self.scratch_root / "antigravity-sessions" if model.family == "gemini" else None)
                 if call.shell:
                     if self.containers is None:
                         raise CapabilityUnavailable(f"{node} runs commands, and this worker has no attempt container")

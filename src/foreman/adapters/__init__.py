@@ -47,12 +47,15 @@ class NativeUsage(TypedDict):
     entries: dict[str, NativeUsageTokens]
 
 
+SESSION_ID_PATTERN = r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+
+
 @with_config(ConfigDict(extra="forbid"))
 class Session(TypedDict):
     """A conversation a later call may resume, with the totals its CLI last reported for it, as reported (#446).
     It never exists without them: a call whose answer reported none leaves no session (K2)."""
 
-    id: Annotated[str, Field(pattern=r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")]
+    id: Annotated[str, Field(pattern=f"^{SESSION_ID_PATTERN}$")]
     totals: NativeUsage
 
 
@@ -111,6 +114,7 @@ class Call:
     route: ExecRoute | None = None
     # The worker's checkout or isolated working directory, for adapters whose host sandbox binds it explicitly.
     workdir: Path | None = None
+    session_dir: Path | None = None
 
     @property
     def shell(self) -> bool:

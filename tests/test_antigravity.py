@@ -15,7 +15,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from foreman.adapters import Call, CapabilityUnavailable, ExecRoute, NativeUsage, NativeUsageTokens, Session
+from foreman.adapters import Call, CapabilityUnavailable, ExecRoute, NativeUsage, Session
 from foreman.adapters.antigravity import (
     AntigravityAdapter,
     EXEC_PERMISSION,
@@ -259,6 +259,7 @@ class AntigravityCommandAndPolicyTest(unittest.TestCase):
                             git_dirs=(git_dir,),
                             route=kwargs["route"],
                             workdir=workspace,
+                            session_dir=root / "sessions",
                         )
                         argv = adapter.command(call)
                         self.assertEqual(argv[:2], ["/usr/bin/sandbox-exec", "-f"])
@@ -282,6 +283,10 @@ class AntigravityCommandAndPolicyTest(unittest.TestCase):
                         mcp_cfg = json.loads((iso / ".gemini/config/mcp_config.json").read_text())
                         settings = json.loads((attempt / SETTINGS_NAME).read_text())
                         sandbox_text = (attempt / PROFILE_NAME).read_text()
+                        session_subpath = f'(subpath "{call.session_dir}")'
+                        self.assertEqual(sandbox_text.count(session_subpath), 1)
+                        final_deny = sandbox_text.rsplit("(deny file-read* file-write*", 1)[1]
+                        self.assertIn(session_subpath, final_deny.split("\n(", 1)[0])
                         for surface in (" ".join(argv), json.dumps(settings), json.dumps(mcp_cfg), sandbox_text):
                             self.assertNotIn("oauth-secret-value-for-test", surface)
 
@@ -466,35 +471,106 @@ class AntigravityCommandAndPolicyTest(unittest.TestCase):
             grow.symlink_to(grow / "sub")
             self.assertEqual(_symlink_chain((grow,)), [str(grow)])
 
-    def test_resume_uses_clean_fresh_session_fallback_and_keeps_full_turn_usage(self):
+    def test_resume_restores_conversation_across_turns_without_retaining_credentials(self):
         adapter = AntigravityAdapter(ModelSpec.parse("gemini-4-neon-high"))
-        prior_totals = NativeUsage(
-            family="gemini",
-            aggregation="turn_total",
-            entries={"turn": NativeUsageTokens(
-                input_tokens=5000, output_tokens=500, cache_read_input_tokens=1000,
-                cache_creation_input_tokens=0, total_cost_usd=None,
-            )},
-        )
-        prior_session = Session(id=SESSION, totals=prior_totals)
         with TemporaryDirectory(dir=Path.cwd()) as folder:
             root = Path(folder).resolve()
             binary, token = stage_env(root)
-            call = Call("Re-weigh.", "{}", False, root, resume=prior_session, workdir=root)
+            session_dir = root / "sessions"
+            first_dir, second_dir = root / "first", root / "second"
+            first = Call("Plan.", "{}", False, first_dir, workdir=root, session_dir=session_dir)
+            conversation = Path("conversations") / f"{SESSION}.db"
+            brain = Path("brain") / SESSION
             with patch("foreman.adapters.antigravity.platform.system", return_value="Darwin"), \
                     patch("foreman.adapters.antigravity.shutil.which", side_effect=lambda name: "/usr/bin/sandbox-exec" if name == "sandbox-exec" else (str(binary) if name == str(binary) else None)), \
                     patch.dict(os.environ, {"FOREMAN_ANTIGRAVITY_BIN": str(binary), "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token)}):
-                argv = adapter.command(call)
-            self.assertNotIn("--conversation", argv)
-            outcome = adapter.read(CompletedProcess(argv, 0, PROBE1_RO_STREAM, ""), call)
-            self.assertEqual(outcome.kind, "ran")
-            assert outcome.usage is not None
-            # Fresh session charges its own reported counts directly without subtracting prior_totals.
-            self.assertEqual((outcome.usage.input_tokens, outcome.usage.output_tokens, outcome.usage.cache_read_input_tokens, outcome.usage.cache_creation_input_tokens),
-                             (13477, 1110, 8150, 0))
-            self.assertIsNotNone(outcome.session)
-            # Staged token is cleaned up by read() so kept verify dirs never retain credentials.
-            self.assertFalse((root / ISOLATED_HOME_NAME / TOKEN_RELATIVE_PATH).exists())
+                argv = adapter.command(first)
+                cli = first_dir / ISOLATED_HOME_NAME / TOKEN_RELATIVE_PATH.parent
+                for path, contents in {
+                    conversation: "turn 1",
+                    brain / "plan.md": "plan",
+                    Path("conversation_summaries.db"): "summary",
+                    Path("builtin/cache"): "builtin",
+                    Path("log/cli.log"): "log",
+                    Path("presence/lock"): "lock",
+                    brain / TOKEN_RELATIVE_PATH.name: "nested credential",
+                    Path("other.db"): "unrelated state",
+                }.items():
+                    (cli / path).parent.mkdir(parents=True, exist_ok=True)
+                    (cli / path).write_text(contents)
+                (cli / brain / "link").symlink_to(token)
+                (cli / brain / "dir-link").symlink_to(cli / "log")
+                first_outcome = adapter.read(CompletedProcess(argv, 0, PROBE1_RO_STREAM, ""), first)
+                self.assertEqual(first_outcome.kind, "ran")
+                assert first_outcome.session is not None
+                self.assertEqual(first_outcome.session["id"], SESSION)
+
+                store = session_dir / SESSION
+                self.assertEqual(
+                    {path.relative_to(store) for path in store.rglob("*") if not path.is_dir() or path.is_symlink()},
+                    {conversation, brain / "plan.md", Path("conversation_summaries.db")},
+                )
+                self.assertFalse((first_dir / ISOLATED_HOME_NAME).exists())
+
+                second = Call("Re-weigh.", "{}", False, second_dir, resume=first_outcome.session, workdir=root,
+                              session_dir=session_dir)
+                argv = adapter.command(second)
+                self.assertEqual(argv[argv.index("--conversation") + 1], SESSION)
+                cli = second_dir / ISOLATED_HOME_NAME / TOKEN_RELATIVE_PATH.parent
+                self.assertEqual((cli / conversation).read_text(), "turn 1")
+                self.assertEqual((cli / brain / "plan.md").read_text(), "plan")
+                self.assertEqual((cli / "conversation_summaries.db").read_text(), "summary")
+                self.assertEqual(stat.S_IMODE((cli / TOKEN_RELATIVE_PATH.name).stat().st_mode), 0o600)
+                (cli / conversation).write_text("turn 2")
+                (cli / brain / "plan.md").unlink()
+                events = [json.loads(line) for line in PROBE1_RO_STREAM.splitlines()]
+                events[-1]["result"]["usage"].update(input_tokens=13677, output_tokens=1140, cache_read_tokens=9150)
+                outcome = adapter.read(stream_process(events), second)
+                self.assertEqual(outcome.kind, "ran")
+                assert outcome.usage is not None
+                self.assertEqual(
+                    (outcome.usage.input_tokens, outcome.usage.output_tokens, outcome.usage.cache_read_input_tokens),
+                    (200, 30, 1000),
+                )
+                assert outcome.session is not None
+                self.assertEqual(outcome.session["totals"]["entries"]["turn"]["input_tokens"], 13677)
+                self.assertEqual((store / conversation).read_text(), "turn 2")
+                self.assertFalse((store / brain / "plan.md").exists())
+                self.assertFalse((second_dir / ISOLATED_HOME_NAME).exists())
+                self.assertEqual(list(session_dir.rglob(TOKEN_RELATIVE_PATH.name)), [])
+
+    def test_resume_falls_back_when_store_is_missing_or_id_is_invalid(self):
+        adapter = AntigravityAdapter(ModelSpec.parse("gemini-4-neon-high"))
+        totals = NativeUsage(family="gemini", aggregation="turn_total", entries={})
+        with TemporaryDirectory(dir=Path.cwd()) as folder:
+            root = Path(folder).resolve()
+            binary, token = stage_env(root)
+            sessions = root / "sessions"
+            sessions.mkdir()
+            escaped = root / "escape" / "conversations"
+            escaped.mkdir(parents=True)
+            (escaped / "escape.db").write_text("outside the store")
+            with patch("foreman.adapters.antigravity.resolve_sandbox_exec", return_value=Path("/usr/bin/sandbox-exec")), \
+                    patch.dict(os.environ, {"FOREMAN_ANTIGRAVITY_BIN": str(binary), "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token)}):
+                for index, (session_dir, session_id) in enumerate(
+                    ((None, SESSION), (sessions, SESSION), (sessions, "../escape"))
+                ):
+                    with self.subTest(session_dir=session_dir, session_id=session_id):
+                        call = Call("Re-weigh.", "{}", False, root / f"turn-{index}", workdir=root,
+                                    resume=Session(id=session_id, totals=totals), session_dir=session_dir)
+                        argv = adapter.command(call)
+                        self.assertNotIn("--conversation", argv)
+                        cli = call.temp_dir / ISOLATED_HOME_NAME / TOKEN_RELATIVE_PATH.parent
+                        self.assertFalse((cli / "conversations").exists())
+                        (cli / "conversations").mkdir()
+                        (cli / "escape.db").write_text("traversal input")
+                        stream = PROBE1_RO_STREAM.replace(SESSION, session_id)
+                        outcome = adapter.read(CompletedProcess(argv, 0, stream, ""), call)
+                        assert outcome.usage is not None
+                        self.assertEqual(outcome.usage.input_tokens, 13477)
+                        self.assertFalse((call.temp_dir / ISOLATED_HOME_NAME).exists())
+            self.assertEqual(list(sessions.iterdir()), [])
+            self.assertEqual((escaped / "escape.db").read_text(), "outside the store")
 
 
 class AntigravityParsingTest(unittest.TestCase):
@@ -666,6 +742,32 @@ class AntigravityParsingTest(unittest.TestCase):
             self.assertFalse((kept / ISOLATED_HOME_NAME).exists())
             self.assertFalse((kept / ISOLATED_HOME_NAME / TOKEN_RELATIVE_PATH).exists())
 
+    def test_worker_persists_stage_conversations_but_not_scorer_conversations(self):
+        with TemporaryDirectory(dir=Path.cwd()) as folder:
+            root = Path(folder).resolve()
+            checkout, scratch = root / "checkout", root / "scratch"
+            checkout.mkdir()
+            scratch.mkdir()
+            binary, token = stage_env(root)
+            conversation = Path("conversations") / f"{SESSION}.db"
+            store = scratch / "antigravity-sessions"
+            model = ModelSpec.parse("gemini-4-neon-high")
+
+            def run(args, cwd, env):
+                cli = Path(env["TMPDIR"]).parent / ISOLATED_HOME_NAME / TOKEN_RELATIVE_PATH.parent
+                (cli / conversation).parent.mkdir()
+                (cli / conversation).write_text("worker conversation")
+                return CompletedProcess(args, 0, PROBE1_RO_STREAM, "")
+
+            worker = CliWorker(checkout, run, scratch_root=scratch)
+            with patch("foreman.adapters.antigravity.resolve_sandbox_exec", return_value=Path("/usr/bin/sandbox-exec")), \
+                    patch.dict(os.environ, {"FOREMAN_ANTIGRAVITY_BIN": str(binary), "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token)}):
+                self.assertEqual(worker.ask(model, "Score.", "{}").kind, "ran")
+                self.assertFalse(store.exists())
+                self.assertEqual(worker("triage", model, {"run": RunState(repo="Org/App", issue=9)}, "Triage.").kind, "ran")
+            self.assertEqual((store / SESSION / conversation).read_text(), "worker conversation")
+            self.assertEqual(list(scratch.rglob(TOKEN_RELATIVE_PATH.name)), [])
+
     def test_worker_removes_antigravity_home_and_token_on_timeout_and_error(self):
         failures = (
             ("verify_timeout", "verify", subprocess.TimeoutExpired(["sandbox-exec"], 5), True),
@@ -723,6 +825,10 @@ class AntigravityLiveSeatbeltTest(unittest.TestCase):
             token = root / "source-token"
             token.write_text("real-oauth-token-bytes", encoding="utf-8")
             token.chmod(0o600)
+            session_dir = root / "sessions"
+            saved_db = session_dir / SESSION / "conversations" / f"{SESSION}.db"
+            saved_db.parent.mkdir(parents=True)
+            saved_db.write_text("turn-one-context")
 
             workspace = root / "workspace"
             workspace.mkdir()
@@ -768,6 +874,7 @@ home = Path(os.environ["HOME"])
 host_home = Path({str(fake_home)!r})
 read_root = Path({str(read_root)!r})
 outside = Path({str(outside)!r})
+saved_db = Path({str(saved_db)!r})
 settings_path = Path({str(attempt / SETTINGS_NAME)!r})
 settings = json.loads(settings_path.read_text(encoding="utf-8"))
 mcp_cfg = json.loads((home / ".gemini/config/mcp_config.json").read_text(encoding="utf-8"))
@@ -788,6 +895,12 @@ report = {{
     "settings_write_blocked": not can_write(settings_path),
     "host_gemini_blocked": not can_read(host_home / ".gemini/config/mcp_config.json"),
     "host_t3_blocked": not can_read(host_home / ".t3/userdata/state.json"),
+    "session_store_read_blocked": not can_read(saved_db),
+    "session_store_write_blocked": not can_write(saved_db),
+    "resumed_context_ok": (
+        sys.argv[sys.argv.index("--conversation") + 1] == {SESSION!r}
+        and (home / ".gemini/antigravity-cli/conversations" / saved_db.name).read_text() == "turn-one-context"
+    ),
     "repo_hooks_blocked": not can_read(ws / ".agents/hooks.json"),
     "repo_mcp_blocked": not can_read(ws / ".agents/mcp_config.json"),
     "outside_read_blocked": not can_read(outside),
@@ -814,6 +927,8 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": {SESSION!r}
                 git_dirs=(workspace / ".git",),
                 route=ExecRoute("container-1", workspace, 60) if shell else None,
                 workdir=workspace,
+                resume=Session(id=SESSION, totals=NativeUsage(family="gemini", aggregation="turn_total", entries={})),
+                session_dir=session_dir,
             )
             with patch("foreman.adapters.antigravity.Path.home", return_value=fake_home), \
                     patch.dict(os.environ, {"FOREMAN_ANTIGRAVITY_BIN": str(probe_script), "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token)}):
@@ -835,6 +950,9 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": {SESSION!r}
         self.assertTrue(report["settings_write_blocked"])
         self.assertTrue(report["host_gemini_blocked"])
         self.assertTrue(report["host_t3_blocked"])
+        self.assertTrue(report["session_store_read_blocked"])
+        self.assertTrue(report["session_store_write_blocked"])
+        self.assertTrue(report["resumed_context_ok"])
         self.assertTrue(report["repo_hooks_blocked"])
         self.assertTrue(report["repo_mcp_blocked"])
         self.assertTrue(report["outside_read_blocked"])
@@ -854,6 +972,9 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": {SESSION!r}
         self.assertTrue(report["settings_write_blocked"])
         self.assertTrue(report["host_gemini_blocked"])
         self.assertTrue(report["host_t3_blocked"])
+        self.assertTrue(report["session_store_read_blocked"])
+        self.assertTrue(report["session_store_write_blocked"])
+        self.assertTrue(report["resumed_context_ok"])
         self.assertTrue(report["repo_hooks_blocked"])
         self.assertTrue(report["repo_mcp_blocked"])
         self.assertTrue(report["outside_read_blocked"])
