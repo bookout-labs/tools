@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from itertools import chain
 import json
+import logging
 import re
 import subprocess
 from time import sleep
@@ -27,6 +28,7 @@ if TYPE_CHECKING:
 from foreman.workspace import WorkspaceError, WorktreeInspectionFailed, commit_sha
 
 BOT_LOGIN = "bookout-labs-foreman[bot]"
+ISSUE_BODY_LIMIT = 65_536  # GitHub's limit for both issue bodies and comments.
 MERGE_HOLD_VARIABLE = "FOREMAN_MERGE_HOLD"
 # A Ready label event starts an issue run, so Spec releases the children it files by adding it.
 READY_LABEL = "Ready"
@@ -34,6 +36,7 @@ READY_LABEL = "Ready"
 DOING_LABEL, NEEDS_ANSWER_LABEL, STOPPED_LABEL, DONE_LABEL = "Doing", "Needs answer", "Stopped", "Done"
 # Foreman's one comment on a pull request it closes.
 CLOSE_MARKER = "<!-- foreman close -->"
+_PLAN_MARKER = "<!-- foreman plan -->"
 RUN_LABELS: dict[str, str] = {READY_LABEL: "0e8a16", DOING_LABEL: "1d76db", NEEDS_ANSWER_LABEL: "d93f0b", STOPPED_LABEL: "b60205", DONE_LABEL: "5319e7"}
 
 
@@ -552,6 +555,20 @@ def marked(content: str, marker: str) -> str:
     return "\n\n".join(part for part in (content, marker) if part)
 
 
+def post_plan_comment(forge: Forge, repo: str, issue: int, text: str, chart: str) -> None:
+    body = marked(chart, text)
+    if len(status_body(body, (), _PLAN_MARKER)) > ISSUE_BODY_LIMIT:
+        if not chart or len(status_body(chart, (), _PLAN_MARKER)) > ISSUE_BODY_LIMIT:
+            logging.getLogger(__name__).warning("Foreman plan for issue #%d exceeds GitHub's comment limit.", issue)
+            return
+        body = chart
+    try:
+        existing = next(iter(owned_comments(forge, repo, issue, _PLAN_MARKER)), None)
+        forge.comment_issue(repo, issue, body, marker=_PLAN_MARKER, existing=existing)
+    except ForgeError:
+        logging.getLogger(__name__).warning("GitHub could not confirm the Foreman plan comment for issue #%d.", issue)
+
+
 BATCH_CHILD = "<!-- foreman batch child -->"
 
 
@@ -560,7 +577,24 @@ def is_batch_child(author: object, body: object) -> bool:
             and isinstance(body, str) and BATCH_CHILD in body.splitlines())
 
 
+_STATECHART = re.compile(
+    r"\r?\n\r?\n(```mermaid[ \t]*\r?\nstateDiagram-v2[ \t]*\r?\n(?:(?!^```)[^\n]*\n)*^```[ \t]*)\Z",
+    re.MULTILINE,
+)
+
+
+def split_slice_statechart(child: StoredSlice) -> tuple[StoredSlice, str]:
+    """Take the display-only chart from the final criterion without changing the checked slice."""
+    criterion = child.criteria[-1]
+    chart = _STATECHART.search(criterion.text) if child.stateful else None
+    if chart is None:
+        return child, ""
+    text = criterion.text[:chart.start()].rstrip()
+    return child.model_copy(update={"criteria": [*child.criteria[:-1], criterion.model_copy(update={"text": text})]}), redact(chart[1])
+
+
 def render_slice_body(prose: str, child: StoredSlice) -> str:
+    child, chart = split_slice_statechart(child)
     child = redact_slice(child)
     criteria = "\n".join(f"{number}. {criterion.text} Proof: {criterion.proof.kind}"
                          + (f", not drivable: {criterion.proof.not_drivable}" if criterion.proof.kind == "drive" and criterion.proof.not_drivable else ".")
@@ -571,12 +605,18 @@ def render_slice_body(prose: str, child: StoredSlice) -> str:
     stored = child.model_dump(exclude_unset=True)
     if child.work_kind is not None:
         stored["work_kind"] = child.work_kind
-    return (
-        (f"{prose}\n\n" if prose else "")
-        + f"Acceptance criteria:\n{criteria}\n\nNon-goals:\n{non_goals}\n\nRemoved or renamed tests:\n{removed}"
-        + f"\n\nDependencies:\n{dependencies}"
-        + f"\n\n```json\n{json.dumps(stored, indent=2)}\n```"
-    )
+    summary = (f"Acceptance criteria:\n{criteria}\n\nNon-goals:\n{non_goals}\n\nRemoved or renamed tests:\n{removed}"
+               f"\n\nDependencies:\n{dependencies}")
+    record = f"```json\n{json.dumps(stored, indent=2)}\n```"
+    body = marked(marked(prose, summary), record)
+    if chart:
+        if len(body) + len(chart) + 2 <= ISSUE_BODY_LIMIT:
+            return marked(chart, body)
+        # The JSON is the child contract. Drop its duplicate summary before moving the chart to a comment.
+        body = marked(prose, f"```json\n{json.dumps(stored, separators=(',', ':'))}\n```")
+        if len(body) + len(chart) + 2 <= ISSUE_BODY_LIMIT:
+            return marked(chart, body)
+    return body
 
 
 class SmokeActor(BaseModel, strict=True):

@@ -2150,6 +2150,11 @@ Include the literal, fixture values and boundaries that distinguish the required
 wrong result. Prove a criterion the base already meets, as in a refactor or a perf change, by
 drive. Mark a drive criterion that cannot be driven, with the reason.
 
+For each `stateful: true` slice, append a compact, fenced `mermaid` `stateDiagram-v2` block
+to the last criterion&#x27;s text after a blank line, using user-visible labels like &quot;Paying&quot; and
+&quot;tap Pay&quot; and one `%% never` line per rule the slice must keep. Omit charts for
+`stateful: false` slices. The chart is for reading on GitHub and needs no approval or wait.
+
 Every slice acceptance criterion must be provable before merge at the candidate revision.
 Keep the post-merge `production_check` out of slice acceptance criteria. Foreman runs the
 contract&#x27;s `production_check` itself after merge.

@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from foreman.adapters import Outcome
 from foreman.config import ModelSpec, NodeConfig, load_config
 from foreman.delivery import LiveRun, DEFAULT_TOKEN_CAP, compile_delivery, run_delivery
-from foreman.github import render_slice_body
+from foreman.github import ForgeError, render_slice_body
 from foreman.runner import checkpoint_state, run_live_delivery
 from foreman.stage_output import load_stored_slice as _load_slice
 from foreman.stage_output import CandidateSlice, SliceProvenance, SpecAuthor, SpecCandidate, StoredSlice, SpecOutput
@@ -62,6 +62,89 @@ class CandidateTests(unittest.TestCase):
             slices=[CandidateSlice.model_validate(SLICE)], spec="Save with a unique ID.", work_kind="feature",
             author=SpecAuthor(stage="spec", model="gpt-test", family="gpt"),
         )
+
+    def test_spec_publishes_statecharts_in_the_plan_comment_and_child_issue(self):
+        chart = (
+            '```mermaid\nstateDiagram-v2\n'
+            '    state "Ready to pay" as Ready\n'
+            '    [*] --> Ready\n'
+            '    Ready --> Paying: tap Pay\n'
+            '    Paying --> Paid: balance > 0 & approved\n'
+            '    %% never charge twice\n'
+            '    %% never show Paid before approval\n'
+            '```'
+        )
+        proof = {"kind": "drive", "not_drivable": None}
+        stateful = {**WORKER_SLICE, "criteria": [{"text": f"Show payment progress.\n\n{chart}", "proof": proof}]}
+        stateless = {**WORKER_SLICE, "title": "Rename button", "files": ["button.py"], "stateful": False,
+                     "criteria": [{"text": "The button says Pay.", "proof": proof}]}
+        summary = "Show payment progress in the checkout."
+        repo = "org/repo"
+        for slices in ([stateful], [stateless], [stateful, stateless]):
+            with self.subTest(slices=[item["title"] for item in slices]):
+                commands = []
+                result = run_delivery(ScriptHandler(spec=summary, slices=slices), repo=repo, request=summary, commands=commands)
+                self.assertEqual(result["stop"], "merge_pending", result.get("halt_detail"))
+                if len(slices) == 1:
+                    bodies = [json.loads(command[2])["body"] for command in commands
+                              if command[:2] == ["POST", f"/repos/{repo}/issues/0/comments"]]
+                    self.assertEqual(len(bodies), 1)
+                    self.assertIn(summary, bodies[0])
+                else:
+                    issues = [json.loads(command[2]) for command in commands if command[:2] == ["POST", f"/repos/{repo}/issues"]]
+                    by_title = {item["title"]: item["body"] for item in issues}
+                    bodies = [by_title[item["title"]] for item in slices]
+                    self.assertEqual(_load_slice(bodies[0]).criteria[0].text, "Show payment progress.")
+                for item, body in zip(slices, bodies, strict=True):
+                    if item["stateful"]:
+                        self.assertIn(f"\n\n{chart}\n\n", f"\n\n{body}\n\n")
+                    else:
+                        self.assertNotIn("```mermaid", body)
+
+    def test_spec_keeps_filing_children_when_the_statechart_does_not_fit(self):
+        chart = "```mermaid\nstateDiagram-v2\n    Ready --> Paying: tap Pay\n    %% never " + "charge twice. " * 1300 + "\n```"
+        proof = {"kind": "drive", "not_drivable": None}
+        non_goal = "Keep the existing receipt layout. " * 1500
+        stateful = {**WORKER_SLICE, "non_goals": [non_goal.strip()],
+                    "criteria": [{"text": f"Show payment progress.\n\n{chart}", "proof": proof}]}
+        stateless = {**WORKER_SLICE, "title": "Rename button", "files": ["button.py"], "stateful": False,
+                     "criteria": [{"text": "The button says Pay.", "proof": proof}]}
+        repo = "org/repo"
+        comment_issue = DryRun.comment_issue
+
+        def reject_chart(forge, repo, number, text, **kwargs):
+            if text.startswith(chart):
+                raise ForgeError("Injected write failure.")
+            return comment_issue(forge, repo, number, text, **kwargs)
+
+        for rejected in (False, True):
+            with self.subTest(rejected=rejected):
+                commands = []
+                run = partial(run_delivery, ScriptHandler(slices=[stateful, stateless]), repo=repo,
+                              request="Show payment progress", commands=commands)
+                if rejected:
+                    with patch.object(DryRun, "comment_issue", reject_chart), self.assertLogs("foreman.github", level="WARNING") as log:
+                        result = run()
+                    self.assertIn("could not confirm the Foreman plan comment for issue #1", log.output[0])
+                else:
+                    result = run()
+                self.assertEqual(result["stop"], "merge_pending", result.get("halt_detail"))
+                issues = [json.loads(command[2]) for command in commands if command[:2] == ["POST", f"/repos/{repo}/issues"]]
+                self.assertEqual(len(issues), 2)
+                body = next(item["body"] for item in issues if item["title"] == stateful["title"])
+                self.assertLessEqual(len(body), 65_536)
+                self.assertNotIn("```mermaid", body)
+                record = _load_slice(body)
+                self.assertEqual(record.non_goals, stateful["non_goals"])
+                self.assertEqual(record.criteria[0].text, "Show payment progress.")
+                comments = [json.loads(command[2])["body"] for command in commands
+                            if command[:2] == ["POST", f"/repos/{repo}/issues/1/comments"]
+                            and "foreman plan" in command[2]]
+                if rejected:
+                    self.assertEqual(comments, [])
+                else:
+                    self.assertEqual(len(comments), 1)
+                    self.assertTrue(comments[0].startswith(f"{chart}\n\n"))
 
     def test_grounded_question_contract_and_checkpoint(self):
         from foreman.dispatch import InvalidOutput
