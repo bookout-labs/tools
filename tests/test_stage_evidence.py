@@ -76,6 +76,8 @@ class StageEvidenceTest(unittest.TestCase):
                 evidence = json.loads(compact.split("\n\nDelivery state:\n", 1)[1])
                 expected = json.loads(original.split("\n\nDelivery state:\n", 1)[1])
                 self.assertEqual(expand_references(evidence), expected)
+                if stage == "implement":
+                    self.assertEqual(evidence["review"]["findings"], expected["review"]["findings"])
                 self.assertEqual(compact.count(state["review"].review_findings[0]["findings"][0]["evidence"]), 1)
                 self.assertIn(state["review"].review_findings[0]["reviewed_head"], compact)
                 self.assertIn(state["review"].reviewed_head, compact)

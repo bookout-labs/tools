@@ -359,27 +359,27 @@ def accept_review(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
     return update
 
 
-def compact_evidence(fields: dict[str, object], root: str) -> dict[str, object]:
+def compact_evidence(fields: dict[str, object], root: str, *, inline: str | None = None) -> dict[str, object]:
     """Keep the first copy of substantial, exactly equal evidence in the prompt."""
     first: dict[str, str] = {}
 
-    def visit(value: object, path: str) -> object:
+    def visit(value: object, path: str, inline_value: bool) -> object:
         if isinstance(value, str) or is_dict(value) or is_list(value):
             encoded = json.dumps(value, sort_keys=True)
             # Keep identifiers, revisions and other short values inline.
             if len(encoded) >= 80:
                 origin = first.setdefault(encoded, path)
                 reference = {"$ref": origin}
-                if origin != path and len(json.dumps(reference)) < len(encoded):
+                if not inline_value and origin != path and len(json.dumps(reference)) < len(encoded):
                     return reference
         if is_dict(value):
-            return {key: visit(item, f"{path}/{str(key).replace('~', '~0').replace('/', '~1')}")
+            return {key: visit(item, f"{path}/{str(key).replace('~', '~0').replace('/', '~1')}", inline_value)
                     for key, item in value.items()}
         if is_list(value):
-            return [visit(item, f"{path}/{index}") for index, item in enumerate(value)]
+            return [visit(item, f"{path}/{index}", inline_value) for index, item in enumerate(value)]
         return value
 
-    return {key: visit(value, f"{root}/{key}") for key, value in fields.items()}
+    return {key: visit(value, f"{root}/{key}", key == inline) for key, value in fields.items()}
 
 
 class PromptPlan(PlanState, frozen=True):
@@ -391,7 +391,10 @@ class PromptPlan(PlanState, frozen=True):
 class PromptReview(ReviewState, frozen=True):
     @model_serializer(mode="wrap")
     def prompt_dump(self, serialize: SerializerFunctionWrapHandler) -> dict[str, object]:
-        return compact_evidence(serialize(self), "#/review")
+        fields: dict[str, object] = serialize(self)
+        if "findings" in fields:
+            fields = {"findings": fields["findings"], **fields}
+        return compact_evidence(fields, "#/review", inline="findings")
 
 
 def implement_preparation(state: "DeliveryState", workspace: Workspace, forge: Forge) -> Preparation:
