@@ -3,6 +3,7 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from itertools import pairwise
 import json
 from pathlib import Path
 import shutil
@@ -224,7 +225,7 @@ const requireFromAdapter = createRequire(require.resolve('@axe-core/playwright')
 const axe = requireFromAdapter('axe-core');
 const { chromium } = require('playwright');
 const { AxeBuilder } = require('@axe-core/playwright');
-const [urls, tags] = process.argv.slice(1).map(arg => JSON.parse(arg));
+const [urls, tags, allowRedirects] = process.argv.slice(1).map(arg => JSON.parse(arg));
 (async () => {
   const knownTags = new Set(axe.getRules().flatMap(rule => rule.tags));
   const unknownTags = tags.filter(tag => !knownTags.has(tag));
@@ -237,9 +238,14 @@ const [urls, tags] = process.argv.slice(1).map(arg => JSON.parse(arg));
       try {
         const page = await context.newPage();
         const response = await page.goto(url);
+        const final_url = page.url();
+        if (!allowRedirects && new URL(url).href !== new URL(final_url).href) {
+          report.push({ url, final_url, violations: null });
+          continue;
+        }
         if (!response?.ok()) throw new Error(`Navigation to ${url} returned ${response?.status()}`);
         const { violations } = await new AxeBuilder({ page }).withTags(tags).analyze();
-        report.push({ url, violations });
+        report.push({ url, final_url, violations });
       } finally {
         await context.close();
       }
@@ -270,7 +276,8 @@ class _AxePage(BaseModel):
     model_config = ConfigDict(strict=True)
 
     url: str
-    violations: tuple[_AxeViolation, ...]
+    final_url: str
+    violations: tuple[_AxeViolation, ...] | None
 
 
 _AXE_REPORT = TypeAdapter(tuple[_AxePage, ...])
@@ -279,9 +286,9 @@ _NODE_PACKAGES = TypeAdapter(dict[str, str | None])
 
 def run_axe(
     targets: Sequence[str], *, cwd: Path, base_url: str = "", tags: Sequence[str] = DEFAULT_WCAG_TAGS,
-    run: Runner = _run, lookup: Lookup = shutil.which,
+    allow_redirects: bool = False, run: Runner = _run, lookup: Lookup = shutil.which,
 ) -> ProofHelperResult:
-    """Audit HTTP URLs or routes relative to base_url in the checkout's Playwright Chromium."""
+    """Audit HTTP URLs or relative routes in Playwright, rejecting redirects by default."""
     spec = PINNED_PROOF_HELPERS["axe_core"]
     try:
         node = _executable(spec, lookup)
@@ -299,15 +306,22 @@ def run_axe(
             url.scheme not in ("http", "https") or not url.hostname for url in map(urlsplit, urls)
         ):
             return ProofHelperResult(HelperStatus.ERROR, message="Provide HTTP(S) audit URLs and at least one WCAG tag.")
-        audit = run((node, "--eval", _AXE_AUDIT, "--", json.dumps(urls), json.dumps(tuple(tags))), cwd)
+        audit = run((node, "--eval", _AXE_AUDIT, "--", json.dumps(urls), json.dumps(tuple(tags)),
+                     json.dumps(allow_redirects)), cwd)
         if audit.returncode:
             return ProofHelperResult(HelperStatus.ERROR, message=f"Playwright axe audit failed. {_diagnostic(audit)}")
         pages = _AXE_REPORT.validate_json(audit.stdout)
         if tuple(page.url for page in pages) != urls:
             return ProofHelperResult(HelperStatus.ERROR, message="Playwright axe report does not cover the requested URLs.")
-        findings = tuple(ProofFinding(violation.id, page.url, violation.help, violation.impact, violation.nodes)
-                         for page in pages for violation in page.violations)
-        return ProofHelperResult(HelperStatus.FAILED if findings else HelperStatus.PASSED, findings)
+        findings: list[ProofFinding] = []
+        for page in pages:
+            if page.violations is None:
+                findings.append(ProofFinding("unexpected_redirect", page.url,
+                                             f"Unexpected redirect from {page.url} to {page.final_url}."))
+            else:
+                findings.extend(ProofFinding(violation.id, page.final_url, violation.help,
+                                             violation.impact, violation.nodes) for violation in page.violations)
+        return ProofHelperResult(HelperStatus.FAILED if findings else HelperStatus.PASSED, tuple(findings))
     except _Stop as exc:
         return ProofHelperResult(exc.status, message=str(exc))
     except (KeyError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
@@ -343,6 +357,15 @@ def run_ast_grep(
         if preview.returncode != (0 if matches else 1):
             return RewriteResult(HelperStatus.ERROR, message=f"ast-grep preview exit disagrees with its report. {_diagnostic(preview)}")
         if apply and matches:
+            for first, second in pairwise(matches):
+                first_span, second_span = first.range.byte_offset, second.range.byte_offset
+                if first.file == second.file and second_span.start < first_span.end:
+                    return RewriteResult(HelperStatus.FAILED, matches, message=(
+                        f"ast-grep matches overlap in {first.file}: "
+                        f"{first.text!r} at bytes [{first_span.start}, {first_span.end}) and "
+                        f"{second.text!r} at bytes [{second_span.start}, {second_span.end}). "
+                        "Apply the rewrite in separate passes or narrow the pattern."
+                    ))
             # ast-grep selects its JSON printer before the printer that writes files.
             update = run((*command, "--update-all", *targets), cwd)
             if update.returncode or _ast_grep_errors(update):

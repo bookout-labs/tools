@@ -69,8 +69,10 @@ class ProofHelperTests(unittest.TestCase):
     def _schemathesis(self, tools: FakeTools, schema: str | Path = Path(_SCHEMA), *, lookup=_lookup):
         return run_schemathesis(schema, _BASE_URL, cwd=self.cwd, run=tools.run, lookup=lookup)
 
-    def _axe(self, tools: FakeTools, *targets: str, tags=DEFAULT_WCAG_TAGS, lookup=_lookup):
-        return run_axe(targets, base_url=_BASE_URL, cwd=self.cwd, tags=tags, run=tools.run, lookup=lookup)
+    def _axe(self, tools: FakeTools, *targets: str, tags=DEFAULT_WCAG_TAGS, lookup=_lookup,
+             allow_redirects: bool = False):
+        return run_axe(targets, base_url=_BASE_URL, cwd=self.cwd, tags=tags, run=tools.run, lookup=lookup,
+                       allow_redirects=allow_redirects)
 
     def _rewrite(self, tools: FakeTools, *, apply: bool = False, lookup=_lookup, rewrite: str = "new($A)"):
         return run_ast_grep("old($A)", rewrite, "python", (Path("src"), "-extra.py"),
@@ -192,16 +194,41 @@ class ProofHelperTests(unittest.TestCase):
 
     def test_axe_passes_after_all_routes_are_audited(self) -> None:
         urls = [_BASE_URL + "/about", "https://example.net/"]
-        report = json.dumps([{"url": url, "violations": []} for url in urls])
+        report = json.dumps([{"url": url, "final_url": url, "violations": []} for url in urls])
         tools = FakeTools(self.cwd, _packages(), (0, report, ""))
         result = self._axe(tools, "/about", "https://example.net/", tags=("wcag22aa",))
 
         self.assertEqual((result.status, result.findings), (HelperStatus.PASSED, ()))
-        node, flag, script, separator, urls_arg, tags_arg = tools.commands[1]
+        node, flag, script, separator, urls_arg, tags_arg, redirects_arg = tools.commands[1]
         self.assertEqual((node, flag, separator), ("/tools/node", "--eval", "--"))
         self.assertIn("new AxeBuilder({ page }).withTags(tags).analyze()", script)
         self.assertEqual(json.loads(urls_arg), urls)
         self.assertEqual(json.loads(tags_arg), ["wcag22aa"])
+        self.assertFalse(json.loads(redirects_arg))
+
+    def test_axe_reports_dashboard_redirecting_to_login(self) -> None:
+        dashboard, login = _BASE_URL + "/dashboard", _BASE_URL + "/login"
+        report = json.dumps([{"url": dashboard, "final_url": login, "violations": None}])
+        tools = FakeTools(self.cwd, _packages(), (0, report, ""))
+        result = self._axe(tools, "/dashboard")
+
+        self.assertEqual(result.status, HelperStatus.FAILED)
+        finding, = result.findings
+        self.assertEqual((finding.rule, finding.location), ("unexpected_redirect", dashboard))
+        self.assertIn(dashboard, finding.message)
+        self.assertIn(login, finding.message)
+
+    def test_axe_reports_violations_at_an_allowed_redirect_destination(self) -> None:
+        dashboard, login = _BASE_URL + "/dashboard", _BASE_URL + "/login"
+        violations = [{"id": "label", "impact": None, "help": "Inputs must have labels", "nodes": []}]
+        report = json.dumps([{"url": dashboard, "final_url": login, "violations": violations}])
+        tools = FakeTools(self.cwd, _packages(), (0, report, ""))
+        result = self._axe(tools, "/dashboard", allow_redirects=True)
+
+        self.assertEqual(result.status, HelperStatus.FAILED)
+        finding, = result.findings
+        self.assertEqual((finding.rule, finding.location), ("label", login))
+        self.assertTrue(json.loads(tools.commands[1][-1]))
 
     def test_axe_reports_violations_with_nodes(self) -> None:
         violations = [
@@ -209,7 +236,7 @@ class ProofHelperTests(unittest.TestCase):
              "nodes": [{"target": ["#frame", ["#host", "img"]], "html": "<img>"}]},
             {"id": "label", "impact": None, "help": "Inputs must have labels", "nodes": []},
         ]
-        report = json.dumps([{"url": _BASE_URL + "/", "violations": violations}])
+        report = json.dumps([{"url": _BASE_URL + "/", "final_url": _BASE_URL + "/", "violations": violations}])
         tools = FakeTools(self.cwd, _packages(), (0, report, ""))
         result = self._axe(tools, "/")
 
@@ -226,7 +253,7 @@ class ProofHelperTests(unittest.TestCase):
             ((1, "", "Unknown axe tags: wcagtypo"), "Unknown axe tags"),
             ((0, "not JSON", ""), "Invalid JSON"),
             ((0, "[]", ""), "does not cover"),
-            ((0, json.dumps([{"url": _BASE_URL + "/"}]), ""), "violations"),
+            ((0, json.dumps([{"url": _BASE_URL + "/", "final_url": _BASE_URL + "/"}]), ""), "violations"),
         ):
             with self.subTest(response=response):
                 tools = FakeTools(self.cwd, _packages(), response)
@@ -282,6 +309,30 @@ class ProofHelperTests(unittest.TestCase):
         tools = FakeTools(self.cwd, (0, "ast-grep 0.40.5", ""), (1, "[]", ""))
         result = self._rewrite(tools, apply=True)
         self.assertEqual((result.status, result.matches, result.applied), (HelperStatus.PASSED, (), False))
+        self.assertEqual(len(tools.commands), 2)
+
+    def test_ast_grep_rejects_nested_matches_before_writing(self) -> None:
+        outer = _AST_MATCH | {
+            "text": "old(old(1))", "replacement": "new(old(1))",
+            "range": {"byteOffset": {"start": 0, "end": 11}, "start": {"line": 0, "column": 0},
+                      "end": {"line": 0, "column": 11}},
+            "replacementOffsets": {"start": 0, "end": 11},
+        }
+        inner = _AST_MATCH | {
+            "range": {"byteOffset": {"start": 4, "end": 10}, "start": {"line": 0, "column": 4},
+                      "end": {"line": 0, "column": 10}},
+            "replacementOffsets": {"start": 4, "end": 10},
+        }
+        preview = (0, json.dumps([inner, outer]), "")
+        result = self._rewrite(FakeTools(self.cwd, (0, "ast-grep 0.40.5", ""), preview))
+        self.assertEqual((result.status, result.applied), (HelperStatus.PASSED, False))
+
+        tools = FakeTools(self.cwd, (0, "ast-grep 0.40.5", ""), preview)
+        result = self._rewrite(tools, apply=True)
+        self.assertEqual((result.status, result.applied), (HelperStatus.FAILED, False))
+        self.assertEqual([match.text for match in result.matches], ["old(old(1))", "old(1)"])
+        for detail in ("src/code.py", "old(old(1))", "old(1)", "overlap"):
+            self.assertIn(detail, result.message)
         self.assertEqual(len(tools.commands), 2)
 
     def test_ast_grep_rejects_bad_preview_and_reports_apply_errors(self) -> None:
