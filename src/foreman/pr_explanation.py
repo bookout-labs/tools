@@ -2,7 +2,6 @@
 
 from collections.abc import Iterable
 from functools import partial
-from html import escape
 import json
 import re
 import shlex
@@ -47,9 +46,76 @@ def replace_section(body: str, section: str) -> str:
     return f"{body.rstrip()}\n\n{section}"
 
 
+_OPEN_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_CLOSE_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
+_BLANK_LINE = re.compile(r"(\n(?:[ \t]*\n)+)")
+_BACKTICKS = re.compile(r"`+")
+_PROSE_TOKEN = re.compile(r"(?:https?://|\]\()[^\s<>()]*(?:\([^\s<>()]*\)[^\s<>()]*)*|#(?=\d)|[<>]")
+_PROSE_ESCAPES = {"#": "&#35;", "<": "&lt;", ">": "&gt;"}
+_ESCAPED_START = START.replace("<", "&lt;").replace(">", "&gt;")
+_ESCAPED_END = END.replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _escape_prose_text(text: str) -> str:
+    return _PROSE_TOKEN.sub(lambda match: _PROSE_ESCAPES.get(match.group(), match.group()), text)
+
+
+def _format_prose(block: str) -> str:
+    out: list[str] = []
+    for index, part in enumerate(_BLANK_LINE.split(block)):
+        if index % 2:
+            out.append(part)
+            continue
+        cursor = pos = 0
+        while pos < len(part):
+            if part[pos] == "\\" and pos + 1 < len(part) and part[pos + 1] in "\\`":
+                pos += 2
+                continue
+            if part[pos] != "`":
+                pos += 1
+                continue
+            opened = _BACKTICKS.match(part, pos)
+            assert opened is not None
+            close = next(
+                (m.end() for m in _BACKTICKS.finditer(part, opened.end()) if m.end() - m.start() == opened.end() - pos),
+                -1,
+            )
+            if close == -1:
+                pos = opened.end()
+                continue
+            out.extend((_escape_prose_text(part[cursor:pos]), part[pos:close]))
+            cursor = pos = close
+        out.append(_escape_prose_text(part[cursor:]))
+    return "".join(out)
+
+
 def prose(text: str, *, allow_shas: Iterable[str] = ()) -> str:
     # Closing references and the managed markers belong to Foreman.
-    return escape(redact(text.strip(), allow_shas=allow_shas), quote=False).replace("#", "&#35;")
+    redacted = redact(text.strip(), allow_shas=allow_shas).replace("\r\n", "\n")
+    if not redacted:
+        return ""
+    output: list[str] = []
+    prose_lines: list[str] = []
+    fence: tuple[str, int] | None = None
+    for line in redacted.split("\n"):
+        if fence is not None:
+            output.append(line)
+            close = _CLOSE_FENCE.match(line)
+            if close and close.group(1)[0] == fence[0] and len(close.group(1)) >= fence[1]:
+                fence = None
+            continue
+        opening = _OPEN_FENCE.match(line)
+        if opening and not (opening.group(1)[0] == "`" and "`" in opening.group(2)):
+            if prose_lines:
+                output.append(_format_prose("\n".join(prose_lines)))
+                prose_lines.clear()
+            output.append(line)
+            fence = (opening.group(1)[0], len(opening.group(1)))
+            continue
+        prose_lines.append(line)
+    if prose_lines:
+        output.append(_format_prose("\n".join(prose_lines)))
+    return "\n".join(output).replace(START, _ESCAPED_START).replace(END, _ESCAPED_END)
 
 
 def _implementation_sections(text: str) -> dict[str, str]:
