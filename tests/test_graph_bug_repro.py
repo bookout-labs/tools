@@ -21,6 +21,7 @@ from foreman.github import ForgeError
 from foreman.graphs import GraphLoadError, load_graph
 from foreman.graphs.bug_repro import command
 from foreman.graphs.runtime import Invocation, SharedResult
+from foreman.stage_output import load_stored_slice
 from foreman.workspace import LiveWorkspace
 
 
@@ -100,6 +101,7 @@ class BugReproTest(unittest.TestCase):
         self.validate_origin = self.enterContext(patch.object(LiveWorkspace, "validate_origin"))
         self.enterContext(patch.object(LiveWorkspace, "pin_base", autospec=True, side_effect=pin))
         self.default_branch = self.enterContext(patch("foreman.graphs.bug_repro.LiveForge.default_branch", return_value="main"))
+        self.ensure_label = self.enterContext(patch("foreman.graphs.bug_repro.LiveForge.ensure_label"))
         self.create_issue = self.enterContext(patch("foreman.graphs.bug_repro.LiveForge.create_issue", return_value=24))
         self.prompts: list[str] = []
         self.source = self.draft_source(FAILS)
@@ -152,11 +154,17 @@ class BugReproTest(unittest.TestCase):
         issue = result.evidence["issue"]
         assert isinstance(issue, dict)
         body = str(issue["body"])
+        stored = load_stored_slice(body)
+        self.assertEqual(stored.title, issue["title"])
+        self.assertEqual(stored.work_kind, "bug_fix")
+        self.assertEqual(stored.files, [TEST_PATH])
+        self.assertEqual([criterion.proof.kind for criterion in stored.criteria], ["test"])
         self.assertIn(TEST_PATH, body)
         self.assertIn(FAILS, body)
         self.assertIn(self.base, body)
         self.assertNotIn("issue_number", result.evidence)
         self.assertFalse((self.repo / TEST_PATH).exists())
+        self.ensure_label.assert_not_called()
         self.create_issue.assert_not_called()
 
     def test_scrub_precedes_all_worker_calls_and_publication_and_checkpointing(self) -> None:
@@ -167,9 +175,10 @@ class BugReproTest(unittest.TestCase):
         self.assertIn(REPORT, self.prompts[0])
         self.assertIn("[redacted:GitHub Token]", self.prompts[0])
         self.assertNotIn(TOKEN, self.prompts[0])
+        self.ensure_label.assert_called_once_with("Example/Cart", "slice", "ededed")
         self.create_issue.assert_called_once()
         repo, title, body, labels = self.create_issue.call_args.args
-        self.assertEqual((repo, title, labels), ("Example/Cart", "Fix regression: Cart duplicates items", []))
+        self.assertEqual((repo, title, labels), ("Example/Cart", "Fix regression: Cart duplicates items", ["slice"]))
         self.assertIn("[redacted:GitHub Token]", body)
         self.assertNotIn(TOKEN, body)
         self.assertEqual(result.evidence["issue"], {"title": title, "body": body})

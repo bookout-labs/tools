@@ -17,9 +17,10 @@ from foreman.config import ConfigError, load_config
 from foreman.container import ContainerUnavailable
 from foreman.contract import CONTRACT_PATH, ContractError, RelativePath, parse_contract, protected
 from foreman.doctor import NotReady, pin_related
-from foreman.github import ForgeError, LiveForge, reread_git
+from foreman.github import ForgeError, LiveForge, render_slice_body, reread_git
 from foreman.graphs.runtime import Invocation, SharedAttempt, SharedResult, SharedStatus, open_checkpoint
 from foreman.redaction import redact, register_public_shas
+from foreman.stage_output import Criterion, StoredSlice, TestProof
 from foreman.state import state_home
 from foreman.worker import CliWorker
 from foreman.workspace import LiveWorkspace, WorkspaceError
@@ -172,22 +173,36 @@ def prepare_slice_issue(state: ReproState, runtime: Runtime[ReproContext]) -> Re
     draft = state["draft"]
     base = state["base"]
     title = f"Fix regression: {' '.join(draft['summary'].split())}"
-    body = (
+    item = StoredSlice(
+        title=title,
+        work_kind="bug_fix",
+        criteria=[Criterion(text=f"The regression test in `{draft['path']}` passes in the repository check.",
+                            proof=TestProof(kind="test"))],
+        non_goals=[],
+        removed_tests=[],
+        files=[draft["path"]],
+    )
+    prose = (
         "## Goal\n\nFix the regression described below. The repository check should pass with this test in place.\n\n"
         f"## Reproduction\n\nThe repository check reported one new failing test on `{base}`.\n\n"
         f"Add `{draft['path']}` with the following content.\n\n{_code_block(draft['source'])}\n\n"
         f"JUnit test ID\n\n{_code_block(state['test_id'][:1000])}\n\n"
         "## Scrubbed report\n\n"
     )
+    details = render_slice_body("", item)
     report = _code_block(state["report"])
-    room = 60_000 - len(body)
-    body += report if len(report) <= room else report[:room].rstrip() + "\n\n[report truncated]"
+    room = 60_000 - len(prose) - len(details) - 2
+    if len(report) > room:
+        suffix = "\n\n[report truncated]"
+        report = report[:room - len(suffix)].rstrip() + suffix
+    body = f"{prose}{report}\n\n{details}"
     issue: dict[str, JsonValue] = {"title": title, "body": body}
     evidence: dict[str, JsonValue] = {"base": base, "test_id": state["test_id"], "issue": issue}
     if invocation.publish:
         try:
+            context.forge.ensure_label(invocation.repo, "slice", "ededed")
             evidence["issue_number"] = context.forge.create_issue(
-                invocation.repo, title, body, [], marker=f"<!-- foreman-bug-repro:{invocation.run_id} -->",
+                invocation.repo, title, body, ["slice"], marker=f"<!-- foreman-bug-repro:{invocation.run_id} -->",
             )
         except ForgeError as exc:
             return {**_stop("publication_failed", redact(str(exc)), status="blocked"), "evidence": evidence}
@@ -229,7 +244,7 @@ class BugReproCommand:
                                       related=root / "related", scratch=scratch)
             context = ReproContext(report, invocation, workspace, LiveForge(), scratch)
             try:
-                state = checkpoint.invoke(_graph().compile(checkpointer=checkpoint.saver), {"run_id": invocation.run_id}, context=context)
+                state = checkpoint.invoke(_graph(), {"run_id": invocation.run_id}, context=context)
             finally:
                 workspace.remove_container()
         assert "status" in state
