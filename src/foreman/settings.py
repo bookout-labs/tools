@@ -194,6 +194,8 @@ class SettingsStore:
                     os.fsync(parent_fd)
             fd = os.open(self.directory.name, _DIRECTORY_FLAGS, dir_fd=parent_fd)
             try:
+                if not create:
+                    os.lstat(_FILENAME, dir_fd=fd)
                 info = os.fstat(fd)
                 if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
                     raise PermissionError("settings directory must be owned by this account with mode 0700")

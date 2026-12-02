@@ -14,8 +14,8 @@ from unittest.mock import Mock, patch
 from foreman.config import DEFAULT_PATH, load_config
 from foreman.github import ForgeError
 from foreman.settings import (
-    MAX_SETTINGS_BYTES, MODEL_STAGES, BudgetCaps, InvalidSettings, SettingsError, SettingsStore,
-    StaleSettings, UncertainSettingsSave, parse_settings, resolve_settings, settings_caps,
+    MAX_SETTINGS_BYTES, MODEL_STAGES, BudgetCaps, InvalidSettings, Settings, SettingsError, SettingsStore,
+    StaleSettings, StoredSettings, UncertainSettingsSave, parse_settings, resolve_settings, settings_caps,
 )
 
 
@@ -70,6 +70,22 @@ class SettingsStoreTest(unittest.TestCase):
             del os.environ["FOREMAN_MODELS"]
             self.assertEqual(resolve_settings(inherited.settings).config, load_config(DEFAULT_PATH))
 
+    def test_missing_settings_in_mode_0755_directory_inherit_orders(self):
+        self.store.directory.mkdir(parents=True)
+        self.store.directory.chmod(0o755)
+
+        stored = self.store.load()
+
+        self.assertEqual(stored, StoredSettings(Settings(version=1, active_profile=None, profiles={}), "missing"))
+        effective = resolve_settings(stored.settings)
+        self.assertEqual(effective.source, "environment")
+        self.assertEqual({n.models[0].name for n in effective.config.nodes.values()}, {"grok-inherited"})
+
+        with self.assertRaisesRegex(SettingsError, "mode 0700") as error:
+            self.store.save(encode(document()), revision=stored.revision)
+        self.assertIsInstance(error.exception.__cause__, PermissionError)
+        self.assertFalse(self.store.path.exists())
+
     def test_invalid_documents_leave_prior_bytes_intact(self):
         raw = encode(document())
         saved, _ = self.store.save(raw, revision="missing")
@@ -119,8 +135,9 @@ class SettingsStoreTest(unittest.TestCase):
     def test_privacy_and_symlinks(self):
         saved, _ = self.store.save(encode(document()), revision="missing")
         self.store.directory.chmod(0o755)
-        with self.assertRaisesRegex(SettingsError, "mode 0700"):
+        with self.assertRaisesRegex(SettingsError, "mode 0700") as error:
             self.store.load()
+        self.assertIsInstance(error.exception.__cause__, PermissionError)
         self.store.directory.chmod(0o700)
         self.store.path.chmod(0o640)
         with self.assertRaisesRegex(SettingsError, "regular, private file"):
