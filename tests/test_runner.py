@@ -27,7 +27,7 @@ import sys
 import threading
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
@@ -3850,6 +3850,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
     def test_cli_rejects_changed_answer_without_traceback(self):
         self.walk([{"triage": "needs_human", "human_question": "Which items?"}], setup=["exit 9"])
         self.walk([{"triage": "plan"}], answer="Only open", setup=["exit 9"])
+        self.github.ready_again(8)
         stderr = io.StringIO()
         with contextlib.chdir(self.cwd), contextlib.redirect_stderr(stderr):
             code = main(
@@ -3913,12 +3914,29 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
             [{"triage": "needs_human", "human_question": "Which items?"}], setup=setup,
         )
         self.assertEqual(question.get("stop"), "needs_human")
+        self.assertNotIn("Ready", self.github.load_issue("Example/Engine", 8)["labels"])
         halted = self.walk([{"triage": "plan"}], answer="Only open", setup=setup)
         self.assertEqual(halted.get("stop"), "env_unavailable")
         self.assertEqual(halted.get("human_answers"), ["Only open"])
+        self.assertIn("Stopped", self.github.load_issue("Example/Engine", 8)["labels"])
+        (self.cwd / "ready").touch()
+        before = self.checkpoint.read_bytes()
+        forge = Mock(spec=FakeGitHub, wraps=self.github)
+        worker = Mock(side_effect=AssertionError("A replay without Ready dispatched work"))
+        with contextlib.chdir(self.cwd), contextlib.redirect_stdout(io.StringIO()) as stdout:
+            code = main(
+                ["run", "delivery", "--repo", "Example/Engine", "--issue", "8", "--answer", "Only open"],
+                checkpoint=self.checkpoint, live_run=LiveRun(forge, FakeWorkspace(self.cwd, setup=setup)),
+                worker_runner=worker,
+            )
+        self.assertEqual((code, stdout.getvalue()), (0, "not requested example/engine#8\n"))
+        self.assertEqual(self.checkpoint.read_bytes(), before)
+        self.assertEqual(forge.mock_calls, [call.load_issue("Example/Engine", 8, retry=False)])
+        worker.assert_not_called()
+
+        self.github.ready_again(8)
         with self.assertRaisesRegex(AnswerError, "already answered differently"):
             self.walk([], answer="All items", setup=setup)
-        (self.cwd / "ready").touch()
         resumed = self.walk([{"implementation": "built"}, APPROVE], answer="Only open", setup=setup)
         self.assertEqual(resumed.get("stop"), "merged")
         self.assertEqual(resumed.get("human_answers"), ["Only open"])
