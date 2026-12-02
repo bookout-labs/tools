@@ -5,11 +5,20 @@ from typing import get_args
 from pydantic import Field
 
 from foreman.contracts import InvalidOutput
-from foreman.stage_output import (Contract, Finding, ReviewOutput, ReviewPass, ReviewSelection, SettledRuling,
-                                  parse_output)
+from foreman.stage_output import (
+    Contract,
+    Finding,
+    ReviewOutput,
+    ReviewPass,
+    ReviewSelection,
+    SettledRuling,
+    parse_output,
+)
 
 PASSES: tuple[ReviewPass, ...] = get_args(ReviewPass)
-PASS_LABELS = {review_pass: f"Answer pass ({review_pass}) only." for review_pass in PASSES}
+PASS_LABELS = {
+    review_pass: f"Answer pass ({review_pass}) only." for review_pass in PASSES
+}
 
 
 class ReviewRound(Contract):
@@ -17,7 +26,9 @@ class ReviewRound(Contract):
     base: str
     findings: list[Finding]
     passes: list[ReviewPass] = Field(default_factory=list[ReviewPass])
-    provenance: dict[ReviewPass, ReviewSelection] = Field(default_factory=dict[ReviewPass, ReviewSelection])
+    provenance: dict[ReviewPass, ReviewSelection] = Field(
+        default_factory=dict[ReviewPass, ReviewSelection]
+    )
 
     @property
     def complete(self) -> bool:
@@ -40,14 +51,22 @@ class ReviewHistory(Contract):
     def open_round(self, head: str, base: str) -> ReviewRound | None:
         """The round still answering its passes for this head and base, if any."""
         last = self.rounds[-1] if self.rounds else None
-        return last if last and not last.complete and (last.reviewed_head, last.base) == (head, base) else None
+        return (
+            last
+            if last
+            and not last.complete
+            and (last.reviewed_head, last.base) == (head, base)
+            else None
+        )
 
     def next_pass(self, head: str, base: str) -> ReviewPass:
         current = self.open_round(head, base)
         return PASSES[len(current.passes)] if current else PASSES[0]
 
 
-def accept(past: ReviewHistory, output: ReviewOutput, head: str, base: str) -> tuple[ReviewRound, bool]:
+def accept(
+    past: ReviewHistory, output: ReviewOutput, head: str, base: str
+) -> tuple[ReviewRound, bool]:
     """The round with this pass's findings, and whether it replaces the last round, which is unfinished and so never posted.
 
     A pass that asks a question records its findings but not the pass, so the answer resumes the same pass. A round for
@@ -56,16 +75,35 @@ def accept(past: ReviewHistory, output: ReviewOutput, head: str, base: str) -> t
     if len(ids) != len(output.findings):
         raise InvalidOutput("findings: IDs must be unique within a report")
     rulings = {ruling.id for ruling in past.settled}
-    if any(finding.ruling_id is not None and finding.ruling_id not in rulings for finding in output.findings):
+    if any(
+        finding.ruling_id is not None and finding.ruling_id not in rulings
+        for finding in output.findings
+    ):
         raise InvalidOutput("findings.ruling_id: unknown settled ruling")
     current = past.open_round(head, base)
     review_pass = past.next_pass(head, base)
-    kept = [finding for finding in current.findings if finding.review_pass != review_pass] if current else []
-    found = [Finding.model_validate({**finding.model_dump(), "review_pass": review_pass}) for finding in output.findings]
-    passes: list[ReviewPass] = [*(current.passes if current else []), *([] if output.human_question else [review_pass])]
+    kept = (
+        [finding for finding in current.findings if finding.review_pass != review_pass]
+        if current
+        else []
+    )
+    found = [
+        Finding.model_validate({**finding.model_dump(), "review_pass": review_pass})
+        for finding in output.findings
+    ]
+    passes: list[ReviewPass] = [
+        *(current.passes if current else []),
+        *([] if output.human_question else [review_pass]),
+    ]
     provenance = current.provenance if current else {}
     unfinished = bool(past.rounds) and not past.rounds[-1].complete
-    return ReviewRound(reviewed_head=head, base=base, findings=[*kept, *found], passes=passes, provenance=dict(provenance)), unfinished
+    return ReviewRound(
+        reviewed_head=head,
+        base=base,
+        findings=[*kept, *found],
+        passes=passes,
+        provenance=dict(provenance),
+    ), unfinished
 
 
 def history(raw: object) -> ReviewHistory:

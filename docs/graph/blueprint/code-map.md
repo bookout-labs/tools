@@ -6,7 +6,7 @@ Paths are relative to the Foreman repository. Planned owners may be absent at th
 
 Read target_repository issue and dependencies. Update the issue's run label and status comment. No repository edits or PR writes.
 
-Entry `src/foreman/steps/triage.py::compile_stage`. Maximum 110 physical lines in the owner module.
+Entry `src/foreman/steps/triage.py::compile_stage`. Maximum 200 physical lines in the owner module.
 
 Never create child issues, edit source.
 
@@ -23,7 +23,7 @@ Baseline files [`src/foreman/accept.py`](https://github.com/bookout-labs/tools/b
 
 Read target_checkout at the pinned base, the related repository checkouts and the admitted issue. Write one issue answer.
 
-Entry `src/foreman/steps/research.py::compile_stage`. Maximum 85 physical lines in the owner module.
+Entry `src/foreman/steps/research.py::compile_stage`. Maximum 100 physical lines in the owner module.
 
 Never edit source, file child issues.
 
@@ -40,7 +40,7 @@ Baseline files [`src/foreman/delivery.py`](https://github.com/bookout-labs/tools
 
 Read-only target_checkout at pinned base and the related repository checkouts until filing. GitHub child writes stay in target_repository.
 
-Entry `src/foreman/steps/spec.py::compile_stage`. Maximum 410 physical lines in the owner module.
+Entry `src/foreman/steps/spec.py::compile_stage`. Maximum 620 physical lines in the owner module.
 
 Never edit source, choose a replacement target repository, dictate a code edit.
 
@@ -59,7 +59,7 @@ Baseline files [`src/foreman/delivery.py`](https://github.com/bookout-labs/tools
 
 Exclusive target_checkout inside the attempt container, the related repository checkouts read-only, candidate issue, attempt parent, owned branch and matching PR. No direct base-branch writes.
 
-Entry `src/foreman/steps/implement.py::compile_stage`. Maximum 420 physical lines in the owner module.
+Entry `src/foreman/steps/implement.py::compile_stage`. Maximum 790 physical lines in the owner module.
 
 Never merge the PR, run a standalone proof gate, require a universal tool-fact record, let the builder edit accepted tests.
 
@@ -81,7 +81,7 @@ Baseline files [`src/foreman/delivery.py`](https://github.com/bookout-labs/tools
 
 Exact published PR head in the exclusive target_checkout inside the attempt container, slice acceptance, related services started from the contract, and a read-only copy of the verify skill directory from the candidate base. Use the recorded merged base when present or the run's pinned base. The verifier runs the app and edits nothing.
 
-Entry `src/foreman/steps/verify.py::compile_stage`. Maximum 160 physical lines in the owner module.
+Entry `src/foreman/steps/verify.py::compile_stage`. Maximum 260 physical lines in the owner module.
 
 Never edit implementation, approve or merge, mock a contract boundary.
 
@@ -98,7 +98,7 @@ Baseline files [`src/foreman/delivery.py`](https://github.com/bookout-labs/tools
 
 Full PR diff at current head and recorded diff base, read through one diff command, the issue text, the related repository checkouts, and the contract's check command in the attempt container. The reviewer edits nothing.
 
-Entry `src/foreman/steps/review.py::compile_stage`. Maximum 300 physical lines in the owner module.
+Entry `src/foreman/steps/review.py::compile_stage`. Maximum 410 physical lines in the owner module.
 
 Never edit implementation, submit human approval, impose tool-fact bookkeeping, keep a per-file read list.
 
@@ -117,7 +117,7 @@ Baseline files [`src/foreman/delivery.py`](https://github.com/bookout-labs/tools
 
 Exact target repository PR, branch, base, checked head, GitHub merge receipt and the contract's read-only production check.
 
-Entry `src/foreman/steps/merge.py::compile_stage`. Maximum 320 physical lines in the owner module.
+Entry `src/foreman/steps/merge.py::compile_stage`. Maximum 660 physical lines in the owner module.
 
 Never direct merge, submit human approval, infer merged from queued, release dependents before confirmation.
 
@@ -138,7 +138,7 @@ Baseline files [`src/foreman/delivery.py`](https://github.com/bookout-labs/tools
 
 Bound each paid attempt, repair one invalid answer and recover its result once.
 
-Entry `src/foreman/dispatch.py::compile_dispatch`. Maximum 290 physical lines in the owner module.
+Entry `src/foreman/dispatch.py::compile_dispatch`. Maximum 550 physical lines in the owner module.
 
 Never choose workflow routes, publish artifacts, guess usage.
 

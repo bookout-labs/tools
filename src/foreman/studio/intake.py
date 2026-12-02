@@ -41,14 +41,18 @@ class Intake:
             if candidate:
                 port = self.candidate
                 self.draining_candidate = True
-                if not self.changed.wait_for(lambda: port not in self.in_flight.values(),
-                                             SMOKE_DRAIN_TIMEOUT if timeout is None else timeout):
+                if not self.changed.wait_for(
+                    lambda: port not in self.in_flight.values(),
+                    SMOKE_DRAIN_TIMEOUT if timeout is None else timeout,
+                ):
                     raise TimeoutError("Candidate receiver drain timed out.")
             else:
                 self.held = True
                 self.changed.notify_all()
-                if not self.changed.wait_for(lambda: not self.in_flight,
-                                             SWITCH_DRAIN_TIMEOUT if timeout is None else timeout):
+                if not self.changed.wait_for(
+                    lambda: not self.in_flight,
+                    SWITCH_DRAIN_TIMEOUT if timeout is None else timeout,
+                ):
                     raise TimeoutError("Active receiver drain timed out.")
 
     def route_smoke(self, port: int | None) -> None:
@@ -77,21 +81,33 @@ class Intake:
                 print(f"{envelope.id} handoff interrupted: {exc}", flush=True)
                 self.done(envelope, settled=False)
                 continue
-            Thread(target=self.complete, args=(envelope, connection, response), daemon=True).start()
+            Thread(
+                target=self.complete, args=(envelope, connection, response), daemon=True
+            ).start()
 
     def next_delivery(self) -> tuple[Envelope, int] | None:
         if self.held:
             return None
         for envelope in self.journal.waiting():
-            if envelope.id not in self.in_flight and envelope.id not in self.interrupted:
+            if (
+                envelope.id not in self.in_flight
+                and envelope.id not in self.interrupted
+            ):
                 if (port := self.route(envelope)) is not None:
                     return envelope, port
         return None
 
-    def complete(self, envelope: Envelope, conn: http.client.HTTPConnection, response: http.client.HTTPResponse) -> None:
+    def complete(
+        self,
+        envelope: Envelope,
+        conn: http.client.HTTPConnection,
+        response: http.client.HTTPResponse,
+    ) -> None:
         try:
             with response:
-                settled = response.read().endswith(b"\n") and (response.status == 200 or 400 <= response.status < 500)
+                settled = response.read().endswith(b"\n") and (
+                    response.status == 200 or 400 <= response.status < 500
+                )
         except (OSError, http.client.HTTPException):
             settled = False
         finally:

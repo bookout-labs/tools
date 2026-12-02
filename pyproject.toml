@@ -20,10 +20,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pyright==1.1.414", "setuptools>=75"]
+dev = ["pyright==1.1.414", "ruff==0.17.6", "setuptools>=75"]
 
 [dependency-groups]
-dev = ["pyright==1.1.414", "setuptools>=75"]
+dev = ["pyright==1.1.414", "ruff==0.17.6", "setuptools>=75"]
 
 [project.scripts]
 foreman = "foreman.cli:main"
@@ -38,6 +38,10 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 foreman = ["glossary.toml", "models.toml", "stages/*.md", "skills/*.md", "roles/*.md"]
+
+[tool.ruff]
+# grok.py is frozen while #171 is parked.
+extend-exclude = ["src/foreman/adapters/grok.py"]
 
 [tool.pyright]
 typeCheckingMode = "strict"

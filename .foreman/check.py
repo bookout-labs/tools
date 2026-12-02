@@ -16,9 +16,23 @@ def run_suite(report: ET.Element, scratch: Path) -> bool:
     def run_shard(pattern: str) -> tuple[Path, subprocess.CompletedProcess[str]]:
         output = scratch / f"{pattern}.xml"
         result = subprocess.run(
-            [sys.executable, "-m", "xmlrunner", "discover", "-s", "tests", "-p", pattern,
-             "--output-file", str(output), "--outsuffix", ""],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            [
+                sys.executable,
+                "-m",
+                "xmlrunner",
+                "discover",
+                "-s",
+                "tests",
+                "-p",
+                pattern,
+                "--output-file",
+                str(output),
+                "--outsuffix",
+                "",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
         )
         return output, result
 
@@ -50,14 +64,25 @@ def main(*, unit_only: bool = False) -> int:
 
     pyright = subprocess.run(
         [sys.executable, "-m", "pyright", "--pythonpath", sys.executable],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
     )
     print(pyright.stdout.rstrip(), flush=True)
-    suite = ET.SubElement(report, "testsuite", name="pyright", tests="1",
-                          failures=str(int(pyright.returncode != 0)), errors="0", skipped="0")
+    suite = ET.SubElement(
+        report,
+        "testsuite",
+        name="pyright",
+        tests="1",
+        failures=str(int(pyright.returncode != 0)),
+        errors="0",
+        skipped="0",
+    )
     case = ET.SubElement(suite, "testcase", classname="pyright", name="strict")
     if pyright.returncode:
-        ET.SubElement(case, "failure", message=f"Pyright exited {pyright.returncode}").text = pyright.stdout
+        ET.SubElement(
+            case, "failure", message=f"Pyright exited {pyright.returncode}"
+        ).text = pyright.stdout
 
     output = Path("evidence/foreman-junit.xml")
     output.parent.mkdir(exist_ok=True)

@@ -13,15 +13,31 @@ import stat
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from pydantic import AfterValidator, BaseModel, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from foreman.config import Config, ConfigError, ModelSpec, ReviewFamily, load_config
-from foreman.doctor import DEFAULT_BUDGET_USD, DEFAULT_TOKEN_CAP, MAX_BUDGET_USD, MAX_TOKENS, positive_budget, positive_tokens
+from foreman.doctor import (
+    DEFAULT_BUDGET_USD,
+    DEFAULT_TOKEN_CAP,
+    MAX_BUDGET_USD,
+    MAX_TOKENS,
+    positive_budget,
+    positive_tokens,
+)
 from foreman.github import Forge, ForgeError
 from foreman.usd import usd_text
 
 MAX_SETTINGS_BYTES = 64 * 1024
-MODEL_STAGES = frozenset(("triage", "research", "spec", "implement", "review", "verify"))
+MODEL_STAGES = frozenset(
+    ("triage", "research", "spec", "implement", "review", "verify")
+)
 _FILENAME = "settings.json"
 _LOCK = "settings.lock"
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -46,13 +62,20 @@ class UncertainSettingsSave(SettingsError):
 
 def _profile_name(name: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,47}", name) or name.endswith(" "):
-        raise ValueError("use 1–48 ASCII letters, digits, spaces, underscores or hyphens, starting with a letter or digit and without a trailing space")
+        raise ValueError(
+            "use 1–48 ASCII letters, digits, spaces, underscores or hyphens, starting with a letter or digit and without a trailing space"
+        )
     return name
 
 
 def _model_slug(slug: str) -> str:
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", slug) or not slug.partition("-")[2]:
-        raise ValueError("use a model slug of up to 128 ASCII characters with a family prefix and nonempty suffix")
+    if (
+        not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", slug)
+        or not slug.partition("-")[2]
+    ):
+        raise ValueError(
+            "use a model slug of up to 128 ASCII characters with a family prefix and nonempty suffix"
+        )
     ModelSpec.parse(slug)
     return slug
 
@@ -67,7 +90,9 @@ def _unique_order(models: list[str]) -> list[str]:
     return models
 
 
-ModelOrder = Annotated[list[ModelSlug], Field(min_length=1), AfterValidator(_unique_order)]
+ModelOrder = Annotated[
+    list[ModelSlug], Field(min_length=1), AfterValidator(_unique_order)
+]
 
 
 class Profile(BaseModel, strict=True, extra="forbid", frozen=True):
@@ -78,7 +103,9 @@ class Profile(BaseModel, strict=True, extra="forbid", frozen=True):
     @classmethod
     def _delivery_stages(cls, orders: dict[str, list[str]]) -> dict[str, list[str]]:
         if orders.keys() != MODEL_STAGES:
-            raise ValueError("supply exactly these stages: " + ", ".join(sorted(MODEL_STAGES)))
+            raise ValueError(
+                "supply exactly these stages: " + ", ".join(sorted(MODEL_STAGES))
+            )
         return orders
 
 
@@ -107,13 +134,20 @@ def parse_settings(raw: bytes) -> Settings:
     if len(raw) > MAX_SETTINGS_BYTES:
         raise InvalidSettings("settings exceed 64 KiB")
     try:
-        document: object = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object)
+        document: object = json.loads(
+            raw.decode("utf-8"), object_pairs_hook=_unique_object
+        )
         return Settings.model_validate(document)
     except InvalidSettings:
         raise
     except ValidationError as exc:
-        errors = exc.errors(include_url=False, include_context=False, include_input=False)
-        detail = "\n".join(f"{'.'.join(map(str, error['loc'])) or 'settings'}: {error['msg']}" for error in errors)
+        errors = exc.errors(
+            include_url=False, include_context=False, include_input=False
+        )
+        detail = "\n".join(
+            f"{'.'.join(map(str, error['loc'])) or 'settings'}: {error['msg']}"
+            for error in errors
+        )
         raise InvalidSettings(detail) from exc
     except (ValueError, RecursionError) as exc:
         raise InvalidSettings(f"invalid settings JSON: {exc}") from exc
@@ -137,7 +171,9 @@ def resolve_settings(settings: Settings) -> EffectiveSettings:
         return EffectiveSettings(source, load_config())
     profile = settings.profiles[settings.active_profile]
     orders = {stage: tuple(models) for stage, models in profile.model_orders.items()}
-    return EffectiveSettings("profile", load_config(model_orders=orders, review_family=profile.review_family))
+    return EffectiveSettings(
+        "profile", load_config(model_orders=orders, review_family=profile.review_family)
+    )
 
 
 @dataclass(frozen=True)
@@ -154,19 +190,33 @@ class SettingsCaps:
     measure: None = None
 
 
-def settings_caps(config: Config, *, repo: str | None = None, forge: Forge | None = None) -> SettingsCaps:
+def settings_caps(
+    config: Config, *, repo: str | None = None, forge: Forge | None = None
+) -> SettingsCaps:
     """Project owner caps using the same parsers and defaults as delivery."""
     budget = BudgetCaps("defaults", DEFAULT_TOKEN_CAP, usd_text(DEFAULT_BUDGET_USD))
     if repo is not None:
         owner, _, name = repo.partition("/")
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", owner) or not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or name in (".", ".."):
+        if (
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", owner)
+            or not re.fullmatch(r"[A-Za-z0-9_.-]+", name)
+            or name in (".", "..")
+        ):
             raise ValueError("repo must be a literal GitHub OWNER/NAME")
         if forge is None:
             raise ValueError("repository caps require a Forge")
         try:
             variables = forge.variables(repo)
-            tokens = positive_tokens(variables[MAX_TOKENS]) if MAX_TOKENS in variables else DEFAULT_TOKEN_CAP
-            dollars = positive_budget(variables[MAX_BUDGET_USD]) if MAX_BUDGET_USD in variables else DEFAULT_BUDGET_USD
+            tokens = (
+                positive_tokens(variables[MAX_TOKENS])
+                if MAX_TOKENS in variables
+                else DEFAULT_TOKEN_CAP
+            )
+            dollars = (
+                positive_budget(variables[MAX_BUDGET_USD])
+                if MAX_BUDGET_USD in variables
+                else DEFAULT_BUDGET_USD
+            )
             budget = BudgetCaps("repository", tokens, usd_text(dollars))
         except (ForgeError, ValueError):
             budget = BudgetCaps("unavailable", None, None)
@@ -175,7 +225,11 @@ def settings_caps(config: Config, *, repo: str | None = None, forge: Forge | Non
 
 class SettingsStore:
     def __init__(self, directory: Path | None = None) -> None:
-        self.directory = directory if directory is not None else Path.home() / ".config" / "bookout-foreman"
+        self.directory = (
+            directory
+            if directory is not None
+            else Path.home() / ".config" / "bookout-foreman"
+        )
         self.path = self.directory / _FILENAME
 
     @contextmanager
@@ -198,7 +252,9 @@ class SettingsStore:
                     os.lstat(_FILENAME, dir_fd=fd)
                 info = os.fstat(fd)
                 if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
-                    raise PermissionError("settings directory must be owned by this account with mode 0700")
+                    raise PermissionError(
+                        "settings directory must be owned by this account with mode 0700"
+                    )
                 yield fd
             finally:
                 os.close(fd)
@@ -211,19 +267,30 @@ class SettingsStore:
         fd = os.open(name, flags | _FILE_FLAGS, 0o600, dir_fd=directory)
         try:
             info = os.fstat(fd)
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                    or stat.S_IMODE(info.st_mode) & ~0o600 or info.st_nlink != 1):
-                raise PermissionError(f"{name} must be a regular, private file owned by this account")
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) & ~0o600
+                or info.st_nlink != 1
+            ):
+                raise PermissionError(
+                    f"{name} must be a regular, private file owned by this account"
+                )
             yield fd
         finally:
             os.close(fd)
 
     def _load(self, directory: int) -> StoredSettings:
         try:
-            with self._file(directory, _FILENAME, os.O_RDONLY) as fd, os.fdopen(fd, "rb", closefd=False) as handle:
+            with (
+                self._file(directory, _FILENAME, os.O_RDONLY) as fd,
+                os.fdopen(fd, "rb", closefd=False) as handle,
+            ):
                 raw = handle.read(MAX_SETTINGS_BYTES + 1)
         except FileNotFoundError:
-            return StoredSettings(Settings(version=1, active_profile=None, profiles={}), "missing")
+            return StoredSettings(
+                Settings(version=1, active_profile=None, profiles={}), "missing"
+            )
         return StoredSettings(parse_settings(raw), sha256(raw).hexdigest())
 
     def load(self) -> StoredSettings:
@@ -231,20 +298,33 @@ class SettingsStore:
             with self._directory() as directory:
                 return self._load(directory)
         except FileNotFoundError:
-            return StoredSettings(Settings(version=1, active_profile=None, profiles={}), "missing")
+            return StoredSettings(
+                Settings(version=1, active_profile=None, profiles={}), "missing"
+            )
         except (OSError, InvalidSettings) as exc:
-            raise SettingsError(f"Cannot read {self.path}. Repair the host settings file before retrying. {exc}") from exc
+            raise SettingsError(
+                f"Cannot read {self.path}. Repair the host settings file before retrying. {exc}"
+            ) from exc
 
-    def save(self, raw: bytes, *, revision: str) -> tuple[StoredSettings, EffectiveSettings]:
+    def save(
+        self, raw: bytes, *, revision: str
+    ) -> tuple[StoredSettings, EffectiveSettings]:
         try:
-            with self._directory(create=True) as directory, self._file(directory, _LOCK, os.O_RDWR | os.O_CREAT) as lock:
+            with (
+                self._directory(create=True) as directory,
+                self._file(directory, _LOCK, os.O_RDWR | os.O_CREAT) as lock,
+            ):
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 try:
                     current = self._load(directory)
                 except (OSError, InvalidSettings) as exc:
-                    raise SettingsError(f"Cannot read {self.path}. Repair the host settings file before retrying. {exc}") from exc
+                    raise SettingsError(
+                        f"Cannot read {self.path}. Repair the host settings file before retrying. {exc}"
+                    ) from exc
                 if revision != current.revision:
-                    raise StaleSettings(f"{self.path} changed. Reload the settings before saving again.")
+                    raise StaleSettings(
+                        f"{self.path} changed. Reload the settings before saving again."
+                    )
                 settings = parse_settings(raw)
                 effective = resolve_settings(settings)
                 self._replace(directory, raw)
@@ -255,7 +335,9 @@ class SettingsStore:
     @staticmethod
     def _replace(directory: int, raw: bytes) -> None:
         temp = f".settings-{uuid4().hex}.tmp"
-        with SettingsStore._file(directory, temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL) as fd:
+        with SettingsStore._file(
+            directory, temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        ) as fd:
             try:
                 os.fchmod(fd, 0o600)
                 with os.fdopen(fd, "wb", closefd=False) as handle:
@@ -269,4 +351,6 @@ class SettingsStore:
         try:
             os.fsync(directory)
         except OSError as exc:
-            raise UncertainSettingsSave("Settings were replaced but the directory sync failed. Reload to confirm the revision.") from exc
+            raise UncertainSettingsSave(
+                "Settings were replaced but the directory sync failed. Reload to confirm the revision."
+            ) from exc
