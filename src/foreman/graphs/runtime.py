@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Literal, NotRequired, Protocol, Self, TypedDic
 from uuid import uuid4
 
 from langgraph.checkpoint.sqlite import SqliteSaver
-from langgraph.graph.state import CompiledStateGraph
+from langgraph.graph import StateGraph
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter, ValidationError, field_validator, model_validator
 
 from foreman.graphs import GraphLoadError, GraphLookupError, load_graph
@@ -97,15 +97,16 @@ _Output = TypeVar("_Output")
 
 @dataclass(frozen=True)
 class SharedCheckpoint:
-    saver: SqliteSaver
+    db_path: Path
     run_id: str
 
     def invoke(
-        self, graph: CompiledStateGraph[_State, _Context, _Input, _Output], inputs: _Input, *, context: _Context,
+        self, graph: StateGraph[_State, _Context, _Input, _Output], inputs: _Input, *, context: _Context,
     ) -> _Output:
-        result = graph.invoke(
-            inputs, {"configurable": {"thread_id": self.run_id}}, context=context, durability="sync", version="v2",
-        )
+        with SqliteSaver.from_conn_string(str(self.db_path)) as saver:
+            result = graph.compile(checkpointer=saver).invoke(
+                inputs, {"configurable": {"thread_id": self.run_id}}, context=context, durability="sync", version="v2",
+            )
         return result.value
 
 
@@ -116,8 +117,7 @@ def open_checkpoint(invocation: Invocation) -> Generator[SharedCheckpoint]:
         raise ValueError("a dry run cannot open a checkpoint")
     directory = state_home() / "foreman" / "shared" / invocation.graph / invocation.run_id
     directory.mkdir(mode=0o700, parents=True)
-    with SqliteSaver.from_conn_string(str(directory / "checkpoint.sqlite3")) as saver:
-        yield SharedCheckpoint(saver, invocation.run_id)
+    yield SharedCheckpoint(directory / "checkpoint.sqlite3", invocation.run_id)
 
 
 def _finite_number(token: str) -> float:
