@@ -12,9 +12,13 @@ from typing import Any
 @contextmanager
 def signals_end_foreman() -> Generator[None]:
     """Turn TERM and INT into SystemExit, so every owned group ends before Foreman does."""
+
     def stop(signum: int, frame: object) -> None:
         raise SystemExit(128 + signum)
-    previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)}
+
+    previous = {
+        sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)
+    }
     try:
         yield
     finally:
@@ -23,7 +27,9 @@ def signals_end_foreman() -> Generator[None]:
 
 
 @contextmanager
-def owned_group(command: Sequence[str], grace: float = 0, **popen: Any) -> Generator[subprocess.Popen[Any]]:
+def owned_group(
+    command: Sequence[str], grace: float = 0, **popen: Any
+) -> Generator[subprocess.Popen[Any]]:
     """Start command in a new session. When the block exits, however it exits, end every process in the group.
 
     With a grace period the group gets TERM first. The block returns only after the group is gone, so nothing
@@ -41,7 +47,9 @@ def owned_group(command: Sequence[str], grace: float = 0, **popen: Any) -> Gener
                 time.sleep(0.01)
 
 
-def stop_group(process: subprocess.Popen[Any], *, grace: float, kill_timeout: float | None = None) -> None:
+def stop_group(
+    process: subprocess.Popen[Any], *, grace: float, kill_timeout: float | None = None
+) -> None:
     """Stop an isolated group, giving surviving members time to handle TERM."""
     # macOS can return EPERM for a process group containing only zombies.
     with suppress(ProcessLookupError, PermissionError):
