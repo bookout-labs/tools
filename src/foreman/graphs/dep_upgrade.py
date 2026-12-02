@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from textwrap import wrap
 import tomllib
 from typing import Literal
 
@@ -203,7 +204,7 @@ def review_patch(job: UpgradeJob, upgrade: Upgrade, diff: str, builder: str) -> 
 def publish_pr(job: UpgradeJob, upgrade: Upgrade, base: str, tree: str) -> str:
     workspace, invocation = job.workspace, job.invocation
     forge = LiveForge()
-    branch = f"foreman/dep-upgrade/{invocation.run_id}"
+    branch = "foreman/dep-upgrade-" + "-".join(wrap(invocation.run_id, 8))
     base_branch = forge.default_branch(invocation.repo)
     if not workspace.contains_commit(workspace.base_head(base_branch), base):
         raise UpgradeError("The upgrade was prepared from outside the repository's default branch history.")

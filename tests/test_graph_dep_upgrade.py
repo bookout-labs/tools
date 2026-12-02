@@ -10,6 +10,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from uuid import UUID
 
 from pydantic import HttpUrl, JsonValue, ValidationError
 
@@ -17,7 +18,8 @@ from foreman.cli import main
 from foreman.graphs import load_graph
 from foreman.graphs.dep_upgrade import DepUpgradeCommand, ReviewAnswer, Upgrade, UpgradeJob, parse_outdated, publish_pr
 from foreman.graphs.runtime import Invocation, SharedResult
-from foreman.workspace import LiveWorkspace
+from foreman.redaction import redact
+from foreman.workspace import LiveWorkspace, push_command
 
 
 REPO = "example/engine"
@@ -222,7 +224,9 @@ class DepUpgradeTest(unittest.TestCase):
     def test_default_publisher_opens_pr_for_checked_commit(self) -> None:
         self.command = replace(self.command, publish=publish_pr)
         base = self.git("rev-parse", "HEAD").strip()
-        with (patch.object(LiveWorkspace, "base_head", return_value=base),
+        run_id = UUID("3061603a-d9b8-449b-81de-a1b40e828446")
+        with (patch("foreman.graphs.runtime.uuid4", return_value=run_id),
+              patch.object(LiveWorkspace, "base_head", return_value=base),
               patch.object(LiveWorkspace, "push") as push,
               patch("foreman.graphs.dep_upgrade.LiveForge") as forge_type):
             forge = forge_type.return_value
@@ -232,6 +236,10 @@ class DepUpgradeTest(unittest.TestCase):
 
             def confirm_head(branch: str, repo: str, *, head: str) -> None:
                 self.assertEqual(repo, REPO)
+                self.assertEqual(redact(branch), branch)
+                self.assertEqual(push_command("origin", branch, head=head),
+                                 ["git", "push", "--no-follow-tags", "origin", f"{head}:refs/heads/{branch}"])
+                self.assertEqual(self.git("check-ref-format", "--branch", branch).strip(), branch)
                 self.assertEqual(self.git("show", f"{head}:app.txt"), "new_call()\n")
                 self.assertEqual(self.git("show", f"{head}^:app.txt"), "old_call()\n")
                 pull.headRefOid = head
@@ -240,7 +248,8 @@ class DepUpgradeTest(unittest.TestCase):
             result = self.run_graph(publish=True)
         self.assertEqual(result.evidence["pr_url"], PR)
         args = forge.open_pull_request.call_args.args
-        self.assertEqual(args[:4], (REPO, f"foreman/dep-upgrade/{result.run_id}", "main", "Upgrade widget to 2.0.0"))
+        self.assertEqual(args[:4], (REPO, "foreman/dep-upgrade-3061603a-d9b8449b-81dea1b4-0e828446",
+                                    "main", "Upgrade widget to 2.0.0"))
         push.assert_called_once()
         forge.open_pull_request.assert_called_once()
 
