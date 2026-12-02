@@ -444,6 +444,11 @@ def subcommand(args: Sequence[str]) -> str:
     return ""
 
 
+def antigravity_root(scratch: Path) -> Path:
+    """The run's host-only Antigravity state, beside the mounted scratch directory."""
+    return scratch.with_name(f"{scratch.name}.antigravity")
+
+
 def _remove_scratch(path: Path | str, *, parent_fd: int | None = None) -> None:
     # Open only real directories and keep child operations relative to the open
     # parent so a symlink cannot redirect traversal or chmod outside scratch.
@@ -872,10 +877,11 @@ class LiveWorkspace:
         with self._shared():
             self._git("worktree", "remove", str(self.root), cwd=self.clone)
         if self.scratch is not None:
-            try:
-                _remove_scratch(self.scratch)
-            except OSError as exc:
-                raise WorkspaceError(f"could not remove scratch {self.scratch}: {exc}") from exc
+            for path in (antigravity_root(self.scratch), self.scratch):
+                try:
+                    _remove_scratch(path)
+                except OSError as exc:
+                    raise WorkspaceError(f"could not remove scratch {path}: {exc}") from exc
         return True
 
     def create_branch(self, branch: str, base: str, *, pinned: str = "") -> None:
