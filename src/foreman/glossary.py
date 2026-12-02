@@ -1,0 +1,116 @@
+"""Load the revision's glossary and check it against the declarations that own its names."""
+
+from collections import Counter
+from collections.abc import Iterable
+from importlib.resources import files
+import tomllib
+from typing import Any, TypeGuard, cast, get_args, get_type_hints
+
+from langgraph.graph.state import CompiledStateGraph
+
+from foreman.delivery import shape
+from foreman.github import RUN_LABELS, SLICE_LABEL, SMOKE_LABEL
+from foreman.outcomes import HALTS
+from foreman.stage_output import AttemptRecord, WorkKind
+from foreman.stages import STAGES
+from foreman.state import DeliveryGraphState
+
+
+def _literals(annotation: object) -> Iterable[str]:
+    args = cast(tuple[object, ...], get_args(annotation))
+    if not args:
+        raise ValueError(f"Missing glossary literal owner data for {annotation!r}")
+    for arg in args:
+        if isinstance(arg, str):
+            yield arg
+        else:
+            yield from _literals(arg)
+
+
+def _inventory() -> dict[str, set[str]]:
+    delivery = shape()
+    nodes, routes = set[str](), set[str]()
+    for stage, child in [("", delivery), *delivery.get_subgraphs()]:
+        if not isinstance(child, CompiledStateGraph):
+            raise ValueError(f"Missing glossary graph owner data for {stage}")
+        builder = cast(CompiledStateGraph[Any, Any, Any, Any], child).builder
+        if not builder.nodes:
+            raise ValueError(f"Missing glossary graph owner data for {stage or 'delivery'}")
+        prefix = f"{stage}." if stage else ""
+        nodes.update(f"{prefix}{name}" for name in builder.nodes)
+        for source, branches in builder.branches.items():
+            for branch in branches.values():
+                if not branch.ends:
+                    raise ValueError(f"Missing glossary route owner data for {prefix}{source}")
+                for label in branch.ends:
+                    if not isinstance(label, str):
+                        raise ValueError(f"Non-string glossary route label at {prefix}{source}: {label!r}")
+                    routes.add(f"{prefix}{source}.{label}")
+
+    if not RUN_LABELS:
+        raise ValueError("Missing glossary owner data for run labels")
+    return {
+        "halt": {halt.value for halt in HALTS},
+        "stage": set(STAGES),
+        "contract": {f"{row.output.__module__}.{row.output.__name__}" for row in STAGES.values() if row.output},
+        "node": nodes,
+        "route": routes,
+        "work_kind": set(_literals(WorkKind)),
+        "attempt_outcome": set(_literals(get_type_hints(AttemptRecord).get("outcome"))),
+        "state": set(DeliveryGraphState.__annotations__),
+        "issue_label": {*RUN_LABELS, SLICE_LABEL, SMOKE_LABEL},
+    }
+
+
+def _one_line(value: object) -> TypeGuard[str]:
+    return isinstance(value, str) and bool(value.strip()) and value.splitlines() == [value]
+
+
+def _qualified(value: object, domains: Iterable[str]) -> TypeGuard[str]:
+    if not _one_line(value):
+        return False
+    domain, _, name = value.partition(".")
+    source, _, label = name.partition(".")
+    return domain in domains and (bool(source and label.strip()) if domain == "route" else bool(name) and name == name.strip())
+
+
+def validate_glossary(text: str) -> dict[str, object]:
+    glossary: dict[str, object] = tomllib.loads(text)
+    inventory = _inventory()
+    if empty := sorted(domain for domain, names in inventory.items() if not names):
+        raise ValueError("Missing glossary owner data for " + ", ".join(empty))
+    required = {f"{domain}.{name}" for domain, names in inventory.items() for name in names}
+    owned, forbidden = Counter[str](), set[str]()
+    for term, value in sorted(glossary.items()):
+        if not _one_line(term) or not isinstance(value, dict):
+            raise ValueError(f"Malformed glossary row {term!r}")
+        row = cast(dict[str, object], value)
+        if unknown := sorted(row.keys() - {"meaning", "code_names", "not"}):
+            raise ValueError(f"{term}: unknown fields {', '.join(unknown)}")
+        if not _one_line(row.get("meaning")):
+            raise ValueError(f"{term}: meaning must be a nonblank single line")
+        for field in ("code_names", "not"):
+            values = row.get(field, [] if field == "not" else None)
+            if not isinstance(values, list):
+                raise ValueError(f"{term}: {field} must be an array of qualified identifiers")
+            for name in cast(list[object], values):
+                if not _qualified(name, inventory):
+                    raise ValueError(f"{term}: invalid {field} identifier {name!r}")
+                if field == "not":
+                    forbidden.add(name)
+                else:
+                    owned[name] += 1
+
+    problems = {
+        "missing": required - owned.keys(),
+        "stale": owned.keys() - required,
+        "duplicate ownership": {name for name, count in owned.items() if count > 1},
+        "forbidden": forbidden & (required | owned.keys()),
+    }
+    if errors := [f"{kind}: {', '.join(sorted(names))}" for kind, names in problems.items() if names]:
+        raise ValueError("\n".join(errors))
+    return glossary
+
+
+def load_glossary() -> dict[str, object]:
+    return validate_glossary(files("foreman").joinpath("glossary.toml").read_text(encoding="utf-8"))

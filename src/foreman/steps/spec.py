@@ -13,7 +13,7 @@ from langgraph.types import interrupt
 from foreman.config import family
 from foreman.contracts import InvalidOutput
 from foreman.dispatch import DISPATCH
-from foreman.github import (BATCH_CHILD, READY_LABEL, RUN_LABELS, ForgeError, PublicationReadFailed, find_or_create_issue,
+from foreman.github import (BATCH_CHILD, READY_LABEL, RUN_LABELS, SLICE_LABEL, ForgeError, PublicationReadFailed, find_or_create_issue,
                             marked, render_slice_body, run_label)
 from foreman.github_http import observe_write
 from foreman.lanes import resolve_lanes
@@ -238,7 +238,7 @@ def file_children(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             if rulings:
                 child = child.model_copy(update={"settled_rulings": rulings})
             marker = f"<!-- foreman slice {spec_digest([repo.lower(), parent, child.title])} -->"
-            found = find_or_create_issue(forge, repo, child.title, prose, ["slice"], marker=marker, child=child)
+            found = find_or_create_issue(forge, repo, child.title, prose, [SLICE_LABEL], marker=marker, child=child)
             if len(found) != 1:
                 return unreconciled(f"{len(found)} issues carry the marker for {child.title}." if found
                                     else f"GitHub does not show the child issue for {child.title} yet.")

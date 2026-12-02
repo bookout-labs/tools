@@ -10,7 +10,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import interrupt
 
 from foreman.contract import CONTRACT_PATH, parse_contract, run_production_check
-from foreman.github import (MERGE_HOLD_VARIABLE, READY_LABEL, ForgeError, HandoffChanged, VariablesUnreadable, MergeNotArmed,
+from foreman.github import (MERGE_HOLD_VARIABLE, READY_LABEL, SLICE_LABEL, ForgeError, HandoffChanged, VariablesUnreadable, MergeNotArmed,
                             QueueRejected, find_or_create_issue, merge_command, open_dependents)
 from foreman.outcomes import Halt, stopped
 from foreman.readiness import Escape, MergeReceipt, MergeState, MergeWait, Observation, ProductionCheckRun
@@ -265,7 +265,7 @@ def revert(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             forge, repo, f"Regression from merge commit {sha} of #{issue}", merge.production_failure, [], marker=regression_marker)
         reverts = find_or_create_issue(
             forge, repo, item.title, f"The production check failed for Foreman's merge of #{issue}. Regression: #{regressions[0]}.",
-            ["slice", READY_LABEL], marker=revert_marker, child=item) if len(regressions) == 1 else []
+            [SLICE_LABEL, READY_LABEL], marker=revert_marker, child=item) if len(regressions) == 1 else []
     except ForgeError as exc:
         return Reviewed.halt(merge, Halt.readiness_unavailable, f"The revert and regression issues could not be filed: {exc}")
     if len(reverts) != 1:

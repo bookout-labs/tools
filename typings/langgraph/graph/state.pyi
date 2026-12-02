@@ -1,5 +1,5 @@
 """Typed delivery-facing subset of the pinned LangGraph 1.2.24 API."""
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Hashable, Iterator, Mapping
 from typing import Generic, Literal, Protocol, Self, TypeVar, overload
 
 from langchain_core.runnables import RunnableConfig
@@ -25,6 +25,8 @@ class GraphOutput(Generic[Output]):
     interrupts: tuple[Interrupt, ...]
 
 class CompiledStateGraph(Generic[State, Context, Input, Output]):
+    builder: StateGraph[State, Context, Input, Output]
+    def get_subgraphs(self) -> Iterator[tuple[str, object]]: ...
     @overload
     def invoke(self, input: Input | Command[str] | None, config: RunnableConfig | None = None, *, context: Context | None = None, durability: Literal["sync", "async", "exit"] | None = None, version: Literal["v2"]) -> GraphOutput[Output]: ...
     @overload
@@ -36,7 +38,12 @@ class CompiledStateGraph(Generic[State, Context, Input, Output]):
     def get_graph(self) -> Graph: ...
     def with_config(self, config: RunnableConfig | None = None) -> Self: ...
 
+class _BranchMetadata(Protocol):
+    ends: dict[Hashable, str] | None
+
 class StateGraph(Generic[State, Context, Input, Output]):
+    nodes: Mapping[str, object]
+    branches: Mapping[str, Mapping[str, _BranchMetadata]]
     def __init__(self, state_schema: type[State], *, input_schema: type[Input], output_schema: type[Output], context_schema: type[Context] | None = None) -> None: ...
     def add_node(self, node: str, action: Callable[[State], Mapping[str, object]] | RuntimeNode[State, Context] | CompiledStateGraph[State, None, SubgraphInput, State]) -> StateGraph[State, Context, Input, Output]: ...
     def add_conditional_edges(self, source: str, path: Callable[[State], str], path_map: dict[str, str]) -> StateGraph[State, Context, Input, Output]: ...

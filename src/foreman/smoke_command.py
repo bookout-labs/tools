@@ -22,7 +22,7 @@ from watchfiles._rust_notify import RustNotify
 from foreman.budget import claude_spend, work_tokens
 from foreman.credentials import CredentialFailure, credentials, git_auth
 from foreman.doctor import HUMAN_LOGIN
-from foreman.github import BOT_LOGIN, DONE_LABEL, STOPPED_LABEL, ForgeError, LiveForge
+from foreman.github import BOT_LOGIN, DONE_LABEL, SMOKE_LABEL, STOPPED_LABEL, ForgeError, LiveForge
 from foreman.process_group import owned_group, signals_end_foreman
 from foreman.receiver import PORT
 from foreman.redaction import redact
@@ -177,7 +177,7 @@ def _run_smoke(directory: Path, deadline: float, repo: str) -> tuple[int, int | 
         forge.default_branch(repo)
         human_session(forge.variables(repo).get(HUMAN_LOGIN, "").strip())
         verdict = SmokeVerdict(78, "cleanup", "prerequisite")
-        forge.ensure_label(repo, "smoke", "ededed")
+        forge.ensure_label(repo, SMOKE_LABEL, "ededed")
         cleanup_smoke(forge, repo)
         verdict = SmokeVerdict(78, "bootstrap", "prerequisite")
         root = directory / "checkout"

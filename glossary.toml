@@ -1,0 +1,185 @@
+# Each term has a one-line meaning and exact, case-sensitive code_names.
+# An empty code_names array defines a concept. Optional 'not' lists forbidden qualified names.
+# Routes use route.<source node>.<label>; nested nodes keep their stage prefix.
+# Concepts and worker contracts.
+blueprint = { meaning = "The approved design for Foreman's delivery graph and behavior.", code_names = [] }
+seam = { meaning = "The boundary through which one part of the system interacts with another.", code_names = [] }
+gap = { meaning = "A documented difference between the approved blueprint and current behavior.", code_names = [] }
+attempt = { meaning = "One worker execution, identified by its reservation and recorded result.", code_names = ["state.attempts"] }
+halt = { meaning = "A named stop with evidence that preserves the run's checkpoint.", code_names = ["state.halt"] }
+stage = { meaning = "A subgraph that owns a result and the routes allowed for that result.", code_names = [] }
+slice = { meaning = "An independently specified piece of a plan with observable acceptance criteria.", code_names = ["issue_label.slice"] }
+work_kind = { meaning = "The classification of work that determines applicable proof and worker methods.", code_names = [] }
+triage = { meaning = "Admit the issue and decide whether to answer a question, plan work or validate a supplied slice.", code_names = ["stage.triage", "contract.foreman.stage_output.TriageOutput", "node.triage", "node.triage.route"] }
+research = { meaning = "Find and post an answer to the issue's question.", code_names = ["stage.research", "contract.foreman.stage_output.ResearchOutput", "node.research", "node.research.answer"] }
+spec = { meaning = "Draft a plan that states the proposed slices and how to prove their acceptance criteria.", code_names = ["stage.spec", "contract.foreman.stage_output.SpecOutput", "node.spec", "node.spec.draft"] }
+spec_check = { meaning = "Independently check the candidate slice plan against the issue and its rulings.", code_names = ["stage.spec_check", "contract.foreman.stage_output.SpecCheckOutput", "node.spec.check"] }
+implement = { meaning = "Build, check and publish the admitted work.", code_names = ["stage.implement", "contract.foreman.stage_output.ImplementOutput", "node.implement", "node.implement.edit"] }
+implement_tests = { meaning = "Write acceptance tests from the plan before implementation begins.", code_names = ["stage.implement_tests", "contract.foreman.stage_output.AcceptanceTestsOutput", "node.implement.tests"] }
+trace_write = { meaning = "Draft the expected trace for a pinned synthetic issue from the approved drawing.", code_names = ["stage.trace_write", "contract.foreman.synthetic_trace.TraceDraft"] }
+trace_check = { meaning = "Check the expected trace against the approved drawing and request corrections as needed.", code_names = ["stage.trace_check", "contract.foreman.synthetic_trace.TraceCheck"] }
+verify = { meaning = "Drive the candidate and record evidence for each drivable criterion.", code_names = ["stage.verify", "contract.foreman.stage_output.VerifyOutput", "node.verify", "node.verify.drive"] }
+review = { meaning = "Inspect the candidate at its reviewed head and decide whether findings block it.", code_names = ["stage.review", "contract.foreman.stage_output.ReviewOutput", "node.review", "node.review.inspect"] }
+merge = { meaning = "Arm and observe the reviewed pull request, then handle the result and its handoff.", code_names = ["node.merge", "state.merge"] }
+# Halts.
+"halt.base_check_failed" = { meaning = "The repository check fails at the candidate's base.", code_names = ["halt.base_check_failed"] }
+"halt.base_protected_changed" = { meaning = "The base branch now has a different protected contract from the admitted run.", code_names = ["halt.base_protected_changed"] }
+"halt.budget_exceeded" = { meaning = "The run reached a token or dollar cap before another call could proceed.", code_names = ["halt.budget_exceeded"] }
+"halt.criterion_unverified" = { meaning = "Verify could not obtain proof for a drivable criterion.", code_names = ["halt.criterion_unverified"] }
+"halt.dirty_worktree" = { meaning = "The workspace differs from the clean tree expected by the step.", code_names = ["halt.dirty_worktree"] }
+"halt.env_unavailable" = { meaning = "The attempt container is unavailable.", code_names = ["halt.env_unavailable"] }
+"halt.failed_check_cap" = { meaning = "Checks still fail at the failed-check attempt cap.", code_names = ["halt.failed_check_cap"] }
+"halt.git_failed" = { meaning = "A Git or GitHub operation failed.", code_names = ["halt.git_failed"] }
+"halt.implementation_rejected" = { meaning = "The changes in the workspace disagree with the builder's report.", code_names = ["halt.implementation_rejected"] }
+"halt.invalid_output" = { meaning = "The step's answer failed its required output contract.", code_names = ["halt.invalid_output"] }
+"halt.merge_held" = { meaning = "Repository policy currently holds merge arming.", code_names = ["halt.merge_held"] }
+"halt.merge_not_armed" = { meaning = "GitHub has not confirmed arming of the reviewed pull request.", code_names = ["halt.merge_not_armed"] }
+"halt.merged_unreviewed" = { meaning = "GitHub merged a pull request head that Foreman did not review.", code_names = ["halt.merged_unreviewed"] }
+"halt.missing_slice" = { meaning = "The issue has no loadable slice.", code_names = ["halt.missing_slice"] }
+"halt.model_dependency_missing" = { meaning = "The step depends on a previous model call for which no model is recorded.", code_names = ["halt.model_dependency_missing"] }
+"halt.not_ready" = { meaning = "The target repository did not meet the requirements to start.", code_names = ["halt.not_ready", "route.triage.admit.not_ready"] }
+"halt.production_unconfirmed" = { meaning = "The production check did not confirm the merge commit and Foreman filed no further revert.", code_names = ["halt.production_unconfirmed"] }
+"halt.publication_model_missing" = { meaning = "The build has no recorded model to credit in the publication commit.", code_names = ["halt.publication_model_missing"] }
+"halt.publication_unreconciled" = { meaning = "GitHub could not confirm whether an attempted publication write landed.", code_names = ["halt.publication_unreconciled"] }
+"halt.publish_failed" = { meaning = "The branch or pull request could not be published.", code_names = ["halt.publish_failed"] }
+"halt.readiness_unavailable" = { meaning = "Foreman could not establish the pull request's merge readiness or observe a required handoff.", code_names = ["halt.readiness_unavailable"] }
+"halt.review_cap" = { meaning = "Review still has blocking findings at the attempt cap.", code_names = ["halt.review_cap"] }
+"halt.review_not_posted" = { meaning = "Foreman could not post the accepted review.", code_names = ["halt.review_not_posted"] }
+"halt.skill_missing" = { meaning = "A required instruction file is unavailable at the selected revision.", code_names = ["halt.skill_missing"] }
+"halt.spec_cap" = { meaning = "The slice plan still fails validation at the attempt cap.", code_names = ["halt.spec_cap"] }
+"halt.worker_unavailable" = { meaning = "No qualified worker has both an available CLI and quota.", code_names = ["halt.worker_unavailable"] }
+# Delivery graph steps.
+"node.triage.admit" = { meaning = "Check repository and issue prerequisites and record the admitted run.", code_names = ["node.triage.admit"] }
+"node.research.post" = { meaning = "Post the answer to the issue.", code_names = ["node.research.post"] }
+"node.spec.validate" = { meaning = "Check the candidate's structure and binding before independent review.", code_names = ["node.spec.validate"] }
+"node.spec.file_children" = { meaning = "File the approved plan's slices as linked issues.", code_names = ["node.spec.file_children"] }
+"node.implement.prepare" = { meaning = "Prepare the workspace and reconcile the base before building.", code_names = ["node.implement.prepare"] }
+"node.implement.lane_wave" = { meaning = "Advance the eligible lanes and record their progress.", code_names = ["node.implement.lane_wave"] }
+"node.implement.mutate" = { meaning = "Sample changed lines with the pinned mutation command and assess surviving mutations.", code_names = ["node.implement.mutate"] }
+"node.implement.commit" = { meaning = "Commit the checked tree with the build attribution.", code_names = ["node.implement.commit", "route.implement.commit.committed"] }
+"node.implement.publish" = { meaning = "Push the owned head and publish the pull request for verification.", code_names = ["node.implement.publish", "route.implement.publish.published", "route.implement.published"] }
+"node.verify.post" = { meaning = "Post proof evidence tied to the head that was driven.", code_names = ["node.verify.post"] }
+"node.review.demonstrate" = { meaning = "Run the demonstrations attached to proposed blocking findings at the reviewed head.", code_names = ["node.review.demonstrate"] }
+"node.review.post" = { meaning = "Post the accepted review against its exact head.", code_names = ["node.review.post"] }
+"node.review.route" = { meaning = "Choose the next stage from the review result.", code_names = ["node.review.route"] }
+"node.merge.arm" = { meaning = "Ask GitHub to queue or auto-merge the eligible reviewed head.", code_names = ["node.merge.arm"] }
+"node.merge.observe" = { meaning = "Read GitHub's result for the queued pull request.", code_names = ["node.merge.observe"] }
+"node.merge.confirm" = { meaning = "Run the production check and confirm the merge commit when it passes.", code_names = ["node.merge.confirm", "route.merge.confirm.confirmed"] }
+"node.merge.release" = { meaning = "Return open dependents for admission after a confirmed merge.", code_names = ["node.merge.release"] }
+"node.merge.revert" = { meaning = "File the regression and Ready revert issues after the production check fails.", code_names = ["node.merge.revert", "route.merge.revert.reverted", "route.merge.reverted"] }
+"node.merge.report" = { meaning = "Write the final merge-stage status to the issue.", code_names = ["node.merge.report"] }
+# Delivery routes grouped by meaning.
+route_admitted = { meaning = "Admission passed and the issue is ready for triage.", code_names = ["route.triage.admit.admitted"] }
+route_already_armed = { meaning = "GitHub already has a confirmed queue request for the reviewed head.", code_names = ["route.merge.arm.already_armed"] }
+route_answered = { meaning = "The research answer was posted.", code_names = ["route.research.answered", "route.research.post.answered"] }
+route_armed = { meaning = "GitHub confirmed the merge request for the reviewed head.", code_names = ["route.merge.arm.armed"] }
+route_assessed = { meaning = "Review inspection returned findings for assessment.", code_names = ["route.review.inspect.assessed"] }
+route_blocking = { meaning = "Review found an issue that requires another implementation round.", code_names = ["route.review.blocking", "route.review.route.blocking"] }
+route_cancelled = { meaning = "A human stop ended the run.", code_names = [
+  "route.implement.cancelled", "route.implement.edit.cancelled", "route.implement.lane_wave.cancelled", "route.implement.prepare.cancelled", "route.merge.arm.cancelled",
+  "route.merge.cancelled", "route.merge.observe.cancelled", "route.research.answer.cancelled", "route.research.cancelled", "route.review.cancelled",
+  "route.review.inspect.cancelled", "route.spec.cancelled", "route.spec.check.cancelled", "route.spec.draft.cancelled", "route.spec.validate.cancelled",
+  "route.triage.admit.cancelled", "route.triage.cancelled", "route.triage.route.cancelled", "route.verify.cancelled", "route.verify.drive.cancelled",
+] }
+route_check_failed = { meaning = "The candidate checks failed and the builder can address the failure.", code_names = ["route.implement.edit.check_failed"] }
+route_checked = { meaning = "The candidate passed the repository check.", code_names = ["route.implement.edit.checked"] }
+route_checks_weakened = { meaning = "The candidate removed or weakened required check evidence.", code_names = ["route.implement.edit.checks_weakened"] }
+route_children_filed = { meaning = "The approved children were filed and the plan run ended.", code_names = ["route.spec.children_filed", "route.spec.file_children.children_filed"] }
+route_closed = { meaning = "GitHub reports the pull request closed without a merge.", code_names = ["route.merge.closed", "route.merge.observe.closed"] }
+route_closed_or_merged = { meaning = "The pull request needs observation to settle its final GitHub state.", code_names = ["route.merge.arm.closed_or_merged"] }
+route_demonstrated = { meaning = "The proposed blocking findings were checked against their demonstrations.", code_names = ["route.review.demonstrate.demonstrated"] }
+route_driven = { meaning = "Verification recorded evidence for the candidate.", code_names = ["route.verify.drive.driven"] }
+route_exhausted = { meaning = "Spec used its available revision rounds.", code_names = ["route.spec.check.exhausted", "route.spec.validate.exhausted"] }
+route_failed = { meaning = "Verification found a failing criterion and sends the work back to Implement.", code_names = ["route.verify.failed", "route.verify.post.failed"] }
+route_foreign_repository = { meaning = "A proposed slice belongs to a different repository and cannot be admitted.", code_names = ["route.spec.validate.foreign_repository"] }
+route_halted = { meaning = "The run stopped with a recorded halt reason and supporting detail.", code_names = [
+  "route.implement.commit.halted", "route.implement.edit.halted", "route.implement.halted", "route.implement.lane_wave.halted", "route.implement.mutate.halted",
+  "route.implement.prepare.halted", "route.implement.publish.halted", "route.implement.tests.halted", "route.merge.arm.halted", "route.merge.confirm.halted",
+  "route.merge.halted", "route.merge.observe.halted", "route.merge.release.halted", "route.merge.revert.halted", "route.research.answer.halted",
+  "route.research.halted", "route.research.post.halted", "route.review.demonstrate.halted", "route.review.halted", "route.review.inspect.halted",
+  "route.review.post.halted", "route.review.route.halted", "route.spec.check.halted", "route.spec.draft.halted", "route.spec.file_children.halted",
+  "route.spec.halted", "route.triage.admit.halted", "route.triage.halted", "route.triage.route.halted", "route.verify.drive.halted",
+  "route.verify.halted", "route.verify.post.halted",
+] }
+route_head_moved = { meaning = "The pull request head changed during an operation tied to an earlier head.", code_names = ["route.review.demonstrate.head_moved", "route.review.head_moved", "route.review.inspect.head_moved", "route.review.post.head_moved", "route.verify.drive.head_moved", "route.verify.head_moved", "route.verify.post.head_moved"] }
+route_head_unverified = { meaning = "The current head has no matching verification, so merge observation must settle its state.", code_names = ["route.merge.arm.head_unverified"] }
+route_integration_checked = { meaning = "The integrated lane tree passed its required checks.", code_names = ["route.implement.prepare.integration_checked"] }
+route_lanes_advanced = { meaning = "The eligible lanes advanced and control returns to preparation.", code_names = ["route.implement.lane_wave.lanes_advanced"] }
+route_lanes_ready = { meaning = "Preparation found eligible lanes for the next wave.", code_names = ["route.implement.prepare.lanes_ready"] }
+route_merged = { meaning = "GitHub reports the pull request merged.", code_names = ["route.merge.merged", "route.merge.observe.merged"] }
+route_mutation_survived = { meaning = "A sampled mutation survived and needs a test or an equivalent-mutation finding.", code_names = ["route.implement.mutate.mutation_survived"] }
+route_mutations_caught = { meaning = "The sampled mutation check passed.", code_names = ["route.implement.mutate.mutations_caught"] }
+route_needs_tests = { meaning = "The plan requires acceptance tests before editing.", code_names = ["route.implement.prepare.needs_tests"] }
+route_no_change = { meaning = "The admitted work needs no code change.", code_names = ["route.implement.edit.no_change", "route.implement.no_change"] }
+route_none = { meaning = "Review found no blocking issue and the candidate can move to Merge.", code_names = ["route.review.none", "route.review.route.none"] }
+route_owned_head_moved = { meaning = "The owned branch head moved and must be reconciled before publication.", code_names = ["route.implement.publish.owned_head_moved"] }
+route_plan = { meaning = "The issue needs a plan drafted.", code_names = ["route.spec.__start__.plan", "route.triage.plan", "route.triage.route.plan"] }
+route_prepared = { meaning = "The workspace is ready for the implementation worker.", code_names = ["route.implement.prepare.prepared"] }
+route_production_failed = { meaning = "The production check failed and the run moves to revert handling.", code_names = ["route.merge.confirm.production_failed"] }
+route_question = { meaning = "The issue asks a question that Research should answer.", code_names = ["route.triage.question", "route.triage.route.question"] }
+route_released = { meaning = "Dependents of the merged issue were returned to admission.", code_names = ["route.merge.release.released"] }
+route_reviewable_head = { meaning = "Merge found a head that must return to Review.", code_names = ["route.merge.arm.reviewable_head", "route.merge.observe.reviewable_head", "route.merge.reviewable_head"] }
+route_slice_published = { meaning = "One slice was published and preparation can advance the remaining work.", code_names = ["route.implement.publish.slice_published"] }
+route_supplied_slice = { meaning = "The issue supplies a slice and can skip plan drafting.", code_names = ["route.spec.__start__.supplied_slice", "route.triage.route.supplied_slice", "route.triage.supplied_slice"] }
+route_tests_accepted = { meaning = "The acceptance tests meet the plan and fail at the base as required.", code_names = ["route.implement.tests.tests_accepted"] }
+route_tests_rejected = { meaning = "The proposed acceptance tests require another attempt.", code_names = ["route.implement.tests.tests_rejected"] }
+route_unverified = { meaning = "A drivable criterion lacks adequate evidence.", code_names = ["route.verify.post.unverified"] }
+route_valid = { meaning = "The supplied or drafted candidate passed structural validation.", code_names = ["route.spec.validate.valid"] }
+route_validated_batch = { meaning = "An approved batch is ready to build on the parent branch.", code_names = ["route.spec.file_children.validated_batch", "route.spec.validated_batch"] }
+route_validated_parent = { meaning = "An approved parent plan can proceed to filing its children.", code_names = ["route.spec.check.validated_parent"] }
+route_validated_single = { meaning = "A single approved slice is ready to build.", code_names = ["route.spec.check.validated_single", "route.spec.validated_single"] }
+"route.research.answer.answer" = { meaning = "Research returned an answer ready to post.", code_names = ["route.research.answer.answer"] }
+"route.spec.draft.ready" = { meaning = "The draft worker returned a candidate ready for validation.", code_names = ["route.spec.draft.ready"] }
+"route.spec.check.changes" = { meaning = "The checker requested changes to the slice plan.", code_names = ["route.spec.check.changes"] }
+"route.spec.validate.repair" = { meaning = "Structural validation requested another draft.", code_names = ["route.spec.validate.repair"] }
+"route.verify.post.posted" = { meaning = "Verification proof was posted at its tested head.", code_names = ["route.verify.post.posted"] }
+"route.verify.posted" = { meaning = "Posted verification proof lets the candidate advance to Review.", code_names = ["route.verify.posted"] }
+"route.review.post.posted" = { meaning = "The review was posted and its findings can decide the route.", code_names = ["route.review.post.posted"] }
+merge_repair = { meaning = "The candidate needs repair in Implement before merge can proceed.", code_names = ["route.merge.arm.repair", "route.merge.observe.repair", "route.merge.repair"] }
+# Work kinds.
+"work_kind.bug_fix" = { meaning = "A change that corrects existing observable behavior.", code_names = ["work_kind.bug_fix"] }
+"work_kind.feature" = { meaning = "A change that adds or extends observable behavior.", code_names = ["work_kind.feature"] }
+"work_kind.perf_issue" = { meaning = "A change that addresses a measured performance problem.", code_names = ["work_kind.perf_issue"] }
+"work_kind.refactoring" = { meaning = "A structural change that preserves observable behavior.", code_names = ["work_kind.refactoring"] }
+# Stored attempt outcomes.
+"attempt_outcome.budget_exhausted" = { meaning = "The worker exhausted its call budget.", code_names = ["attempt_outcome.budget_exhausted"] }
+"attempt_outcome.cli_missing" = { meaning = "The selected worker's CLI was not available.", code_names = ["attempt_outcome.cli_missing"] }
+"attempt_outcome.failed" = { meaning = "The worker call failed to return its expected result.", code_names = ["attempt_outcome.failed"] }
+"attempt_outcome.interrupted" = { meaning = "The process stopped with a sent call still in flight.", code_names = ["attempt_outcome.interrupted"] }
+"attempt_outcome.quota" = { meaning = "The provider could not run the call because its quota was exhausted.", code_names = ["attempt_outcome.quota"] }
+"attempt_outcome.ran" = { meaning = "The worker completed its call and returned a result for validation.", code_names = ["attempt_outcome.ran"] }
+# Public top-level state channels.
+"state.builder_session" = { meaning = "The saved builder conversation for the checked workspace fingerprint.", code_names = ["state.builder_session"] }
+"state.checks" = { meaning = "Check results and proof evidence for the candidate head.", code_names = ["state.checks"] }
+"state.cut_off" = { meaning = "Report facts from a reserved call stopped after it was sent.", code_names = ["state.cut_off"] }
+"state.dispatch_plan" = { meaning = "The prepared instructions, worker choices, methods and target for a dispatch.", code_names = ["state.dispatch_plan"] }
+"state.halt_detail" = { meaning = "Evidence explaining the current halt.", code_names = ["state.halt_detail"] }
+"state.human_answers" = { meaning = "Human answers projected into the current step.", code_names = ["state.human_answers"] }
+"state.human_question" = { meaning = "The question that pauses the run for a human answer.", code_names = ["state.human_question"] }
+"state.implement_models" = { meaning = "The model identities that contributed to implementation.", code_names = ["state.implement_models"] }
+"state.implementation" = { meaning = "The builder's implementation summary.", code_names = ["state.implementation"] }
+"state.lane_build" = { meaning = "Saved execution progress for a multi-lane build.", code_names = ["state.lane_build"] }
+"state.matt_skills_pin" = { meaning = "The revision of the Matt Pocock skills used for the run.", code_names = ["state.matt_skills_pin"] }
+"state.models_used" = { meaning = "The worker model recorded for each dispatched procedure.", code_names = ["state.models_used"] }
+"state.plan" = { meaning = "The admitted issue's planning state and accepted candidate.", code_names = ["state.plan"] }
+"state.pstack_pin" = { meaning = "The revision of the pstack skills used for the run.", code_names = ["state.pstack_pin"] }
+"state.related" = { meaning = "The pinned related repositories available as read-only inputs.", code_names = ["state.related"] }
+"state.released" = { meaning = "Issue references returned to admission after filing or merging.", code_names = ["state.released"] }
+"state.research" = { meaning = "The saved answer to the issue's question.", code_names = ["state.research"] }
+"state.review" = { meaning = "Review rounds and accepted findings for the candidate.", code_names = ["state.review"] }
+"state.run" = { meaning = "The admitted run's identity and pinned inputs.", code_names = ["state.run"] }
+"state.schema_version" = { meaning = "The version of the saved checkpoint format.", code_names = ["state.schema_version"] }
+"state.scores" = { meaning = "Scorers' recorded assessments and their usage outside the run budget.", code_names = ["state.scores"] }
+"state.skill_reason" = { meaning = "The recorded reason Foreman could not load a required skill.", code_names = ["state.skill_reason"] }
+"state.start" = { meaning = "The human login and spending caps for the latest start.", code_names = ["state.start"] }
+"state.steps" = { meaning = "The ordered names of the run's started steps.", code_names = ["state.steps"] }
+"state.stop" = { meaning = "The result carried out of a step or stage.", code_names = ["state.stop"] }
+"state.verify" = { meaning = "Verification evidence and its binding to the driven head.", code_names = ["state.verify"] }
+"state.work" = { meaning = "The candidate workspace, branch and checked or published head.", code_names = ["state.work"] }
+# Issue labels.
+"issue_label.Doing" = { meaning = "Foreman has an active run for the issue.", code_names = ["issue_label.Doing"] }
+"issue_label.Done" = { meaning = "The issue's Foreman run ended.", code_names = ["issue_label.Done"] }
+"issue_label.Needs answer" = { meaning = "The run is paused for a human answer.", code_names = ["issue_label.Needs answer"] }
+"issue_label.Ready" = { meaning = "Adding this label requests a new run or resumes an eligible run.", code_names = ["issue_label.Ready"] }
+"issue_label.Stopped" = { meaning = "The issue's run is halted.", code_names = ["issue_label.Stopped"] }
+"issue_label.smoke" = { meaning = "The issue was filed as a live release smoke fixture.", code_names = ["issue_label.smoke"] }
