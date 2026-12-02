@@ -578,7 +578,9 @@ def is_batch_child(author: object, body: object) -> bool:
 
 
 _STATECHART = re.compile(
-    r"\r?\n\r?\n(```mermaid[ \t]*\r?\nstateDiagram-v2[ \t]*\r?\n(?:(?!^```)[^\n]*\n)*^```[ \t]*)\Z",
+    r"\r?\n\r?\n(```mermaid[ \t]*\r?\n"
+    r"(?:---[ \t]*\r?\n(?:(?!^---[ \t]*\r?$|^```)[^\n]*\n)*^---[ \t]*\r?\n)?"
+    r"stateDiagram-v2[ \t]*\r?\n(?:(?!^```)[^\n]*\n)*^```[ \t]*)\Z",
     re.MULTILINE,
 )
 
