@@ -44,3 +44,32 @@ class RuffGateTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn(rule, result.stdout)
                 self.assertIn(name, result.stdout)
+
+    def test_lint_accepts_clean_source_and_allows_tid251_in_tests(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            (root / "tests").mkdir()
+            (root / "src" / "clean.py").write_text("VALUE: int = 1\n", encoding="utf-8")
+            (root / "tests" / "test_sample.py").write_text(
+                "from typing import Any, cast\n\nVALUE: Any = cast(int, 1)\n",
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "ruff",
+                    "check",
+                    "--config",
+                    str(CONFIG),
+                    "--no-cache",
+                    "src",
+                    "tests",
+                ],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
