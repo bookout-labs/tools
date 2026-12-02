@@ -22,7 +22,7 @@ from pydantic import TypeAdapter
 from pydantic_core import to_jsonable_python
 
 from foreman.adapters import Call, CapabilityUnavailable, CliAdapter, ExecRoute, Outcome
-from foreman.adapters.antigravity import AntigravityAdapter, ISOLATED_HOME_NAME
+from foreman.adapters.antigravity import AntigravityAdapter
 from foreman.adapters.claude import ClaudeAdapter
 from foreman.adapters.codex import CodexAdapter
 from foreman.adapters.grok import GrokAdapter
@@ -36,7 +36,7 @@ from foreman.state import ChecksState, RunState
 from foreman.stage_output import DispatchPlan, PlanState
 from foreman.stages import STAGES
 from foreman.usd import BudgetUsd
-from foreman.workspace import ReviewScope
+from foreman.workspace import ReviewScope, antigravity_root
 
 worker_lock: ContextVar[int | None] = ContextVar("worker_lock", default=None)
 
@@ -207,6 +207,13 @@ def assignment(node: str, state: Mapping[str, object], instruction: str, kept: P
 ContainerRoute = Callable[[str], tuple[str, float]]
 
 
+def _antigravity_turn(stack: ExitStack, host_root: Path | None) -> Path | None:
+    if host_root is None:
+        return None
+    host_root.mkdir(mode=0o700, exist_ok=True)
+    return Path(stack.enter_context(TemporaryDirectory(prefix="foreman-antigravity-", dir=host_root)))
+
+
 class CliWorker:
     def __init__(self, cwd: Path, run: CommandRunner = run_worker_command, *, scratch_root: Path,
                  containers: ContainerRoute | None = None):
@@ -221,9 +228,11 @@ class CliWorker:
     def ask(self, model: ModelSpec, instruction: str, schema: str) -> Outcome:
         """One fresh read-only session outside the stages, as a scorer makes: no shell, no edits and no budget ledger."""
         adapter = ADAPTERS[model.family](model)
-        with TemporaryDirectory(prefix="foreman-worker-", dir=self.scratch_root) as directory:
+        with ExitStack() as stack:
+            directory = stack.enter_context(TemporaryDirectory(prefix="foreman-worker-", dir=self.scratch_root))
+            host_root = self.scratch_root.parent if model.family == "gemini" else None
             call = Call(f"{instruction}\n\nReturn exactly one JSON object that matches the output schema.", schema, edit=False,
-                        temp_dir=Path(directory), workdir=self.cwd.absolute())
+                        temp_dir=Path(directory), workdir=self.cwd.absolute(), host_temp_dir=_antigravity_turn(stack, host_root))
             try:
                 if model.family == "gpt":
                     call = replace(call, git_dirs=git_reads(self.cwd.absolute()))
@@ -282,14 +291,14 @@ class CliWorker:
                 # Kept only once the CLI launches; every earlier exit removes it.
                 stack.callback(lambda: launched or shutil.rmtree(kept))
             directory = kept or Path(stack.enter_context(TemporaryDirectory(prefix="foreman-worker-", dir=self.scratch_root)))
-            if model.family == "gemini":
-                stack.callback(shutil.rmtree, directory / ISOLATED_HOME_NAME, ignore_errors=True)
+            host_root = antigravity_root(self.scratch_root) if model.family == "gemini" else None
             cwd = directory if node in {"trace_write", "trace_check"} else self.cwd
             try:
                 call = Call(prompt, schema, edit=edit, checks=checks, drive=drive,
                             read_roots=read_roots, temp_dir=directory, budget_usd=BudgetUsd(Decimal(budget)) if budget else None,
                             resume=plan.resume if plan else None, workdir=cwd.absolute(),
-                            session_dir=self.scratch_root / "antigravity-sessions" if model.family == "gemini" else None)
+                            session_dir=host_root / "sessions" if host_root is not None else None,
+                            host_temp_dir=_antigravity_turn(stack, host_root))
                 if call.shell:
                     if self.containers is None:
                         raise CapabilityUnavailable(f"{node} runs commands, and this worker has no attempt container")

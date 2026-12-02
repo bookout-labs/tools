@@ -15,22 +15,23 @@ import threading
 import unittest
 from unittest.mock import patch
 
+from container_double import HostContainers
 from foreman.adapters import Call, CapabilityUnavailable, ExecRoute, NativeUsage, Session
 from foreman.adapters.antigravity import (
     AntigravityAdapter,
     EXEC_PERMISSION,
     ISOLATED_HOME_NAME,
-    PROFILE_NAME,
-    SETTINGS_NAME,
     TOKEN_RELATIVE_PATH,
     _symlink_chain,
     read_usage,
 )
 from foreman.budget import work_tokens
 from foreman.config import EFFORTS, FAMILIES, ModelSpec, load_config, order_for, parse_config
+from foreman.contract import parse_contract
 from foreman.stage_output import Attempt, AttemptUsage
 from foreman.state import ChecksState, RunState
 from foreman.worker import ADAPTERS, CliWorker, run_worker_command
+from foreman.workspace import LiveWorkspace
 
 SESSION = "2a88d933-475b-4c9c-b654-77efea77aee9"
 DIFF = "git --no-replace-objects diff --no-color a...b --"
@@ -122,6 +123,14 @@ def stage_env(root: Path, binary_body: str = "#!/bin/sh\nexit 0\n") -> tuple[Pat
     return binary, token
 
 
+def isolated_home(argv: list[str]) -> Path:
+    return Path(argv[4].removeprefix("HOME="))
+
+
+def settings_file(argv: list[str]) -> Path:
+    return Path(argv[argv.index("--settings") + 1])
+
+
 class AntigravityConfigAndAvailabilityTest(unittest.TestCase):
     def test_gemini_family_efforts_and_worker_registration(self):
         self.assertIn("gemini", FAMILIES)
@@ -160,8 +169,9 @@ class AntigravityConfigAndAvailabilityTest(unittest.TestCase):
         with TemporaryDirectory(dir=Path.cwd()) as folder:
             root = Path(folder).resolve()
             binary, token = stage_env(root)
-            call = Call("prompt", "{}", False, root / "attempt", workdir=root)
-            call.temp_dir.mkdir()
+            checkout = root / "checkout"
+            call = Call("prompt", "{}", False, checkout / "attempt", workdir=checkout)
+            call.temp_dir.mkdir(parents=True)
             with patch("foreman.adapters.antigravity.platform.system", return_value="Darwin"), \
                     patch("foreman.adapters.antigravity.shutil.which", side_effect=lambda name: "/usr/bin/sandbox-exec" if name == "sandbox-exec" else (str(binary) if name == str(binary) else None)), \
                     patch.dict(os.environ, {"FOREMAN_ANTIGRAVITY_BIN": str(binary), "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token)}, clear=False):
@@ -177,6 +187,12 @@ class AntigravityConfigAndAvailabilityTest(unittest.TestCase):
                     self.assertTrue(adapter.available())
                     argv = adapter.command(call)
                     self.assertIn(str(binary), argv)
+                    home = isolated_home(argv)
+                    self.assertFalse(home.is_relative_to(checkout))
+                    self.assertFalse(home.is_relative_to(call.scratch))
+                    self.assertTrue((home / TOKEN_RELATIVE_PATH).is_file())
+                    adapter.read(CompletedProcess(argv, 0, PROBE1_RO_STREAM, ""), call)
+                    self.assertFalse(home.exists())
 
             # Non-macOS or missing sandbox-exec refuses closed.
             for system, sandbox in (("Linux", "/usr/bin/sandbox-exec"), ("Windows", "/usr/bin/sandbox-exec"), ("Darwin", None)):
@@ -264,7 +280,7 @@ class AntigravityCommandAndPolicyTest(unittest.TestCase):
                         argv = adapter.command(call)
                         self.assertEqual(argv[:2], ["/usr/bin/sandbox-exec", "-f"])
                         self.assertEqual(argv[3], "/usr/bin/env")
-                        iso = attempt / ISOLATED_HOME_NAME
+                        iso = isolated_home(argv)
                         self.assertEqual(argv[4], f"HOME={iso}")
                         self.assertEqual(argv[5], "AGY_CLI_DISABLE_AUTO_UPDATE=true")
                         self.assertEqual(argv[6], str(binary))
@@ -281,8 +297,11 @@ class AntigravityCommandAndPolicyTest(unittest.TestCase):
                         self.assertEqual(staged_token.read_text(encoding="utf-8"), "oauth-secret-value-for-test")
                         self.assertEqual(json.loads((iso / ".gemini/config/hooks.json").read_text()), {})
                         mcp_cfg = json.loads((iso / ".gemini/config/mcp_config.json").read_text())
-                        settings = json.loads((attempt / SETTINGS_NAME).read_text())
-                        sandbox_text = (attempt / PROFILE_NAME).read_text()
+                        settings = json.loads(settings_file(argv).read_text())
+                        sandbox_text = Path(argv[2]).read_text()
+                        read_write = sandbox_text.split("(allow file-read* file-write*", 1)[1].split("\n(", 1)[0]
+                        self.assertIn(f'(subpath "{iso}")', read_write)
+                        self.assertNotIn(f'(subpath "{iso.parent}")', read_write)
                         session_subpath = f'(subpath "{call.session_dir}")'
                         self.assertEqual(sandbox_text.count(session_subpath), 1)
                         final_deny = sandbox_text.rsplit("(deny file-read* file-write*", 1)[1]
@@ -324,6 +343,7 @@ class AntigravityCommandAndPolicyTest(unittest.TestCase):
                         else:
                             self.assertIn("write_file(*)", perms["deny"])
                             self.assertFalse(any(rule.startswith("write_file(") for rule in perms["allow"]))
+                        adapter.read(CompletedProcess(argv, 0, PROBE1_RO_STREAM, ""), call)
 
     def test_read_and_write_rules_include_both_symlink_and_resolved_paths(self):
         adapter = AntigravityAdapter(ModelSpec.parse("gemini-4-neon-high"))
@@ -357,8 +377,8 @@ class AntigravityCommandAndPolicyTest(unittest.TestCase):
             with patch("foreman.adapters.antigravity.platform.system", return_value="Darwin"), \
                     patch("foreman.adapters.antigravity.shutil.which", side_effect=lambda name: "/usr/bin/sandbox-exec" if name == "sandbox-exec" else (str(binary) if name == str(binary) else None)), \
                     patch.dict(os.environ, {"FOREMAN_ANTIGRAVITY_BIN": str(binary), "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token)}):
-                adapter.command(call)
-            settings = json.loads((attempt / SETTINGS_NAME).read_text())
+                argv = adapter.command(call)
+            settings = json.loads(settings_file(argv).read_text())
             self.assertIs(settings["allowNonWorkspaceAccess"], True)
             perms = settings["permissions"]
             for path in (ws_link, real_ws, call.scratch, skills_link, real_skills, git_link, real_git):
@@ -433,10 +453,10 @@ class AntigravityCommandAndPolicyTest(unittest.TestCase):
                         "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token),
                         "DOCKER_HOST": f"unix://{sock_entry}",
                     }):
-                adapter.command(call)
+                argv = adapter.command(call)
 
-            profile = (attempt / PROFILE_NAME).read_text(encoding="utf-8")
-            settings = json.loads((attempt / SETTINGS_NAME).read_text(encoding="utf-8"))
+            profile = Path(argv[2]).read_text(encoding="utf-8")
+            settings = json.loads(settings_file(argv).read_text(encoding="utf-8"))
 
             for literal in (
                 entry_python,
@@ -477,15 +497,18 @@ class AntigravityCommandAndPolicyTest(unittest.TestCase):
             root = Path(folder).resolve()
             binary, token = stage_env(root)
             session_dir = root / "sessions"
+            checkout = root / "checkout"
+            checkout.mkdir()
             first_dir, second_dir = root / "first", root / "second"
-            first = Call("Plan.", "{}", False, first_dir, workdir=root, session_dir=session_dir)
+            first = Call("Plan.", "{}", False, first_dir, workdir=checkout, session_dir=session_dir)
             conversation = Path("conversations") / f"{SESSION}.db"
             brain = Path("brain") / SESSION
             with patch("foreman.adapters.antigravity.platform.system", return_value="Darwin"), \
                     patch("foreman.adapters.antigravity.shutil.which", side_effect=lambda name: "/usr/bin/sandbox-exec" if name == "sandbox-exec" else (str(binary) if name == str(binary) else None)), \
                     patch.dict(os.environ, {"FOREMAN_ANTIGRAVITY_BIN": str(binary), "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token)}):
                 argv = adapter.command(first)
-                cli = first_dir / ISOLATED_HOME_NAME / TOKEN_RELATIVE_PATH.parent
+                first_home = isolated_home(argv)
+                cli = first_home / TOKEN_RELATIVE_PATH.parent
                 for path, contents in {
                     conversation: "turn 1",
                     brain / "plan.md": "plan",
@@ -510,13 +533,14 @@ class AntigravityCommandAndPolicyTest(unittest.TestCase):
                     {path.relative_to(store) for path in store.rglob("*") if not path.is_dir() or path.is_symlink()},
                     {conversation, brain / "plan.md", Path("conversation_summaries.db")},
                 )
-                self.assertFalse((first_dir / ISOLATED_HOME_NAME).exists())
+                self.assertFalse(first_home.exists())
 
-                second = Call("Re-weigh.", "{}", False, second_dir, resume=first_outcome.session, workdir=root,
+                second = Call("Re-weigh.", "{}", False, second_dir, resume=first_outcome.session, workdir=checkout,
                               session_dir=session_dir)
                 argv = adapter.command(second)
                 self.assertEqual(argv[argv.index("--conversation") + 1], SESSION)
-                cli = second_dir / ISOLATED_HOME_NAME / TOKEN_RELATIVE_PATH.parent
+                second_home = isolated_home(argv)
+                cli = second_home / TOKEN_RELATIVE_PATH.parent
                 self.assertEqual((cli / conversation).read_text(), "turn 1")
                 self.assertEqual((cli / brain / "plan.md").read_text(), "plan")
                 self.assertEqual((cli / "conversation_summaries.db").read_text(), "summary")
@@ -536,7 +560,7 @@ class AntigravityCommandAndPolicyTest(unittest.TestCase):
                 self.assertEqual(outcome.session["totals"]["entries"]["turn"]["input_tokens"], 13677)
                 self.assertEqual((store / conversation).read_text(), "turn 2")
                 self.assertFalse((store / brain / "plan.md").exists())
-                self.assertFalse((second_dir / ISOLATED_HOME_NAME).exists())
+                self.assertFalse(second_home.exists())
                 self.assertEqual(list(session_dir.rglob(TOKEN_RELATIVE_PATH.name)), [])
 
     def test_resume_falls_back_when_store_is_missing_or_id_is_invalid(self):
@@ -547,6 +571,8 @@ class AntigravityCommandAndPolicyTest(unittest.TestCase):
             binary, token = stage_env(root)
             sessions = root / "sessions"
             sessions.mkdir()
+            checkout = root / "checkout"
+            checkout.mkdir()
             escaped = root / "escape" / "conversations"
             escaped.mkdir(parents=True)
             (escaped / "escape.db").write_text("outside the store")
@@ -556,11 +582,12 @@ class AntigravityCommandAndPolicyTest(unittest.TestCase):
                     ((None, SESSION), (sessions, SESSION), (sessions, "../escape"))
                 ):
                     with self.subTest(session_dir=session_dir, session_id=session_id):
-                        call = Call("Re-weigh.", "{}", False, root / f"turn-{index}", workdir=root,
+                        call = Call("Re-weigh.", "{}", False, root / f"turn-{index}", workdir=checkout,
                                     resume=Session(id=session_id, totals=totals), session_dir=session_dir)
                         argv = adapter.command(call)
                         self.assertNotIn("--conversation", argv)
-                        cli = call.temp_dir / ISOLATED_HOME_NAME / TOKEN_RELATIVE_PATH.parent
+                        home = isolated_home(argv)
+                        cli = home / TOKEN_RELATIVE_PATH.parent
                         self.assertFalse((cli / "conversations").exists())
                         (cli / "conversations").mkdir()
                         (cli / "escape.db").write_text("traversal input")
@@ -568,7 +595,7 @@ class AntigravityCommandAndPolicyTest(unittest.TestCase):
                         outcome = adapter.read(CompletedProcess(argv, 0, stream, ""), call)
                         assert outcome.usage is not None
                         self.assertEqual(outcome.usage.input_tokens, 13477)
-                        self.assertFalse((call.temp_dir / ISOLATED_HOME_NAME).exists())
+                        self.assertFalse(home.exists())
             self.assertEqual(list(sessions.iterdir()), [])
             self.assertEqual((escaped / "escape.db").read_text(), "outside the store")
 
@@ -711,36 +738,63 @@ class AntigravityParsingTest(unittest.TestCase):
             with self.subTest(bad_usage=bad_usage):
                 self.assertIsNone(read_usage(bad_usage))
 
-    def test_worker_verify_removes_staged_oauth_token_from_kept_attempt_dir(self):
+    def test_worker_verify_keeps_antigravity_state_outside_every_container_mount(self):
         with TemporaryDirectory(dir=Path.cwd()) as folder:
             root = Path(folder).resolve()
             checkout, scratch = root / "checkout", root / "scratch"
             checkout.mkdir()
             scratch.mkdir()
+            subprocess.run(["git", "init", "--quiet", str(checkout)], check=True)
+            containers = HostContainers()
+            workspace = LiveWorkspace(checkout, scratch=scratch, containers=containers)
+            contract = parse_contract((Path.cwd() / ".foreman/contract.yaml").read_bytes())
+            container = workspace._build(checkout, contract.model_copy(update={"setup": []}), log=None)
+            mounts = {mount.path.resolve() for mount in containers.specs[container].mounts}
+            self.assertTrue({checkout, scratch} <= mounts)
             binary, token = stage_env(root)
-            seen: list[list[str]] = []
+            homes: list[Path] = []
+            conversation = Path("conversations") / f"{SESSION}.db"
+            model = ModelSpec.parse("gemini-4-neon-high")
+
+            def assert_host_only(path: Path) -> None:
+                for mount in mounts:
+                    self.assertFalse(path.resolve().is_relative_to(mount), mount)
 
             def run(args, cwd, env):
-                seen.append(args)
-                attempt_dir = Path(env["TMPDIR"]).parent
-                staged = attempt_dir / ISOLATED_HOME_NAME / TOKEN_RELATIVE_PATH
+                home = isolated_home(args)
+                homes.append(home)
+                for path in (home, settings_file(args), Path(args[2])):
+                    assert_host_only(path)
+                staged = home / TOKEN_RELATIVE_PATH
                 self.assertEqual(stat.S_IMODE(staged.stat().st_mode), 0o600)
+                db = staged.parent / conversation
+                db.parent.mkdir()
+                db.write_text("verify conversation")
                 (Path(env["TMPDIR"]) / "capture.txt").write_text("kept-evidence", encoding="utf-8")
                 return CompletedProcess(args, 0, PROBE1_RO_STREAM, "")
 
             with patch("foreman.adapters.antigravity.platform.system", return_value="Darwin"), \
                     patch("foreman.adapters.antigravity.shutil.which", side_effect=lambda name: "/usr/bin/sandbox-exec" if name == "sandbox-exec" else (str(binary) if name == str(binary) else None)), \
                     patch.dict(os.environ, {"FOREMAN_ANTIGRAVITY_BIN": str(binary), "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token)}):
-                outcome = CliWorker(checkout, run, scratch_root=scratch, containers=lambda base: ("container-1", 1800))(
-                    "verify", ModelSpec.parse("gemini-4-neon-high"), {"run": RunState(repo="Org/App", issue=9)}, "verify"
+                outcome = CliWorker(checkout, run, scratch_root=scratch, containers=lambda base: (container, 1800))(
+                    "verify", model, {"run": RunState(repo="Org/App", issue=9)}, "verify"
                 )
+                adapter = AntigravityAdapter(model)
+                direct = Call("Edit.", "{}", edit=True, temp_dir=scratch / "direct", route=ExecRoute(container, checkout, 60))
+                argv = adapter.command(direct)
+                assert_host_only(isolated_home(argv))
+                adapter.read(CompletedProcess(argv, 0, PROBE1_RO_STREAM, ""), direct)
+                self.assertFalse(isolated_home(argv).exists())
             self.assertEqual(outcome.kind, "ran")
-            self.assertEqual(len(seen), 1)
+            [home] = homes
+            self.assertFalse(home.exists())
+            [db] = root.rglob(conversation.name)
+            self.assertEqual(db.read_text(), "verify conversation")
+            assert_host_only(db.parents[2])
             run_dir = scratch / "foreman-verify" / "Org-App-9"
             [kept] = list(run_dir.iterdir())
             self.assertEqual((kept / "scratch" / "capture.txt").read_text(encoding="utf-8"), "kept-evidence")
-            self.assertFalse((kept / ISOLATED_HOME_NAME).exists())
-            self.assertFalse((kept / ISOLATED_HOME_NAME / TOKEN_RELATIVE_PATH).exists())
+            self.assertEqual(list(root.rglob(TOKEN_RELATIVE_PATH.name)), [])
 
     def test_worker_persists_stage_conversations_but_not_scorer_conversations(self):
         with TemporaryDirectory(dir=Path.cwd()) as folder:
@@ -750,11 +804,16 @@ class AntigravityParsingTest(unittest.TestCase):
             scratch.mkdir()
             binary, token = stage_env(root)
             conversation = Path("conversations") / f"{SESSION}.db"
-            store = scratch / "antigravity-sessions"
+            store = root / "scratch.antigravity" / "sessions"
+            homes: list[Path] = []
             model = ModelSpec.parse("gemini-4-neon-high")
 
             def run(args, cwd, env):
-                cli = Path(env["TMPDIR"]).parent / ISOLATED_HOME_NAME / TOKEN_RELATIVE_PATH.parent
+                home = isolated_home(args)
+                homes.append(home)
+                self.assertFalse(home.is_relative_to(scratch))
+                self.assertFalse(home.is_relative_to(cwd))
+                cli = home / TOKEN_RELATIVE_PATH.parent
                 (cli / conversation).parent.mkdir()
                 (cli / conversation).write_text("worker conversation")
                 return CompletedProcess(args, 0, PROBE1_RO_STREAM, "")
@@ -766,7 +825,9 @@ class AntigravityParsingTest(unittest.TestCase):
                 self.assertFalse(store.exists())
                 self.assertEqual(worker("triage", model, {"run": RunState(repo="Org/App", issue=9)}, "Triage.").kind, "ran")
             self.assertEqual((store / SESSION / conversation).read_text(), "worker conversation")
-            self.assertEqual(list(scratch.rglob(TOKEN_RELATIVE_PATH.name)), [])
+            self.assertEqual(len(set(homes)), 2)
+            self.assertTrue(all(not home.exists() for home in homes))
+            self.assertEqual(list(root.rglob(TOKEN_RELATIVE_PATH.name)), [])
 
     def test_worker_removes_antigravity_home_and_token_on_timeout_and_error(self):
         failures = (
@@ -784,10 +845,10 @@ class AntigravityParsingTest(unittest.TestCase):
                 observed_homes: list[Path] = []
 
                 def failing_run(args, cwd, env, exc=error):
-                    attempt_dir = Path(env["TMPDIR"]).parent
-                    staged = attempt_dir / ISOLATED_HOME_NAME / TOKEN_RELATIVE_PATH
+                    home = isolated_home(args)
+                    staged = home / TOKEN_RELATIVE_PATH
                     self.assertEqual(stat.S_IMODE(staged.stat().st_mode), 0o600)
-                    observed_homes.append(attempt_dir / ISOLATED_HOME_NAME)
+                    observed_homes.append(home)
                     (Path(env["TMPDIR"]) / "partial.txt").write_text("partial-capture", encoding="utf-8")
                     raise exc
 
@@ -806,7 +867,6 @@ class AntigravityParsingTest(unittest.TestCase):
                     run_dir = scratch / "foreman-verify" / "Org-App-11"
                     [kept] = list(run_dir.iterdir())
                     self.assertEqual((kept / "scratch" / "partial.txt").read_text(encoding="utf-8"), "partial-capture")
-                    self.assertFalse((kept / ISOLATED_HOME_NAME).exists())
                 else:
                     self.assertEqual(list(scratch.iterdir()), [])
 
@@ -875,7 +935,7 @@ host_home = Path({str(fake_home)!r})
 read_root = Path({str(read_root)!r})
 outside = Path({str(outside)!r})
 saved_db = Path({str(saved_db)!r})
-settings_path = Path({str(attempt / SETTINGS_NAME)!r})
+settings_path = Path(sys.argv[sys.argv.index("--settings") + 1])
 settings = json.loads(settings_path.read_text(encoding="utf-8"))
 mcp_cfg = json.loads((home / ".gemini/config/mcp_config.json").read_text(encoding="utf-8"))
 mcp_ok = False

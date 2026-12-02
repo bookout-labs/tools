@@ -115,6 +115,8 @@ class Call:
     # The worker's checkout or isolated working directory, for adapters whose host sandbox binds it explicitly.
     workdir: Path | None = None
     session_dir: Path | None = None
+    # The private, host-only staging directory owned by a worker call.
+    host_temp_dir: Path | None = None
 
     @property
     def shell(self) -> bool:

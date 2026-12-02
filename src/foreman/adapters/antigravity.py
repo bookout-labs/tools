@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -217,6 +218,24 @@ def _conversation_db(root: Path, session_id: str) -> Path | None:
 def _resume_db(call: Call) -> Path | None:
     store = _session_store(call.session_dir, call.resume["id"] if call.resume else None)
     return _conversation_db(store, store.name) if store is not None else None
+
+
+def _workdir(call: Call) -> Path:
+    return call.workdir or (call.route.workdir if call.route is not None else Path.cwd().absolute())
+
+
+def _turn_directory(call: Call) -> Path:
+    if call.host_temp_dir is not None:
+        return call.host_temp_dir
+    # A direct caller's attempt directory can be under the mounted scratch root. Start beside the checkout.
+    workdir = _workdir(call)
+    checkout = call.route.workdir if call.route is not None else workdir
+    parent = checkout.resolve().parent
+    for path in (workdir, call.scratch, *call.git_dirs, *call.read_roots):
+        root = path.resolve()
+        if parent.is_relative_to(root):
+            parent = root.parent
+    return parent / f"foreman-antigravity-{sha256(os.fsencode(call.temp_dir.absolute())).hexdigest()}"
 
 
 def _ignore_brain_entries(folder: str, names: list[str]) -> list[str]:
@@ -531,30 +550,37 @@ class AntigravityAdapter:
         token_source = resolve_token_file()
         if call.shell and call.route is None:
             raise CapabilityUnavailable("Antigravity: the call has no attempt container to run its commands in")
-        workdir = call.workdir or (call.route.workdir if call.route is not None else Path.cwd().absolute())
+        workdir = _workdir(call)
         real_home = Path.home()
         docker_host, docker_sock = _docker_endpoint(real_home) if call.shell else (None, None)
-        isolated_home = call.temp_dir / ISOLATED_HOME_NAME
+        directory = _turn_directory(call)
+        if call.host_temp_dir is None:
+            directory.mkdir(mode=0o700)
+        isolated_home = directory / ISOLATED_HOME_NAME
+        settings_path = directory / SETTINGS_NAME
+        profile_path = directory / PROFILE_NAME
         conversation: tuple[str, ...] = ()
-        if (db := _resume_db(call)) is not None:
-            _copy_conversation(db, isolated_home / TOKEN_RELATIVE_PATH.parent)
-            conversation = ("--conversation", db.stem)
-        _stage_home(call, isolated_home, token_source, docker_host)
-        settings_path = call.temp_dir / SETTINGS_NAME
-        settings_path.write_text(json.dumps(_build_settings(call, workdir, isolated_home)), encoding="utf-8")
-        profile_path = call.temp_dir / PROFILE_NAME
-        profile_path.write_text(
-            _build_seatbelt_profile(
-                real_home=real_home,
-                isolated_home=isolated_home,
-                workdir=workdir,
-                call=call,
-                binary=binary,
-                settings_path=settings_path,
-                docker_sock=docker_sock,
-            ),
-            encoding="utf-8",
-        )
+        try:
+            if (db := _resume_db(call)) is not None:
+                _copy_conversation(db, isolated_home / TOKEN_RELATIVE_PATH.parent)
+                conversation = ("--conversation", db.stem)
+            _stage_home(call, isolated_home, token_source, docker_host)
+            settings_path.write_text(json.dumps(_build_settings(call, workdir, isolated_home)), encoding="utf-8")
+            profile_path.write_text(
+                _build_seatbelt_profile(
+                    real_home=real_home,
+                    isolated_home=isolated_home,
+                    workdir=workdir,
+                    call=call,
+                    binary=binary,
+                    settings_path=settings_path,
+                    docker_sock=docker_sock,
+                ),
+                encoding="utf-8",
+            )
+        except BaseException:
+            shutil.rmtree(directory)
+            raise
         directories = [str(root) for root in call.read_roots]
         if call.shell:
             directories.append(str(call.scratch))
@@ -583,7 +609,8 @@ class AntigravityAdapter:
         ]
 
     def read(self, process: CompletedProcess[str], call: Call) -> Outcome:
-        isolated_home = call.temp_dir / ISOLATED_HOME_NAME
+        directory = _turn_directory(call)
+        isolated_home = directory / ISOLATED_HOME_NAME
         turn = AntigravityTurn()
         previous = None
         try:
@@ -602,7 +629,7 @@ class AntigravityAdapter:
                     previous = resume["totals"]
                 _save_conversation(isolated_home, call.session_dir, turn.session_id)
             finally:
-                shutil.rmtree(isolated_home, ignore_errors=True)
+                shutil.rmtree(directory, ignore_errors=True)
 
         kind, output, detail = self._result(process, turn, call)
         outcome = build_outcome(
