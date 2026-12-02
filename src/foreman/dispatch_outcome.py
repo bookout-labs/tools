@@ -18,8 +18,12 @@ if TYPE_CHECKING:
     from foreman.worker import WorkerResult
 
 
-def settle(state: DispatchState, run: DispatchRun, reservation: Reservation,
-           evidence: WorkerResult | None) -> DispatchUpdate:
+def settle(
+    state: DispatchState,
+    run: DispatchRun,
+    reservation: Reservation,
+    evidence: WorkerResult | None,
+) -> DispatchUpdate:
     stage, caps = state["stage"], run.start
     model, plan = ModelSpec.parse(reservation["model"]), state.get("plan")
     assert plan is not None
@@ -37,42 +41,95 @@ def settle(state: DispatchState, run: DispatchRun, reservation: Reservation,
         update["sessions"] = held
     if run.edits and evidence is None:
         update["session"] = None
-    if outcome and outcome.kind == "failed":  # Invalid output stays stopped, charged like any attempt.
-        return {**update, "halt": Halt.invalid_output, "detail": f"{stage} output from {model.name}: {outcome.detail}"}
-    attempts = (state["caller"].get("attempts", []) + state.get("attempts", []) + [record])[caps.budget_attempt_offset:]
+    if (
+        outcome and outcome.kind == "failed"
+    ):  # Invalid output stays stopped, charged like any attempt.
+        return {
+            **update,
+            "halt": Halt.invalid_output,
+            "detail": f"{stage} output from {model.name}: {outcome.detail}",
+        }
+    attempts = (
+        state["caller"].get("attempts", []) + state.get("attempts", []) + [record]
+    )[caps.budget_attempt_offset :]
     if outcome and outcome.kind == "budget_exhausted":
-        parts = (f"{stage} {model.name} exhausted its dollar budget.", dollar_detail(caps.max_budget_usd, attempts),
-                 record.get("detail"), outcome.detail)
-        return {**update, "halt": Halt.budget_exceeded, "detail": " ".join(part for part in parts if part)}
+        parts = (
+            f"{stage} {model.name} exhausted its dollar budget.",
+            dollar_detail(caps.max_budget_usd, attempts),
+            record.get("detail"),
+            outcome.detail,
+        )
+        return {
+            **update,
+            "halt": Halt.budget_exceeded,
+            "detail": " ".join(part for part in parts if part),
+        }
     turn = state.get("followup")
     if evidence is None or outcome is None:
         if detail := budget_stop(caps.max_tokens, caps.max_budget_usd, attempts):
             return {**update, "halt": Halt.budget_exceeded, "detail": detail}
-        return {**update, "sessions": {}, "followup": None if turn and turn["session"] else turn}
+        return {
+            **update,
+            "sessions": {},
+            "followup": None if turn and turn["session"] else turn,
+        }
     try:
         if evidence.fingerprint is None:
-            return {**update, "halt": Halt.git_failed, "detail": "Could not read the worker's resulting worktree."}
+            return {
+                **update,
+                "halt": Halt.git_failed,
+                "detail": "Could not read the worker's resulting worktree.",
+            }
         if evidence.fingerprint != run.fingerprint():
-            return {**update, "halt": Halt.dirty_worktree, "detail": "The worktree differs from the saved result."}
+            return {
+                **update,
+                "halt": Halt.dirty_worktree,
+                "detail": "The worktree differs from the saved result.",
+            }
         if outcome.kind in {"quota", "cli_missing"}:
             sessions = dict(held)
             if run.edits and not (turn and turn["session"]) and outcome.session:
                 sessions[model.name] = outcome.session
             # A stopped continuation never resumes. The next model receives the original instruction.
-            return {**update, "index": state.get("index", 0) + 1, "sessions": sessions,
-                    "followup": {**turn, "session": None} if turn and isinstance(turn["answer"], str) else None}
+            return {
+                **update,
+                "index": state.get("index", 0) + 1,
+                "sessions": sessions,
+                "followup": {**turn, "session": None}
+                if turn and isinstance(turn["answer"], str)
+                else None,
+            }
         original = turn["answer"] if turn and turn["session"] else None
-        output = apply_weights(stage, original, outcome.output) if isinstance(original, dict) else outcome.output
+        output = (
+            apply_weights(stage, original, outcome.output)
+            if isinstance(original, dict)
+            else outcome.output
+        )
         run.validate(plan, model.name, output)
         if not isinstance(original, dict) and reported_findings(stage, output):
             if outcome.session is None:
-                raise InvalidOutput("Findings were returned without a session to weigh them.")
-            return {**update, "followup": Followup(session=outcome.session, answer=output)}
+                raise InvalidOutput(
+                    "Findings were returned without a session to weigh them."
+                )
+            return {
+                **update,
+                "followup": Followup(session=outcome.session, answer=output),
+            }
     except InvalidOutput as exc:
         if turn is not None or not outcome.session:
-            return {**update, "halt": Halt.invalid_output, "detail": f"{stage} output from {model.name}: {exc}"}
-        sessions = {name: session for name, session in held.items() if name != model.name}
-        return {**update, "sessions": sessions, "followup": Followup(session=outcome.session, answer=str(exc))}
+            return {
+                **update,
+                "halt": Halt.invalid_output,
+                "detail": f"{stage} output from {model.name}: {exc}",
+            }
+        sessions = {
+            name: session for name, session in held.items() if name != model.name
+        }
+        return {
+            **update,
+            "sessions": sessions,
+            "followup": Followup(session=outcome.session, answer=str(exc)),
+        }
     except WorkspaceError as exc:
         return {**update, "halt": Halt.git_failed, "detail": str(exc)}
     update["output"] = output

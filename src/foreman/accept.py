@@ -40,7 +40,12 @@ class SavedRuns(Protocol):
 
 
 # GitHub's events that wake a run in merge, by the payload key that names its pull request. A check names none.
-MERGE_EVENTS = {"pull_request": "pull_request", "pull_request_review": "pull_request", "check_suite": None, "status": None}
+MERGE_EVENTS = {
+    "pull_request": "pull_request",
+    "pull_request_review": "pull_request",
+    "check_suite": None,
+    "status": None,
+}
 
 
 class Accepted(NamedTuple):
@@ -54,7 +59,13 @@ class AcceptError(ValueError):
     pass
 
 
-def accept_event(name: str, payload: object, runs: SavedRuns, *, merge_repository: Callable[[str], None] = lambda repo: None) -> list[Accepted]:
+def accept_event(
+    name: str,
+    payload: object,
+    runs: SavedRuns,
+    *,
+    merge_repository: Callable[[str], None] = lambda repo: None,
+) -> list[Accepted]:
     """Start on an `issues` delivery whose added label is Ready on a real issue. Admission re-reads the issue live. A Ready for
     an issue whose saved run this release cannot read raises CheckpointVersionError, like a comment.
 
@@ -81,9 +92,15 @@ def accept_event(name: str, payload: object, runs: SavedRuns, *, merge_repositor
     if name in MERGE_EVENTS:
         return _merge_wakes(name, payload, runs, merge_repository)
     if (name, payload.get("action")) == ("issue_comment", "created"):
-        comment, issue, repository = payload.get("comment"), payload.get("issue"), payload.get("repository")
+        comment, issue, repository = (
+            payload.get("comment"),
+            payload.get("issue"),
+            payload.get("repository"),
+        )
         if not (is_dict(comment) and is_dict(issue) and is_dict(repository)):
-            raise AcceptError("an issue_comment delivery needs comment, issue and repository")
+            raise AcceptError(
+                "an issue_comment delivery needs comment, issue and repository"
+            )
         if "pull_request" in issue:
             return []
         repo, number = _identity(repository, issue)
@@ -92,26 +109,54 @@ def accept_event(name: str, payload: object, runs: SavedRuns, *, merge_repositor
         if isinstance(login, str) and isinstance(body, str) and is_escape(body):
             # The App's issue comment webhook delivers a foreman escape to the issue's run once its PR merged (scorers.escape_input).
             merged = runs.merged(repo, number)
-            return [Accepted("escape", repo, number)] if merged is not None and login.casefold() == merged.casefold() else []
+            return (
+                [Accepted("escape", repo, number)]
+                if merged is not None and login.casefold() == merged.casefold()
+                else []
+            )
         run = runs.open(repo, number)
-        if run is None or not isinstance(login, str) or not isinstance(body, str) or login.casefold() != run.login.casefold():
+        if (
+            run is None
+            or not isinstance(login, str)
+            or not isinstance(body, str)
+            or login.casefold() != run.login.casefold()
+        ):
             return []
-        wakes = (is_stop(body) or run.question is not None and run.question.answer_in(body) is not None
-                 or any(prompt.answer_in(body) is not None for prompt in run.lane_questions))
+        wakes = (
+            is_stop(body)
+            or run.question is not None
+            and run.question.answer_in(body) is not None
+            or any(prompt.answer_in(body) is not None for prompt in run.lane_questions)
+        )
         return [Accepted("wake", repo, number)] if wakes else []
     if (name, payload.get("action")) == ("issues", "closed"):
         issue, repository = payload.get("issue"), payload.get("repository")
         if not (is_dict(issue) and is_dict(repository)):
             raise AcceptError("an issues delivery needs issue and repository")
         author = issue.get("user")
-        if "pull_request" in issue or (is_dict(author) and is_batch_child(author.get("login"), issue.get("body"))):
+        if "pull_request" in issue or (
+            is_dict(author) and is_batch_child(author.get("login"), issue.get("body"))
+        ):
             return []
         repo, number = _identity(repository, issue)
-        return [] if runs.open(repo, number) is not None else [Accepted("recheck", repo, number)]
+        return (
+            []
+            if runs.open(repo, number) is not None
+            else [Accepted("recheck", repo, number)]
+        )
     if name != "issues" or payload.get("action") != "labeled":
         return []
-    label, issue, repository, sender = payload.get("label"), payload.get("issue"), payload.get("repository"), payload.get("sender")
-    if is_dict(sender) and isinstance(login := sender.get("login"), str) and login.casefold() == BOT_LOGIN.casefold():
+    label, issue, repository, sender = (
+        payload.get("label"),
+        payload.get("issue"),
+        payload.get("repository"),
+        payload.get("sender"),
+    )
+    if (
+        is_dict(sender)
+        and isinstance(login := sender.get("login"), str)
+        and login.casefold() == BOT_LOGIN.casefold()
+    ):
         return []
     if not (is_dict(label) and is_dict(issue) and is_dict(repository)):
         raise AcceptError("an issues delivery needs label, issue and repository")
@@ -124,8 +169,12 @@ def accept_event(name: str, payload: object, runs: SavedRuns, *, merge_repositor
     return [Accepted("start", repo, number)]
 
 
-def _merge_wakes(name: str, payload: Mapping[object, object], runs: SavedRuns,
-                 merge_repository: Callable[[str], None]) -> list[Accepted]:
+def _merge_wakes(
+    name: str,
+    payload: Mapping[object, object],
+    runs: SavedRuns,
+    merge_repository: Callable[[str], None],
+) -> list[Accepted]:
     if name == "check_suite" and payload.get("action") != "completed":
         return []
     repository = payload.get("repository")
@@ -138,25 +187,40 @@ def _merge_wakes(name: str, payload: Mapping[object, object], runs: SavedRuns,
         if not is_dict(pull := payload.get(key)):
             raise AcceptError(f"a {name} delivery needs {key}")
         number = _number(pull, f"{key}.number")
-        if name == "pull_request" and payload.get("action") == "closed" and pull.get("merged") is True:
+        if (
+            name == "pull_request"
+            and payload.get("action") == "closed"
+            and pull.get("merged") is True
+        ):
             merged_pr = number
-    answers = [Accepted("wake", repo, run.issue, merged_pr) for run in runs.in_merge(repo)
-               if number is None or run.pull_request == number]
+    answers = [
+        Accepted("wake", repo, run.issue, merged_pr)
+        for run in runs.in_merge(repo)
+        if number is None or run.pull_request == number
+    ]
     merge_repository(repo)
     return answers
 
 
-def _identity(repository: Mapping[object, object], issue: Mapping[object, object]) -> tuple[str, int]:
+def _identity(
+    repository: Mapping[object, object], issue: Mapping[object, object]
+) -> tuple[str, int]:
     return _repository(repository), _number(issue, "issue.number")
 
 
 def _repository(repository: Mapping[object, object]) -> str:
-    if not isinstance(repo := repository.get("full_name"), str) or not REPOSITORY.fullmatch(repo):
+    if not isinstance(
+        repo := repository.get("full_name"), str
+    ) or not REPOSITORY.fullmatch(repo):
         raise AcceptError("repository.full_name must be OWNER/NAME")
     return repo
 
 
 def _number(item: Mapping[object, object], field: str) -> int:
-    if not isinstance(number := item.get("number"), int) or isinstance(number, bool) or number < 1:
+    if (
+        not isinstance(number := item.get("number"), int)
+        or isinstance(number, bool)
+        or number < 1
+    ):
         raise AcceptError(f"{field} must be a positive integer")
     return number

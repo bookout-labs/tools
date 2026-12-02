@@ -19,8 +19,15 @@ if TYPE_CHECKING:
 START = "<!-- foreman:pr-explanation -->"
 END = "<!-- /foreman:pr-explanation -->"
 SECTION = re.compile(rf"(?m)^{START}\n.*?^{END}$", re.DOTALL)
-HEADINGS = ("What changed and why", "Where it changes the drawing", "How you can check it", "How to stop or reverse it")
-HEADING = re.compile(r" {0,3}#{1,6}[ \t]+(" + "|".join(HEADINGS) + r")(?:[ \t]+#+)?[ \t]*")
+HEADINGS = (
+    "What changed and why",
+    "Where it changes the drawing",
+    "How you can check it",
+    "How to stop or reverse it",
+)
+HEADING = re.compile(
+    r" {0,3}#{1,6}[ \t]+(" + "|".join(HEADINGS) + r")(?:[ \t]+#+)?[ \t]*"
+)
 BLUEPRINT = "docs/graph/blueprint"
 
 
@@ -51,7 +58,9 @@ _CLOSE_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 _LIST_ITEM = re.compile(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)])( +|$)")
 _BLANK_LINE = re.compile(r"(\n(?:[ \t]*\n)+)")
 _BACKTICKS = re.compile(r"`+")
-_PROSE_TOKEN = re.compile(r"(?:https?://|\]\()[^\s<>()]*(?:\([^\s<>()]*\)[^\s<>()]*)*|#(?=\d)|[<>]")
+_PROSE_TOKEN = re.compile(
+    r"(?:https?://|\]\()[^\s<>()]*(?:\([^\s<>()]*\)[^\s<>()]*)*|#(?=\d)|[<>]"
+)
 _PROSE_ESCAPES = {"#": "&#35;", "<": "&lt;", ">": "&gt;"}
 _ESCAPED_START = START.replace("<", "&lt;").replace(">", "&gt;")
 _ESCAPED_END = END.replace("<", "&lt;").replace(">", "&gt;")
@@ -64,7 +73,9 @@ class _FenceTracker:
 
     @property
     def closing_line(self) -> str | None:
-        return " " * self._indents[-1] + self._marker if self._marker is not None else None
+        return (
+            " " * self._indents[-1] + self._marker if self._marker is not None else None
+        )
 
     def consume(self, line: str) -> bool:
         expanded = line.expandtabs(4)
@@ -75,7 +86,7 @@ class _FenceTracker:
                 self._indents.pop()
                 self._marker = None
         if self._marker is not None:
-            close = _CLOSE_FENCE.match(expanded[self._indents[-1]:])
+            close = _CLOSE_FENCE.match(expanded[self._indents[-1] :])
             if close and close[1].startswith(self._marker):
                 self._marker = None
             return True
@@ -84,14 +95,16 @@ class _FenceTracker:
             # Five or more spaces after a marker begin indented code within the item.
             padding = item.end() - item.start(1)
             self._indents.append(item.end() if 1 <= padding <= 4 else item.start(1) + 1)
-        opening = _OPEN_FENCE.match(expanded[self._indents[-1]:])
+        opening = _OPEN_FENCE.match(expanded[self._indents[-1] :])
         if opening and not (opening[1][0] == "`" and "`" in opening[2]):
             self._marker = opening[1]
         return self._marker is not None
 
 
 def _escape_prose_text(text: str) -> str:
-    return _PROSE_TOKEN.sub(lambda match: _PROSE_ESCAPES.get(match.group(), match.group()), text)
+    return _PROSE_TOKEN.sub(
+        lambda match: _PROSE_ESCAPES.get(match.group(), match.group()), text
+    )
 
 
 def _format_prose(block: str) -> str:
@@ -111,7 +124,11 @@ def _format_prose(block: str) -> str:
             opened = _BACKTICKS.match(part, pos)
             assert opened is not None
             close = next(
-                (m.end() for m in _BACKTICKS.finditer(part, opened.end()) if m.end() - m.start() == opened.end() - pos),
+                (
+                    m.end()
+                    for m in _BACKTICKS.finditer(part, opened.end())
+                    if m.end() - m.start() == opened.end() - pos
+                ),
                 -1,
             )
             if close == -1:
@@ -174,7 +191,9 @@ def combine_implementations(texts: Iterable[str]) -> str:
     return "\n\n".join(combined)
 
 
-def drawings(workspace: Workspace, repo: str, base: str, head: str, *, setup_base: str) -> str:
+def drawings(
+    workspace: Workspace, repo: str, base: str, head: str, *, setup_base: str
+) -> str:
     if repo.casefold() != "bookout-labs/tools":
         return "This pull request changes no Foreman stage."
     allow_shas = (setup_base, base, head)
@@ -182,8 +201,10 @@ def drawings(workspace: Workspace, repo: str, base: str, head: str, *, setup_bas
         paths = sorted(workspace.changed_files(base, head))
         output: list[str] = []
         invoke = shlex.join((f"{BLUEPRINT}/pr_drawings.py", base, json.dumps(paths)))
-        command = ('python=python3; if [ -x .venv/bin/python ]; then python=.venv/bin/python; fi; '
-                   f'PYTHONPATH=src "$python" {invoke}')
+        command = (
+            "python=python3; if [ -x .venv/bin/python ]; then python=.venv/bin/python; fi; "
+            f'PYTHONPATH=src "$python" {invoke}'
+        )
         exit_code = workspace.run(command, base=setup_base, log=output.append)
         if exit_code != 0:
             return UNAVAILABLE
@@ -195,16 +216,28 @@ def drawings(workspace: Workspace, repo: str, base: str, head: str, *, setup_bas
             path = "dispatch" if stage == "dispatch" else f"stages/{stage}"
             approved = workspace.tracked_file(base, f"{BLUEPRINT}/views/{path}.mmd")
             for label, revision, drawing in (
-                ("Approved drawing", base, approved.decode() if approved is not None else ""),
+                (
+                    "Approved drawing",
+                    base,
+                    approved.decode() if approved is not None else "",
+                ),
                 ("Drawing from checked code", head, native),
             ):
-                source = redact(drawing, allow_shas=allow_shas).replace("`", "#96;").rstrip()
-                block = f"```mermaid\n{source}\n```" if source else "Drawing unavailable."
-                rendered.append(f"**{stage.title()} · {label} · `{redact(revision, allow_shas=allow_shas)}`**\n\n{block}")
+                source = (
+                    redact(drawing, allow_shas=allow_shas).replace("`", "#96;").rstrip()
+                )
+                block = (
+                    f"```mermaid\n{source}\n```" if source else "Drawing unavailable."
+                )
+                rendered.append(
+                    f"**{stage.title()} · {label} · `{redact(revision, allow_shas=allow_shas)}`**\n\n{block}"
+                )
     except (WorkspaceError, ValidationError, UnicodeError):
         return UNAVAILABLE
     if result["unknown"]:
-        paths = ", ".join(prose(path, allow_shas=allow_shas) for path in result["unknown"])
+        paths = ", ".join(
+            prose(path, allow_shas=allow_shas) for path in result["unknown"]
+        )
         rendered.append(f"Foreman could not determine which stages own {paths}.")
     return "\n\n".join(rendered) or "This pull request changes no Foreman stage."
 
@@ -222,16 +255,50 @@ def explanation(state: "DeliveryState", workspace: Workspace) -> str:
     allow_shas = (target.base_sha, base, head)
     render_prose = partial(prose, allow_shas=allow_shas)
     sections = _implementation_sections(state.get("implementation", ""))
-    why, where, proof, reverse = (render_prose(sections.get(name, "")) for name in HEADINGS)
-    issue = f"[the cleared issue](https://github.com/{target.repo}/issues/{target.issue})" if target.issue else "the cleared issue"
+    why, where, proof, reverse = (
+        render_prose(sections.get(name, "")) for name in HEADINGS
+    )
+    issue = (
+        f"[the cleared issue](https://github.com/{target.repo}/issues/{target.issue})"
+        if target.issue
+        else "the cleared issue"
+    )
     reason = render_prose(state["plan"].build_title(target.request))
-    why = "\n\n".join(filter(None, (why, f"This work addresses {issue}. {reason}".rstrip())))
-    where = "\n\n".join(filter(None, (where, drawings(workspace, target.repo, base, head, setup_base=target.base_sha))))
-    proof = proof or "Foreman verified the repository checks at this revision. The builder supplied no success or failure example."
-    reverse = reverse or ("Before merge, post a comment on the issue with `foreman stop` on its first line. "
-                          "After merge, request a revert of this pull request.")
-    return "\n\n".join((
-        START, redact(f"Foreman checked revision `{head}` against base `{base}`. {lines}", allow_shas=allow_shas),
-        *(f"### {heading}\n\n{paragraph}" for heading, paragraph in zip(HEADINGS, (why, where, proof, reverse), strict=True)),
-        END,
-    ))
+    why = "\n\n".join(
+        filter(None, (why, f"This work addresses {issue}. {reason}".rstrip()))
+    )
+    where = "\n\n".join(
+        filter(
+            None,
+            (
+                where,
+                drawings(
+                    workspace, target.repo, base, head, setup_base=target.base_sha
+                ),
+            ),
+        )
+    )
+    proof = (
+        proof
+        or "Foreman verified the repository checks at this revision. The builder supplied no success or failure example."
+    )
+    reverse = reverse or (
+        "Before merge, post a comment on the issue with `foreman stop` on its first line. "
+        "After merge, request a revert of this pull request."
+    )
+    return "\n\n".join(
+        (
+            START,
+            redact(
+                f"Foreman checked revision `{head}` against base `{base}`. {lines}",
+                allow_shas=allow_shas,
+            ),
+            *(
+                f"### {heading}\n\n{paragraph}"
+                for heading, paragraph in zip(
+                    HEADINGS, (why, where, proof, reverse), strict=True
+                )
+            ),
+            END,
+        )
+    )
