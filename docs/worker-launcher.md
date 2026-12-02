@@ -10,8 +10,11 @@ Aliases and extensions are excluded. Git syntax is `git fetch origin main`,
 `git push origin HEAD:BRANCH`, `git push origin BRANCH`, `git ls-remote origin`,
 or `git clone https://github.com/bookout-labs/tools DIRECTORY`.
 Push branches may use `refs/heads/`. Main, tags, deletes, force pushes, and
-network options are excluded. Set origin and every push URL to the allowed HTTPS
-repository. Run local git directly with the [worker identity](app-credentials.md).
+network options are excluded. Set `origin` to
+`https://github.com/bookout-labs/tools` so Git uses it for both fetch and push.
+Leave `remote.origin.pushurl` unset in checkout configuration. The launcher
+rejects a separate push URL even when it matches `origin`, and rejects local
+URL rewrites. Run local git directly with the [worker identity](app-credentials.md).
 Commands are noninteractive with captured, redacted output and a 30-second deadline.
 After an ambiguous write failure, inspect GitHub receipts before retrying.
 
