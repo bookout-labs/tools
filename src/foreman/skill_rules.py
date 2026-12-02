@@ -38,7 +38,11 @@ class SkillMethod(BaseModel):
     def source(self, root: Path) -> Path:
         if self.kind == "repository_skill":
             return PACKAGE_SKILLS / Path(self.path).name
-        return root / self.path if self.repository == "pstack" else root / self.repository / self.path
+        return (
+            root / self.path
+            if self.repository == "pstack"
+            else root / self.repository / self.path
+        )
 
 
 class SkillRule(BaseModel):
@@ -61,15 +65,32 @@ class SkillRule(BaseModel):
 class SkillMissing(ValueError):
     halt: Literal["skill_missing"] = "skill_missing"
 
-    def __init__(self, pin: SkillPin, method: str | None = None, detail: str | None = None, *, source: Repository = "pstack"):
-        self.reason: SkillFailureReason = "pin_unavailable" if method is None else "method_missing"
-        reason = "pin unavailable" if method is None else f"method missing at pin ({method})"
-        super().__init__(f"{source} {reason}, commit {pin.commit}" + (f": {detail}" if detail else ""))
+    def __init__(
+        self,
+        pin: SkillPin,
+        method: str | None = None,
+        detail: str | None = None,
+        *,
+        source: Repository = "pstack",
+    ):
+        self.reason: SkillFailureReason = (
+            "pin_unavailable" if method is None else "method_missing"
+        )
+        reason = (
+            "pin unavailable" if method is None else f"method missing at pin ({method})"
+        )
+        super().__init__(
+            f"{source} {reason}, commit {pin.commit}"
+            + (f": {detail}" if detail else "")
+        )
 
 
 def git(root: Path, *args: str) -> str:
     return subprocess.run(
-        ["git", "-C", str(root), *args], check=True, capture_output=True, text=True,
+        ["git", "-C", str(root), *args],
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout.strip()
 
 
@@ -86,15 +107,34 @@ def export_skills(pin: SkillPin, matt_skills: SkillPin, scratch: Path) -> Path:
             checkout.mkdir()
             destination.mkdir(exist_ok=True)
             git(checkout, "init", "--quiet")
-            git(checkout, "fetch", "--quiet", "--no-tags", "--depth=1", "--", source.repository, source.commit)
-            git(checkout, "archive", "--format=tar", f"--output={archive.resolve()}", f"FETCH_HEAD:{source.directory}")
+            git(
+                checkout,
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--depth=1",
+                "--",
+                source.repository,
+                source.commit,
+            )
+            git(
+                checkout,
+                "archive",
+                "--format=tar",
+                f"--output={archive.resolve()}",
+                f"FETCH_HEAD:{source.directory}",
+            )
             with tarfile.open(archive) as bundle:
                 bundle.extractall(destination, filter="data")
         except (OSError, subprocess.CalledProcessError, tarfile.TarError) as exc:
             raise SkillMissing(source, source=name) from exc
 
-    for rule in (rule for stage in STAGES.values() for rule in stage.skills
-                 if rule.skill.kind in {"skill", "leaf_prompt"}):
+    for rule in (
+        rule
+        for stage in STAGES.values()
+        for rule in stage.skills
+        if rule.skill.kind in {"skill", "leaf_prompt"}
+    ):
         method = rule.skill
         pin, name = pins[method.repository], method.path
         try:
@@ -125,38 +165,89 @@ def target_skills(workspace: str, path: str) -> list[Path]:
     checkout, pattern = Path(workspace), re.sub(r"<[a-z]+>", "*", path)
     depth = len(PurePosixPath(pattern).parts)
     try:
-        listed = subprocess.run(["git", "--no-replace-objects", "ls-tree", "-rz", "HEAD", "--", *TARGET_SKILL_DIRECTORIES],
-                                cwd=checkout, capture_output=True, check=True, timeout=30).stdout
+        listed = subprocess.run(
+            [
+                "git",
+                "--no-replace-objects",
+                "ls-tree",
+                "-rz",
+                "HEAD",
+                "--",
+                *TARGET_SKILL_DIRECTORIES,
+            ],
+            cwd=checkout,
+            capture_output=True,
+            check=True,
+            timeout=30,
+        ).stdout
     except (OSError, subprocess.SubprocessError) as exc:
-        raise TargetSkillUnreadable(f"The target checkout's skills could not be listed: {exc}") from exc
-    files = {entry.split(b"\t", 1)[1].decode(): entry.split(b" ", 1)[0] for entry in listed.split(b"\0") if entry}
+        raise TargetSkillUnreadable(
+            f"The target checkout's skills could not be listed: {exc}"
+        ) from exc
+    files = {
+        entry.split(b"\t", 1)[1].decode(): entry.split(b" ", 1)[0]
+        for entry in listed.split(b"\0")
+        if entry
+    }
     found: dict[str, Path] = {}
     for directory in TARGET_SKILL_DIRECTORIES:
         for name, mode in sorted(files.items()):
-            relative = PurePosixPath(name).relative_to(directory) if name.startswith(f"{directory}/") else None
+            relative = (
+                PurePosixPath(name).relative_to(directory)
+                if name.startswith(f"{directory}/")
+                else None
+            )
             # match() anchors only at the right, so the depth must agree too.
-            if (relative is not None and mode in (b"100644", b"100755") and len(relative.parts) == depth
-                    and relative.match(pattern)):
+            if (
+                relative is not None
+                and mode in (b"100644", b"100755")
+                and len(relative.parts) == depth
+                and relative.match(pattern)
+            ):
                 found.setdefault(relative.parts[0], checkout / name)
     return list(found.values())
 
 
-def loaded_builder_methods(builder: "BuilderSession", attempts: Sequence["AttemptRecord"],
-                           pin: SkillPin, journal: "AttemptJournal | None") -> Sequence[str]:
+def loaded_builder_methods(
+    builder: "BuilderSession",
+    attempts: Sequence["AttemptRecord"],
+    pin: SkillPin,
+    journal: "AttemptJournal | None",
+) -> Sequence[str]:
     # Claude and Codex require the named conversation. Other adapters can start without it.
-    if journal is None or ModelSpec.parse(builder["model"]).family not in {"claude", "gpt"}:
+    if journal is None or ModelSpec.parse(builder["model"]).family not in {
+        "claude",
+        "gpt",
+    }:
         return ()
     for attempt in reversed(attempts):
-        if attempt["stage"] != "implement" or attempt["model"] != builder["model"] or not (key := attempt.get("attempt_id")):
+        if (
+            attempt["stage"] != "implement"
+            or attempt["model"] != builder["model"]
+            or not (key := attempt.get("attempt_id"))
+        ):
             continue
         receipt = journal.read(key)
-        if not isinstance(receipt, bool) and receipt.outcome.session == builder["session"]:
-            return attempt["methods"] if attempt["outcome"] == "ran" and attempt["commit"] == pin.commit else ()
+        if (
+            not isinstance(receipt, bool)
+            and receipt.outcome.session == builder["session"]
+        ):
+            return (
+                attempt["methods"]
+                if attempt["outcome"] == "ran" and attempt["commit"] == pin.commit
+                else ()
+            )
     return ()
 
 
-def stage_methods(stage: str, state: "DeliveryState", root: Path | None, workspace: Workspace, *,
-                  loaded_methods: Sequence[str] = ()) -> tuple[str, list[str], list[str]]:
+def stage_methods(
+    stage: str,
+    state: "DeliveryState",
+    root: Path | None,
+    workspace: Workspace,
+    *,
+    loaded_methods: Sequence[str] = (),
+) -> tuple[str, list[str], list[str]]:
     from foreman.stages import STAGES, VERIFY_SKILL
 
     instructions: list[str] = []
@@ -169,25 +260,34 @@ def stage_methods(stage: str, state: "DeliveryState", root: Path | None, workspa
         method = rule.skill
         if method == VERIFY_SKILL:
             checks = state["checks"]
-            path, base = checks.verify_skill, checks.candidate_base(state["run"].base_sha)
+            path, base = (
+                checks.verify_skill,
+                checks.candidate_base(state["run"].base_sha),
+            )
             if path and (copy := workspace.pin_verify_skill(base, path)) is not None:
                 entry = copy / path
                 try:
                     skill = entry.read_text(encoding="utf-8")
                 except (OSError, UnicodeError) as exc:
-                    raise TargetSkillUnreadable(f"The verify skill {path} at {base} could not be read as UTF-8: {exc}") from exc
+                    raise TargetSkillUnreadable(
+                        f"The verify skill {path} at {base} could not be read as UTF-8: {exc}"
+                    ) from exc
                 methods.append(path)
                 roots.append(str(entry.parent))
-                instructions.append(f"Foreman read {path} at the candidate's base {base}. Follow the entry point text below. "
-                                    f"The read-only entry point is {entry}. "
-                                    f"Open its recipes and helpers relative to {entry.parent}. Use the published checkout "
-                                    f"for references outside that directory. The entry point's full text follows.\n{skill}")
+                instructions.append(
+                    f"Foreman read {path} at the candidate's base {base}. Follow the entry point text below. "
+                    f"The read-only entry point is {entry}. "
+                    f"Open its recipes and helpers relative to {entry.parent}. Use the published checkout "
+                    f"for references outside that directory. The entry point's full text follows.\n{skill}"
+                )
             continue
         if method.kind == "target_skill":
             checkout = state["run"].workspace
             for found in target_skills(checkout, method.path):
                 methods.append(found.relative_to(checkout).as_posix())
-                instructions.append(f"Read {found} in full and follow it to verify the change.")
+                instructions.append(
+                    f"Read {found} in full and follow it to verify the change."
+                )
             continue
         directory = PACKAGE_SKILLS if method.kind == "repository_skill" else root
         assert directory is not None
@@ -201,15 +301,23 @@ def stage_methods(stage: str, state: "DeliveryState", root: Path | None, workspa
         if method.repository == "pstack" and method.kind in {"skill", "leaf_prompt"}:
             pinned.add(read)
     if pinned and methods == list(loaded_methods):
-        instructions = ["Continue applying the pinned skills from the earlier turn.",
-                        *(read for read in instructions if read not in pinned)]
+        instructions = [
+            "Continue applying the pinned skills from the earlier turn.",
+            *(read for read in instructions if read not in pinned),
+        ]
     return "\n\n".join(instructions), methods, roots
 
 
-def review_skill_files(methods: Sequence[str], read_roots: Sequence[Path]) -> tuple[Path, ...]:
+def review_skill_files(
+    methods: Sequence[str], read_roots: Sequence[Path]
+) -> tuple[Path, ...]:
     from foreman.stages import STAGES
 
     # Review's method roots precede its drawing and related checkout roots.
     export = next((root for root in read_roots if root != PACKAGE_SKILLS), None)
-    return tuple(method.source(export or PACKAGE_SKILLS) for rule in STAGES["review"].skills
-                 if (method := rule.skill).path in methods and (method.kind == "repository_skill" or export is not None))
+    return tuple(
+        method.source(export or PACKAGE_SKILLS)
+        for rule in STAGES["review"].skills
+        if (method := rule.skill).path in methods
+        and (method.kind == "repository_skill" or export is not None)
+    )

@@ -27,7 +27,10 @@ class CostUnknown:
 def claude_spend(attempts: Sequence[AttemptRecord]) -> Decimal | None:
     spent = Decimal(0)
     for attempt in attempts:
-        if not (attempt["model"] or "").startswith("claude-") or attempt["outcome"] == "cli_missing":
+        if (
+            not (attempt["model"] or "").startswith("claude-")
+            or attempt["outcome"] == "cli_missing"
+        ):
             continue
         if "dollar_charge" in attempt:
             spent += Decimal(attempt["dollar_charge"])
@@ -39,7 +42,9 @@ def claude_spend(attempts: Sequence[AttemptRecord]) -> Decimal | None:
     return spent
 
 
-def dollar_admission(limit: BudgetUsd, attempts: Sequence[AttemptRecord]) -> Remaining | Exhausted | CostUnknown:
+def dollar_admission(
+    limit: BudgetUsd, attempts: Sequence[AttemptRecord]
+) -> Remaining | Exhausted | CostUnknown:
     spent = claude_spend(attempts)
     if spent is None:
         return CostUnknown()
@@ -50,7 +55,10 @@ def dollar_admission(limit: BudgetUsd, attempts: Sequence[AttemptRecord]) -> Rem
 def cut_off(attempts: Sequence[AttemptRecord], stage: str) -> bool:
     """Whether the stage's last call was sent and cut off with no result, and charged so. Its edits are that attempt's own, so a
     checkout on the owned branch at the attempt's parent holds them, and the call made again continues on them (dispatch)."""
-    return bool(attempts) and (attempts[-1]["stage"], attempts[-1]["outcome"]) == (stage, "interrupted")
+    return bool(attempts) and (attempts[-1]["stage"], attempts[-1]["outcome"]) == (
+        stage,
+        "interrupted",
+    )
 
 
 def work_tokens(attempts: Sequence[AttemptRecord]) -> int | None:
@@ -82,15 +90,27 @@ def token_summary(attempts: Sequence[AttemptRecord]) -> TokenSummary:
     buckets: dict[str, tuple[int, int]] = {}
     bucket: Literal["input", "output", "cache_read", "cache_creation"]
     for bucket in ("input", "output", "cache_read", "cache_creation"):
-        values = [value for a in charged if (u := a["usage"]) is not None and (value := u[bucket]) is not None]
+        values = [
+            value
+            for a in charged
+            if (u := a["usage"]) is not None and (value := u[bucket]) is not None
+        ]
         buckets[bucket] = (sum(values), len(values))
-    return TokenSummary(sum(buckets[b][0] for b in ("input", "output", "cache_creation")),
-                        sum("work_charge" in a or work_tokens([a]) is None for a in charged), buckets, len(charged))
+    return TokenSummary(
+        sum(buckets[b][0] for b in ("input", "output", "cache_creation")),
+        sum("work_charge" in a or work_tokens([a]) is None for a in charged),
+        buckets,
+        len(charged),
+    )
 
 
 def dollar_detail(limit: str, attempts: Sequence[AttemptRecord]) -> str:
     spend = claude_spend(attempts)
-    return (f"Run Claude spend: ${spend}." if spend is not None else "Run Claude spend: unknown.") + f" Dollar allowance: ${limit}. Set by FOREMAN_MAX_BUDGET_USD."
+    return (
+        f"Run Claude spend: ${spend}."
+        if spend is not None
+        else "Run Claude spend: unknown."
+    ) + f" Dollar allowance: ${limit}. Set by FOREMAN_MAX_BUDGET_USD."
 
 
 def budget_stop(cap: int, limit: str, attempts: Sequence[AttemptRecord]) -> str | None:
@@ -101,22 +121,38 @@ def budget_stop(cap: int, limit: str, attempts: Sequence[AttemptRecord]) -> str 
     if (work := work_tokens(attempts)) is None:
         return "usage_unknown: A launched attempt has unknown work usage; the work cap cannot be enforced. Set by FOREMAN_MAX_TOKENS."
     if work >= cap and last is not None:
-        spent = (f"was charged the remaining allowance of {last['work_charge']} work tokens"
-                 if "work_charge" in last else f"used {work_tokens([last])} work tokens. Measured work overshoot: {work - cap}")
-        return (f"Run used {work} work tokens; cap is {cap}. Last attempt: {last['stage']} {last['model']} {spent}. "
-                f"An in-flight attempt can overshoot the cap.{charged} Set by FOREMAN_MAX_TOKENS.")
+        spent = (
+            f"was charged the remaining allowance of {last['work_charge']} work tokens"
+            if "work_charge" in last
+            else f"used {work_tokens([last])} work tokens. Measured work overshoot: {work - cap}"
+        )
+        return (
+            f"Run used {work} work tokens; cap is {cap}. Last attempt: {last['stage']} {last['model']} {spent}. "
+            f"An in-flight attempt can overshoot the cap.{charged} Set by FOREMAN_MAX_TOKENS."
+        )
     match dollar_admission(BudgetUsd(Decimal(limit)), attempts):
         case CostUnknown():
-            return ("usage_unknown: A Claude attempt ran without a dollar cost. The allowance cannot be enforced. "
-                    + dollar_detail(limit, attempts))
+            return (
+                "usage_unknown: A Claude attempt ran without a dollar cost. The allowance cannot be enforced. "
+                + dollar_detail(limit, attempts)
+            )
         case Exhausted():
             return dollar_detail(limit, attempts) + charged
         case _:
             return None
 
 
-def reservation_with_known_charges(cap: int, limit: str, attempts: Sequence[AttemptRecord], detail: str) -> bool:
+def reservation_with_known_charges(
+    cap: int, limit: str, attempts: Sequence[AttemptRecord], detail: str
+) -> bool:
     """A reservation halt can renew only when the active budget has measured charges."""
-    return (bool(attempts) and detail == budget_stop(cap, limit, attempts)
-            and all("work_charge" not in attempt and "dollar_charge" not in attempt
-                    and attempt["outcome"] not in {"interrupted", "budget_exhausted"} for attempt in attempts))
+    return (
+        bool(attempts)
+        and detail == budget_stop(cap, limit, attempts)
+        and all(
+            "work_charge" not in attempt
+            and "dollar_charge" not in attempt
+            and attempt["outcome"] not in {"interrupted", "budget_exhausted"}
+            for attempt in attempts
+        )
+    )

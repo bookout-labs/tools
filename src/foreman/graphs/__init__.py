@@ -43,9 +43,13 @@ def load_graph(name: str) -> GraphCommand | None:
     try:
         module = import_module(qualified) if find_spec(qualified) is not None else None
     except Exception as exc:
-        raise GraphLoadError(f"cannot load graph {name!r} ({type(exc).__name__})") from exc
+        raise GraphLoadError(
+            f"cannot load graph {name!r} ({type(exc).__name__})"
+        ) from exc
     if module is None:
-        raise GraphLookupError(f"the installed Foreman release does not include graph {name!r}")
+        raise GraphLookupError(
+            f"the installed Foreman release does not include graph {name!r}"
+        )
     command: object = getattr(module, "command", None)
     if not isinstance(command, GraphCommand) or not callable(command.run):
         raise GraphLoadError(f"graph {name!r} must export a command with a run method")

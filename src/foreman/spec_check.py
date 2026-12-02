@@ -8,7 +8,15 @@ from pydantic import Field, PositiveInt, model_validator
 from foreman.contracts import InvalidOutput
 from foreman.finding import blocks
 from foreman.stage_output import (
-    Contract, PlanState, SettledRuling, SpecCandidate, SpecRound as SpecRound, SpecCheckOutput, SpecCitation, SpecFinding, SliceFinding,
+    Contract,
+    PlanState,
+    SettledRuling,
+    SpecCandidate,
+    SpecRound as SpecRound,
+    SpecCheckOutput,
+    SpecCitation,
+    SpecFinding,
+    SliceFinding,
     SliceRecord,
 )
 
@@ -26,13 +34,17 @@ class SpecHistory(Contract):
 
     def clears(self, revision: str) -> bool:
         """Whether the latest check of this revision found no blocking gap."""
-        checked = [entry for entry in self.rounds if entry.candidate["revision"] == revision]
+        checked = [
+            entry for entry in self.rounds if entry.candidate["revision"] == revision
+        ]
         return bool(checked) and not checked[-1].findings
 
     @classmethod
     def cleared(cls, plan: PlanState) -> bool:
         """Whether the checker's saved verdict clears the plan's current candidate."""
-        return plan.spec_candidate is not None and cls.model_validate(plan.spec_history).clears(plan.spec_candidate["revision"])
+        return plan.spec_candidate is not None and cls.model_validate(
+            plan.spec_history
+        ).clears(plan.spec_candidate["revision"])
 
 
 class SpecApproval(Contract):
@@ -59,14 +71,22 @@ class AcceptedSpecCheck(Contract):
     def valid_approval(self) -> Self:
         expected = None
         if self.history.rounds and self.verdict == "clear":
-            expected = SpecApproval(revision=self.history.rounds[-1].candidate["revision"], round=len(self.history.rounds))
+            expected = SpecApproval(
+                revision=self.history.rounds[-1].candidate["revision"],
+                round=len(self.history.rounds),
+            )
         if self.approval != expected:
             raise ValueError("approval must match the accepted history")
         return self
 
 
-def accept(past: SpecHistory, output: SpecCheckOutput, candidate: SpecCandidate, *,
-           cited: Callable[[SpecCitation], bool] = lambda _: False) -> AcceptedSpecCheck:
+def accept(
+    past: SpecHistory,
+    output: SpecCheckOutput,
+    candidate: SpecCandidate,
+    *,
+    cited: Callable[[SpecCitation], bool] = lambda _: False,
+) -> AcceptedSpecCheck:
     """Record one check of the exact candidate. Earlier rounds constrain nothing but settled rulings."""
     candidate = SpecCandidate.from_record(candidate.record())
     slices = {s.title for s in candidate.slices}
@@ -82,10 +102,19 @@ def accept(past: SpecHistory, output: SpecCheckOutput, candidate: SpecCandidate,
     findings: list[SpecFinding] = []
     notes: list[SpecFinding] = []
     for finding in reported:
-        blocking = blocks(finding.weight) and finding.ruling_id is None and finding.cites is not None and cited(finding.cites)
+        blocking = (
+            blocks(finding.weight)
+            and finding.ruling_id is None
+            and finding.cites is not None
+            and cited(finding.cites)
+        )
         destination = findings if blocking else notes
         destination.append(finding)
     entry = SpecRound(candidate=candidate.record(), findings=findings, notes=notes)
     history = SpecHistory(rounds=[*past.rounds, entry], settled=past.settled)
-    approval = None if findings else SpecApproval(revision=candidate.revision, round=len(history.rounds))
+    approval = (
+        None
+        if findings
+        else SpecApproval(revision=candidate.revision, round=len(history.rounds))
+    )
     return AcceptedSpecCheck(history=history, approval=approval)

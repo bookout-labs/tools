@@ -10,7 +10,14 @@ from threading import Thread
 from typing_extensions import override
 
 from foreman._raw import is_dict
-from foreman.receiver import MAX_BODY, PORT, TIMEOUT, Refused, verified_payload, webhook_secret
+from foreman.receiver import (
+    MAX_BODY,
+    PORT,
+    TIMEOUT,
+    Refused,
+    verified_payload,
+    webhook_secret,
+)
 from foreman.studio import PRODUCTION_PORT, TOOLS
 from foreman.studio.controller import Controller
 from foreman.studio.host import LOCAL, Host
@@ -25,13 +32,22 @@ def wakes_release(event: str, repo: str, payload: object) -> bool:
         return False
     if event == "push":
         return payload.get("ref") == "refs/heads/main"
-    if event == "pull_request" and is_dict(pr := payload.get("pull_request")) and is_dict(base := pr.get("base")):
-        return base.get("ref") == "main" and (payload.get("action") == "dequeued" or
-                                              payload.get("action") == "closed" and pr.get("merged") is True)
+    if (
+        event == "pull_request"
+        and is_dict(pr := payload.get("pull_request"))
+        and is_dict(base := pr.get("base"))
+    ):
+        return base.get("ref") == "main" and (
+            payload.get("action") == "dequeued"
+            or payload.get("action") == "closed"
+            and pr.get("merged") is True
+        )
     return False
 
 
-def listener(controller: Controller, port: int = PORT, *, production: bool = False) -> ThreadingHTTPServer:
+def listener(
+    controller: Controller, port: int = PORT, *, production: bool = False
+) -> ThreadingHTTPServer:
     class Delivery(BaseHTTPRequestHandler):
         timeout = TIMEOUT
 
@@ -46,7 +62,10 @@ def listener(controller: Controller, port: int = PORT, *, production: bool = Fal
                 return self.send_error(413)
             if not delivery or len(delivery) > 128 or delivery.startswith("studio:"):
                 return self.send_error(400)
-            event, signature = self.headers.get("X-GitHub-Event"), self.headers.get("X-Hub-Signature-256")
+            event, signature = (
+                self.headers.get("X-GitHub-Event"),
+                self.headers.get("X-Hub-Signature-256"),
+            )
             try:
                 body = self.rfile.read(int(length))
                 if len(body) != int(length):
@@ -61,7 +80,9 @@ def listener(controller: Controller, port: int = PORT, *, production: bool = Fal
             name = repository.get("full_name") if is_dict(repository) else None
             repo = name.lower() if isinstance(name, str) else ""
             try:
-                stored = controller.intake.accept(Envelope(delivery, event, signature, body, repo))
+                stored = controller.intake.accept(
+                    Envelope(delivery, event, signature, body, repo)
+                )
             except sqlite3.Error:
                 return self.send_error(503, "The delivery could not be stored.")
             if stored and wakes_release(event, repo, payload):
@@ -71,7 +92,11 @@ def listener(controller: Controller, port: int = PORT, *, production: bool = Fal
 
         def do_GET(self) -> None:
             sha = self.path.removeprefix("/production/")
-            if not production or not self.path.startswith("/production/") or not commit_sha(sha):
+            if (
+                not production
+                or not self.path.startswith("/production/")
+                or not commit_sha(sha)
+            ):
                 return self.send_error(404)
             status, active = controller.production(sha)
             body = json.dumps({"status": status, "sha": active}).encode()
@@ -91,14 +116,30 @@ def listener(controller: Controller, port: int = PORT, *, production: bool = Fal
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=Path, required=True)
-    parser.add_argument("--source", type=Path, required=True, help="Dedicated tools Git clone")
-    parser.add_argument("--initial-sha", required=True, help="The initial smoke-verified receiver commit")
-    parser.add_argument("--initial-tag", required=True, help="The initial verified delivery-N tag")
+    parser.add_argument(
+        "--source", type=Path, required=True, help="Dedicated tools Git clone"
+    )
+    parser.add_argument(
+        "--initial-sha",
+        required=True,
+        help="The initial smoke-verified receiver commit",
+    )
+    parser.add_argument(
+        "--initial-tag", required=True, help="The initial verified delivery-N tag"
+    )
     parser.add_argument("--initial-schema", type=int, required=True)
-    parser.add_argument("--retry-sha", help="Record an explicit retry of a failed release and exit")
+    parser.add_argument(
+        "--retry-sha", help="Record an explicit retry of a failed release and exit"
+    )
     args = parser.parse_args()
-    if not commit_sha(args.initial_sha) or args.initial_schema < 1 or not TAG.fullmatch(f"refs/tags/{args.initial_tag}"):
-        parser.error("Supply an initial delivery-N tag, its full commit SHA and its schema version.")
+    if (
+        not commit_sha(args.initial_sha)
+        or args.initial_schema < 1
+        or not TAG.fullmatch(f"refs/tags/{args.initial_tag}")
+    ):
+        parser.error(
+            "Supply an initial delivery-N tag, its full commit SHA and its schema version."
+        )
     state = args.state.resolve()
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
     host = Host(state, args.source.resolve())
@@ -111,10 +152,21 @@ def main() -> int:
             return 0
         if not journal.deployments():
             host.verify_initial(args.initial_tag, args.initial_sha)
-            journal.save(Deployment(sha=args.initial_sha, tag=args.initial_tag, schema_version=args.initial_schema,
-                                    previous=args.initial_sha, phase="active", evidence="Operator-verified initial release."))
+            journal.save(
+                Deployment(
+                    sha=args.initial_sha,
+                    tag=args.initial_tag,
+                    schema_version=args.initial_schema,
+                    previous=args.initial_sha,
+                    phase="active",
+                    evidence="Operator-verified initial release.",
+                )
+            )
         controller = Controller(host, Intake(journal), Publisher(), webhook_secret())
-        with listener(controller) as server, listener(controller, PRODUCTION_PORT, production=True) as receipts:
+        with (
+            listener(controller) as server,
+            listener(controller, PRODUCTION_PORT, production=True) as receipts,
+        ):
             Thread(target=controller.intake.dispatch, daemon=True).start()
             Thread(target=controller.serve, daemon=True).start()
             Thread(target=receipts.serve_forever, daemon=True).start()
