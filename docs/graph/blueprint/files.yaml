@@ -63,13 +63,16 @@ docs/graph/blueprint/prompts/implement.md:
       and a visible failure example, each with its exact command and observed result.
       Say when an
 
-      outcome is expected. Use the accepted red/green evidence or link to it when
-      available. Keep the
+      outcome is expected. Report the commands you ran and the results you observed
+      on this revision.
 
-      targeted command distinct from the full check command. Give a specific way to
-      stop or reverse the
+      Describe the accepted red/green test evidence when available. Omit prior Verify
+      comment links from
 
-      change.
+      the explanation. Verify posts fresh evidence after publication. Keep the targeted
+      command distinct
+
+      from the full check command. Give a specific way to stop or reverse the change.
 
       Write the explanation as it will appear on the published pull request, treating
       publication and the checks you ran as complete.

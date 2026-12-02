@@ -33,6 +33,15 @@ class BlueprintGenerationTest(unittest.TestCase):
             builder,
         )
 
+    def test_builder_uses_current_results_instead_of_prior_verify_links(self):
+        builder = (BLUEPRINT / "prompts" / "implement.md").read_text(encoding="utf-8")
+        check_section = builder.partition("Under `### How you can check it`")[2].partition("\nWrite the explanation")[0]
+        instruction = " ".join(check_section.split())
+        self.assertIn("Report the commands you ran and the results you observed on this revision.", instruction)
+        self.assertIn("Describe the accepted red/green test evidence when available.", instruction)
+        self.assertIn("Omit prior Verify comment links from the explanation. Verify posts fresh evidence after publication.",
+                      instruction)
+
     def test_spec_requires_pre_merge_proof_at_the_candidate_revision(self):
         spec = (BLUEPRINT / "prompts" / "spec.md").read_text(encoding="utf-8")
         self.assertEqual(spec, (ROOT / "src/foreman/stages/spec.md").read_text(encoding="utf-8"))

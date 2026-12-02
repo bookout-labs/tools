@@ -377,6 +377,30 @@ class WorkerExpiryTest(CredentialFixture):
 
 
 class WorkerPromptTest(unittest.TestCase):
+    def test_implement_repair_receives_verify_diagnostics_without_the_prior_comment_link(self):
+        import json
+
+        from foreman.delivery import stage_text
+        from foreman.stage_output import VerifyState
+        from foreman.state import WorkState
+        from foreman.worker import assignment
+
+        prior_head = "a" * 40
+        criterion = {"criterion": "The item list loads.", "result": "failed",
+                     "observation": "The item list returned an error.", "evidence": "captures/items.txt"}
+        report = VerifyState(outcome="posted", tested_head=prior_head, criteria=[criterion],
+                             evidence_url="https://github.com/a/b/pull/7#issuecomment-91")
+        state = {"work": WorkState(published_head=prior_head, attempt_head=prior_head), "verify": report}
+
+        prompt = assignment("implement", state, stage_text("implement"), None)
+        diagnostics = json.loads(prompt.split("Delivery state:\n")[1])["verify"]
+
+        self.assertEqual(diagnostics["tested_head"], prior_head)
+        self.assertEqual(diagnostics["criteria"], [criterion])
+        self.assertFalse(diagnostics["stale"])
+        self.assertNotIn("evidence_url", diagnostics)
+        self.assertNotIn(report.evidence_url, prompt)
+
     def test_no_worker_is_told_its_check_may_not_reproduce_and_each_runs_its_commands_in_the_container(self):
         from foreman.state import ChecksState, RunState
         from foreman.worker import assignment
