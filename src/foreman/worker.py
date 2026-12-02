@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 from typing import Callable, TypeAlias
 from uuid import uuid4
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 from pydantic_core import to_jsonable_python
 
 from foreman._raw import is_list
@@ -176,7 +176,7 @@ def _test_file_changed(test: str, paths: frozenset[str], modules: set[str]) -> b
     file, _, classname, _ = parts
     if isinstance(file, str) and file:
         return file in paths
-    # Pytest's xunit2 reports omit the file attribute and name the module in classname.
+    # Pytest xUnit2 classnames name the module relative to where pytest collected it.
     return isinstance(classname, str) and any(module in modules for module in (classname, classname.rpartition(".")[0]))
 
 
@@ -186,7 +186,11 @@ def _prompt_check_report(checks: ChecksState, selection: PromptTestSelection) ->
         return {**projected, "base_tests": None}
 
     paths = selection.paths.union(checks.acceptance_tests)
-    modules = {path.removesuffix(".py").replace("/", ".") for path in paths if path.endswith(".py")}
+    modules: set[str] = set()
+    for path in paths:
+        if path.endswith(".py"):
+            parts = path.removesuffix(".py").split("/")
+            modules.update(".".join(parts[start:]) for start in range(len(parts)))
     retained: dict[str, TestCases] = {}
     totals: TestCases = {"passed": 0, "failed": 0, "skipped": 0}
     for test, cases in checks.base_tests.items():
@@ -205,12 +209,17 @@ def prompt_inputs(node: str, state: Mapping[str, object]) -> object:
     include: dict[str, PromptFields | set[str] | bool] | None = None
     exclude: dict[str, PromptFields | set[str] | bool] = {"run": {"model_orders"}}
     run = {"repo", "issue", "request", "workspace", "base_sha"}
+    saved_checks: ChecksState | None = None
     if node in {"implement", "implement_tests", "review"} and "checks" in inputs:
-        selection = state.get("review_test_selection")
-        if not isinstance(selection, PromptTestSelection):
-            selection = PromptTestSelection.from_plan(PlanState.model_validate(inputs.get("plan", {})))
-        saved_checks = ChecksState.model_validate(inputs["checks"])
-        inputs["checks"] = _prompt_check_report(saved_checks, selection)
+        try:
+            saved_checks = ChecksState.model_validate(inputs["checks"])
+        except ValidationError:
+            pass
+        else:
+            selection = state.get("review_test_selection")
+            if not isinstance(selection, PromptTestSelection):
+                selection = PromptTestSelection.from_plan(PlanState.model_validate(inputs.get("plan", {})))
+            inputs["checks"] = _prompt_check_report(saved_checks, selection)
     if node == "implement":
         exclude["verify"] = {"evidence_url"}
     elif node == "spec_check":
@@ -236,16 +245,18 @@ def prompt_inputs(node: str, state: Mapping[str, object]) -> object:
             checks["verify_skill"] = True
             checks["base_tests"] = {canonical_test_id(entry["test"]) for item in plan.build_slices for entry in item["removed_tests"]}
         else:
-            checks.update(base_tests=True, base_test_totals=True, equivalent_mutations=True)
-            saved_checks = ChecksState.model_validate(state.get("checks", {}))
-            if saved_checks.failure_output:
-                checks["failure_output"] = True
-            claimed_records = {index for index, record in enumerate(saved_checks.mutations)
-                               if record["id"] in saved_checks.equivalent_mutations}
-            if claimed_records:
-                checks["mutations"] = claimed_records
             include["verify"] = {"tested_head", "criteria", "evidence_url", "stale"}
             include["review"] = {"review_findings": {"__all__": {"reviewed_head", "base", "findings"}}}
+            if saved_checks is None:
+                include["checks"] = True
+            else:
+                checks.update(base_tests=True, base_test_totals=True, equivalent_mutations=True)
+                if saved_checks.failure_output:
+                    checks["failure_output"] = True
+                claimed_records = {index for index, record in enumerate(saved_checks.mutations)
+                                   if record["id"] in saved_checks.equivalent_mutations}
+                if claimed_records:
+                    checks["mutations"] = claimed_records
     return to_jsonable_python(inputs, include=include, exclude=exclude)
 
 

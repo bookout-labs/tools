@@ -16,7 +16,7 @@ from foreman.runner import issue_thread, saved_run
 from foreman.stage_output import AttemptRecord
 from foreman.stages import STAGES
 from foreman.state import checkpoint_store
-from foreman.worker import assignment
+from foreman.worker import PromptTestSelection, assignment
 
 
 class PromptSample(TypedDict):
@@ -27,6 +27,7 @@ class PromptSample(TypedDict):
 
 
 _SAMPLES = TypeAdapter(list[PromptSample])
+_REVIEW_SELECTION = TypeAdapter(PromptTestSelection)
 _BYTES_PER_TEXT_TOKEN = 4
 
 
@@ -42,7 +43,10 @@ def measure_prompts(samples: Sequence[PromptSample]) -> dict[str, object]:
         if stage not in STAGES:
             raise ValueError(f"Unknown prompt stage {stage!r}.")
         kept = sample.get("kept")
-        prompt = assignment(stage, sample["state"], sample["instruction"], Path(kept) if kept is not None else None)
+        state = sample["state"]
+        if "review_test_selection" in state:
+            state = {**state, "review_test_selection": _REVIEW_SELECTION.validate_python(state["review_test_selection"])}
+        prompt = assignment(stage, state, sample["instruction"], Path(kept) if kept is not None else None)
         sizes[stage].append(len(prompt.encode("utf-8")))
     return {
         "bytes_per_estimated_text_token": _BYTES_PER_TEXT_TOKEN,

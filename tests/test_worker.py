@@ -467,6 +467,42 @@ class JUnitPromptTest(unittest.TestCase):
                 self.assertLess(len(json.dumps(delivered["base_tests"])), len(json.dumps(baseline)) // 4)
         self.assertEqual(len(checks.base_tests), 55)
 
+    def test_nested_pytest_xunit2_classnames_keep_changed_tests(self):
+        import json
+        from foreman.check_output import check_reports
+        from foreman.state import ChecksState
+        from foreman.worker import PromptTestSelection, prompt_inputs
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+        def check():
+            (root / "junit.xml").write_text(
+                '<testsuite name="pytest">'
+                '<testcase classname="tests.test_api.TestAPI" name="test_method"/>'
+                '<testcase classname="tests.test_api" name="test_function"/>'
+                '<testcase classname="ests.test_api" name="test_other"/>'
+                '</testsuite>'
+            )
+            return 0
+
+        baseline = check_reports(root, ["junit.xml"], check).report()
+        checks = ChecksState(base_tests=baseline)
+        selection = PromptTestSelection(frozenset(), frozenset({"services/items/tests/test_api.py"}))
+        delivered = prompt_inputs("review", {"checks": checks, "review_test_selection": selection})["checks"]
+
+        self.assertEqual({json.loads(test)[-1] for test in delivered["base_tests"]}, {"test_method", "test_function"})
+        self.assertEqual(delivered["base_test_totals"], {"passed": 3, "failed": 0, "skipped": 0})
+
+    def test_partial_junit_checks_are_delivered_as_supplied(self):
+        from foreman.state import PlanState
+        from foreman.worker import prompt_inputs
+
+        partial = {"check": "make check", "base_tests": {"test": {"passed": 1}}, "failure_output": "Partial report."}
+        for stage in ("implement_tests", "implement", "review"):
+            with self.subTest(stage=stage):
+                state = {"checks": partial, "plan": PlanState()}
+                self.assertEqual(prompt_inputs(stage, state)["checks"], partial)
+
     def test_missing_junit_report_differs_from_a_present_empty_report(self):
         from foreman.state import ChecksState
         from foreman.worker import prompt_inputs

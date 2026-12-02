@@ -8,12 +8,14 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from langgraph.checkpoint.sqlite import SqliteSaver
+from pydantic_core import to_jsonable_python
 
 from foreman.config import load_config
 from foreman.delivery import LiveRun, compile_delivery
 from foreman.dry_run import DryRun
 from foreman.state import ChecksState, PlanState, ReviewState, RunState, SCHEMA_VERSION, checkpoint_serializer
 from foreman.token_audit import main
+from foreman.worker import PromptTestSelection, assignment
 
 
 class TokenAuditTest(unittest.TestCase):
@@ -41,6 +43,25 @@ class TokenAuditTest(unittest.TestCase):
             "triage": {"prompt_bytes": 509, "estimated_text_tokens": 127.25, "prompts_measured": 2},
         })
         self.assertEqual(report["total"], {"prompt_bytes": 894, "estimated_text_tokens": 223.5, "prompts_measured": 3})
+
+    def test_json_replay_preserves_live_review_test_selection(self):
+        changed = json.dumps(["tests/test_changed.py", ["suite"], "", "test_changed"])
+        named = json.dumps(["tests/test_legacy.py", ["suite"], "", "test_removed"])
+        unchanged = json.dumps(["tests/test_other.py", ["suite"], "", "test_unchanged"])
+        passed = {"passed": 1, "failed": 0, "skipped": 0}
+        state = {
+            "checks": ChecksState(base_tests=dict.fromkeys((changed, named, unchanged), passed)),
+            "plan": PlanState(),
+            "review_test_selection": PromptTestSelection(frozenset({named}), frozenset({"tests/test_changed.py"})),
+        }
+        live = assignment("review", state, "Review.", None)
+        delivered = json.loads(live.split("Delivery state:\n")[1])
+        self.assertEqual(delivered["checks"]["base_tests"], {changed: passed, named: passed})
+
+        fixture = self.root / "prompts.json"
+        fixture.write_text(json.dumps([{"stage": "review", "state": to_jsonable_python(state), "instruction": "Review."}]))
+        report = json.loads(self.report("prompts", str(fixture)))
+        self.assertEqual(report["stages"]["review"]["prompt_bytes"], len(live.encode("utf-8")))
 
     def test_saved_ledger_deduplicates_ids_and_keeps_partial_usage_visible(self):
         checkpoint = self.root / "checkpoint.sqlite3"
