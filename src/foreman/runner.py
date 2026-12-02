@@ -771,7 +771,7 @@ def run_live_delivery(
             require_schema_version(channels, thread)
         replacing = not wake and answer is None and channels.get("stop") == "cancelled"
         starting = not wake and (replacing or prior is None or resumes_on_ready(prior))
-        loaded = client.load_issue(repo, issue, retry=False) if starting and answer is None else None
+        loaded = client.load_issue(repo, issue, retry=False) if starting else None
         if loaded is not None:
             if (loaded["repo"].lower(), loaded["number"]) != (repo.lower(), issue):
                 raise ValueError("The issue does not match the requested repository and number.")
