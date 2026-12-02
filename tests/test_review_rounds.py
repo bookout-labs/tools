@@ -540,6 +540,17 @@ class ReviewRoundsTest(unittest.TestCase):
             self.assertFalse((root / "checkout/tests").exists())
             self.assertEqual(subprocess.check_output(["git", "status", "--porcelain"], cwd=root / "checkout", text=True), "")
 
+    def test_glossary_finding_routes_to_repair_with_cited_text(self):
+        naming = {**FINDING, "id": "glossary-naming", "kind": "scope", "cites": None, "demonstration": None,
+                  "weight": {"path": "The changed text names a halt 'terminalizer'.", "likelihood": "every run", "cost": "wrong merge"},
+                  "evidence": "The reference 'terminalizer' names the checked halt concept."}
+        result = self.run_rounds([{**APPROVE, "findings": [naming]}, APPROVE])
+        self.assertEqual(result["steps"].count("implement.edit"), 2)
+        report = history({"rounds": result["review"].review_findings}).rounds[0]
+        blocker, = report.blockers
+        self.assertEqual(blocker.id, "glossary-naming")
+        self.assertIn("[Blocking, pass (a)]", self.forge.reviews[0][4][0]["body"])
+
     def test_RV8_a_pass_c_finding_blocks_only_with_a_citation(self):
         # RV8: a pass (c) finding that cites the code it duplicates may be P1 and block. Without a citation it is advisory.
         cited = {**FINDING, "kind": "scope", "demonstration": None, "cites": {"side": "base", "path": "items.txt", "line": 1}}

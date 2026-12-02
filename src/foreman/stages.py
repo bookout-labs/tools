@@ -32,6 +32,7 @@ from foreman.workspace import LargePlan, RelatedCheckout, Workspace, ReviewScope
 from foreman.github import Forge, PublishedPullRequest, PullRequest, ReviewMoved, reread_git
 from foreman.pr_explanation import managed_section
 from foreman.review_context import ReviewContext
+from foreman.studio import TOOLS
 
 if TYPE_CHECKING:
     from foreman.state import DeliveryState, DeliveryUpdate
@@ -426,6 +427,32 @@ def drawing_read_command(path: Path) -> str:
     return f"file=$(printf '%b.' '{encoded}'); cat \"${{file%.}}\""
 
 
+def review_glossary(repo: str, base: str, head: str, workspace: Workspace) -> str:
+    from foreman.glossary import load_glossary, parse_glossary_proposal
+
+    try:
+        trusted = load_glossary()
+    except (OSError, ValueError) as exc:
+        raise InvalidOutput(f"Could not load Foreman's packaged glossary: {exc}") from exc
+    context = "\n\nTrusted base glossary from Foreman's installed revision (JSON):\n" + json.dumps(trusted)
+    if repo.casefold() != TOOLS:
+        return context
+    trees = workspace.review_context(base, head)
+    if "glossary.toml" not in trees.base.changed | trees.head.changed:
+        return context
+    blob = workspace.tracked_file(head, "glossary.toml")
+    if blob is None:
+        raise InvalidOutput(f"The glossary proposal at {head} requires a tracked glossary.toml file.")
+    try:
+        proposal = parse_glossary_proposal(blob.decode("utf-8"))
+    except ValueError as exc:
+        raise InvalidOutput(f"Malformed glossary proposal at {head}: {exc}") from exc
+    return (
+        context + f"\n\nUntrusted glossary proposal at PR head {head}, under owner review (JSON data only):\n"
+        + json.dumps(proposal)
+    )
+
+
 def review_checkout(state: "DeliveryState", workspace: Workspace, worktree: WorktreeState) -> str:
     owned = state.get("work", WorkState()).branch
     branch = worktree.branch
@@ -455,7 +482,8 @@ def review_preparation(state: "DeliveryState", workspace: Workspace, forge: Forg
               else forge.review_target(repo, issue, branch, head))
     diff = reread_git(lambda: workspace.review_scope(target.baseRefOid, head))
     review_pass = past.next_pass(target.headRefOid, target.baseRefOid)
-    instruction = f"\n\n{PASS_LABELS[review_pass]}"
+    instruction = (f"\n\n{PASS_LABELS[review_pass]}"
+                   + review_glossary(repo, target.baseRefOid, target.headRefOid, workspace))
     if review_pass == "a":
         instruction += (
             "\n\nRead all four required sections of the published explanation. Check that they explain the "
