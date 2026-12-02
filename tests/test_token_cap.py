@@ -92,6 +92,7 @@ class TokenCapTests(unittest.TestCase):
             self.assertEqual(first["stop"], "worker_unavailable")
             # Ready after the halt is a start, so it reads the caps again (#379).
             forge.settings["FOREMAN_MAX_TOKENS"] = "101"
+            forge.ready_again(8)
             second = run_live_delivery(**kwargs, dispatcher=quota)
             self.assertEqual((second["halt"], second["start"].max_tokens), ("worker_unavailable", 101))
             self.assertEqual(second["attempts"][:len(first["attempts"])], first["attempts"])

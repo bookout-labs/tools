@@ -370,7 +370,7 @@ class DryRun:
     def review_diff(self, base: str, head: str) -> ReviewDiff:
         raise NotImplementedError("Not used by dry delivery")
 
-    def load_issue(self, repo: str, number: int) -> Issue:
+    def load_issue(self, repo: str, number: int, *, retry: bool = True) -> Issue:
         return self.issues[number]
 
     def marked_issues(self, repo: str, marker: str) -> list[int]:

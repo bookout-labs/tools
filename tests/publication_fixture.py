@@ -26,9 +26,9 @@ from foreman.delivery import LiveRun
 from foreman.doctor import EVENTS, GreenChecks
 from foreman.review_round import PASS_LABELS
 from foreman.dry_run import ScriptHandler
-from foreman.github import BOT_LOGIN, LiveForge
+from foreman.github import BOT_LOGIN, RUN_LABELS, LiveForge
 from foreman.redaction import redact
-from foreman.runner import run_live_delivery
+from foreman.runner import issue_thread, ready_resumes, run_live_delivery
 from foreman.workspace import LiveWorkspace
 from container_double import HostContainers
 from skill_fixture import fixture_pin
@@ -316,6 +316,8 @@ class PublicationFixture(unittest.TestCase):
 
     def walk(self, edit=None, reviews=None, family=None,
              answer=None, check_log=None, ask=None, model_edit=None, no_change=None):
+        if answer is None and ready_resumes(self.checkpoint, issue_thread(REPO, 8)) and "Ready" not in self.labels:
+            self.labels = [label for label in self.labels if label not in RUN_LABELS] + ["Ready"]
         script = ScriptHandler(reviews=reviews)
         self.calls = script.calls
         workspace = LiveWorkspace(self.checkout, scratch=self.checkout.with_suffix(".scratch"), containers=self.containers)

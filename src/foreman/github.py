@@ -408,7 +408,7 @@ class Forge(Protocol):
     def update_pull_request_body(self, repo: str, pull: PublishedPullRequest, body: str) -> None: ...
     def pull_request_for(self, repo: str, branch: str) -> PublishedPullRequest | None: ...
     def close_pull_request(self, repo: str, number: int, comment: str) -> None: ...
-    def load_issue(self, repo: str, number: int) -> Issue: ...
+    def load_issue(self, repo: str, number: int, *, retry: bool = True) -> Issue: ...
     def marked_issues(self, repo: str, marker: str) -> list[int]: ...
     def sub_issues(self, repo: str, number: int) -> list[LinkedIssue]: ...
     def parent_issue(self, repo: str, number: int) -> LinkedIssue | None: ...
@@ -692,8 +692,8 @@ class LiveForge:
                      if pull.headRepositoryOwner is not None and pull.headRepositoryOwner.login.casefold() == owner.casefold()]
         return next((pull for pull in same_repo if pull.state == "OPEN"), next(iter(same_repo), None))
 
-    def load_issue(self, repo: str, number: int) -> Issue:
-        issue = self._rest(repo, IssueView, f"repos/{repo}/issues/{number}")
+    def load_issue(self, repo: str, number: int, *, retry: bool = True) -> Issue:
+        issue = self._rest(repo, IssueView, f"repos/{repo}/issues/{number}", retry=retry)
         canonical = issue.repository_url.removeprefix("https://api.github.com/repos/")
         if issue.pull_request is not None or issue.number != number or canonical.lower() != repo.lower():
             raise ForgeError("GitHub returned an issue outside the requested repository and number.")
@@ -1251,7 +1251,7 @@ class LiveForge:
         return ForgeError(str(exc), exc.status, rate_limited=exc.rate_limited)
 
     def _send(self, repo: str, method: str, path: str, *, payload: object = None,
-              operation: str | None = None) -> httpx.Response:
+              operation: str | None = None, retry: bool = True) -> httpx.Response:
         def send() -> httpx.Response:
             try:
                 token = credentials.token(repo)
@@ -1267,7 +1267,7 @@ class LiveForge:
                     exc.args = (f"{exc} {detail}",)
                 raise
 
-        return retry_read(send) if method == "GET" else send()
+        return retry_read(send) if method == "GET" and retry else send()
 
     @staticmethod
     def _validate(model: type[Model], response: httpx.Response, operation: str, *, data: bytes | str | None = None) -> Model:
@@ -1277,8 +1277,9 @@ class LiveForge:
             detail = response_error(response, f"{operation}: invalid {model.__name__} response")
             raise ForgeError(str(detail), detail.status) from None
 
-    def _rest(self, repo: str, model: type[Model], path: str, *, method: str = "GET", payload: object = None) -> Model:
-        response = self._send(repo, method, path, payload=payload)
+    def _rest(self, repo: str, model: type[Model], path: str, *, method: str = "GET", payload: object = None,
+              retry: bool = True) -> Model:
+        response = self._send(repo, method, path, payload=payload, retry=retry)
         return self._validate(model, response, f"{method} /{path.partition('?')[0]}")
 
     def _responses(self, repo: str, path: str) -> Iterator[httpx.Response]:

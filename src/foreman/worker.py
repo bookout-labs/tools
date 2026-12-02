@@ -221,6 +221,7 @@ class CliWorker:
     def ask(self, model: ModelSpec, instruction: str, schema: str) -> Outcome:
         """One fresh read-only session outside the stages, as a scorer makes: no shell, no edits and no budget ledger."""
         adapter = ADAPTERS[model.family](model)
+        self.scratch_root.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix="foreman-worker-", dir=self.scratch_root) as directory:
             call = Call(f"{instruction}\n\nReturn exactly one JSON object that matches the output schema.", schema, edit=False,
                         temp_dir=Path(directory), workdir=self.cwd.absolute())
@@ -275,6 +276,7 @@ class CliWorker:
         prompt_bytes = len(prompt.encode("utf-8"))
 
         adapter = ADAPTERS[model.family](model)
+        self.scratch_root.mkdir(parents=True, exist_ok=True)
         launched = False
         with ExitStack() as stack:
             if kept:

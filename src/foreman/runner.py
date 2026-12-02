@@ -1,7 +1,7 @@
 """Run one delivery issue against its SQLite checkpoint."""
 
 from collections.abc import Callable, Generator
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -249,13 +249,25 @@ def _run_record(latest: CheckpointTuple | None) -> CheckpointTuple | None:
     return None if latest is None or latest.metadata.get("source") == "input" else latest
 
 
+@contextmanager
+def _checkpoint_reader(checkpoint: Path) -> Generator[SqliteSaver | None]:
+    if not checkpoint.exists():
+        yield None
+        return
+    with closing(sqlite3.connect(f"{checkpoint.resolve().as_uri()}?mode=ro", uri=True, check_same_thread=False)) as connection:
+        connection.execute("BEGIN")
+        if {"checkpoints", "writes"} - {name for (name,) in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}:
+            yield None
+            return
+        saver = SqliteSaver(connection, serde=checkpoint_serializer())
+        saver.is_setup = True  # The tables exist, and setup would write to the store.
+        yield saver
+
+
 def _saved(checkpoint: Path, thread: str) -> CheckpointTuple | None:
     """The issue's latest saved record, refused when this release cannot read it."""
-    if not checkpoint.exists():
-        return None
-    with SqliteSaver.from_conn_string(str(checkpoint)) as saver:
-        saver.serde = checkpoint_serializer()
-        saved = _run_record(saver.get_tuple({"configurable": {"thread_id": thread}}))
+    with _checkpoint_reader(checkpoint) as saver:
+        saved = _run_record(saver.get_tuple({"configurable": {"thread_id": thread}})) if saver else None
     if saved is not None:
         require_schema_version(saved.checkpoint["channel_values"], thread)
     return saved
@@ -470,12 +482,6 @@ def ended_cancelled(checkpoint: Path, thread: str) -> bool:
     return (_saved_values(checkpoint, thread) or {}).get("stop") == "cancelled"
 
 
-def forget_run(checkpoint: Path, thread: str) -> None:
-    """Delete the issue's saved run, so that Ready added after it ended cancelled admits a new run."""
-    with SqliteSaver.from_conn_string(str(checkpoint)) as saver:
-        saver.delete_thread(thread)
-
-
 def saved_workspace(checkpoint: Path, thread: str) -> str | None:
     """The checkout of the issue's saved run, or None when it has none. Blocked admission deletes its checkpoint, so a later Ready starts fresh."""
     if (values := _saved_values(checkpoint, thread)) is None:
@@ -583,18 +589,10 @@ class SavedRun(NamedTuple):
 
 def saved_run(checkpoint: Path, thread: str) -> SavedRun | None:
     """The issue's saved run, read without its lock through a read-only connection, so the read writes no file of the store."""
-    if not checkpoint.exists():
-        return None
     config: RunnableConfig = {"configurable": {"thread_id": thread, "checkpoint_ns": ""}}
-    with closing(sqlite3.connect(f"{checkpoint.resolve().as_uri()}?mode=ro", uri=True, check_same_thread=False)) as connection:
-        # One transaction holds the store at one save, so a save the run makes between the reads below cannot tear them.
-        connection.execute("BEGIN")
-        # A saver creates the file before its tables, and a store without them holds no run yet.
-        if {"checkpoints", "writes"} - {name for (name,) in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}:
+    with _checkpoint_reader(checkpoint) as saver:
+        if saver is None:
             return None
-        saver = SqliteSaver(connection, serde=checkpoint_serializer())
-        # The tables are there, and the saver's own setup would commit the transaction.
-        saver.is_setup = True
         records = list(saver.list(config))
         if (latest := _run_record(next(iter(records), None))) is None:
             return None
@@ -748,29 +746,39 @@ def run_live_delivery(
     report: Callable[[DeliveryResult], None] = lambda result: None,
     log: Callable[[str], None] = lambda message: None,
     score: Ask | None = None,
-) -> DeliveryResult:
+) -> DeliveryResult | None:
     if presentation is not None:
         presentation.restored = None
         presentation.updates.clear()
-    checkpoint.parent.mkdir(parents=True, exist_ok=True)
     thread = issue_thread(repo, issue)
     config: RunnableConfig = {"configurable": {"thread_id": thread}}
     workspace = str(run.workspace.root.resolve())
     client = run.forge
-    with (issue_lock(thread), SqliteSaver.from_conn_string(str(checkpoint)) as saver,
-          TemporaryDirectory(prefix="foreman-skills-", dir=checkpoint.parent) as scratch,
-          closing(sqlite3.connect(checkpoint, check_same_thread=False)) as connection):
-        saver.serde = checkpoint_serializer()
-        latest = saver.get_tuple(config)
+    with issue_lock(thread), ExitStack() as stack:
+        with _checkpoint_reader(checkpoint) as reader:
+            latest = reader.get_tuple(config) if reader is not None else None
         prior = _run_record(latest)
         channels = prior.checkpoint["channel_values"] if prior else {}
         if prior is not None:
             require_schema_version(channels, thread)
-        # A start is a new run or the resume of a resumable halt or an interrupted run. It reads the repository's settings once,
-        # before the graph. A wake is never a start.
-        starting = not wake and (prior is None or resumes_on_ready(prior))
+        replacing = not wake and answer is None and channels.get("stop") == "cancelled"
+        starting = not wake and (replacing or prior is None or resumes_on_ready(prior))
+        loaded = client.load_issue(repo, issue, retry=False) if starting and answer is None else None
+        if loaded is not None:
+            if (loaded["repo"].lower(), loaded["number"]) != (repo.lower(), issue):
+                raise ValueError("The issue does not match the requested repository and number.")
+            if READY_LABEL not in map(run_label, loaded["labels"]):
+                return None
+
+        checkpoint.parent.mkdir(parents=True, exist_ok=True)
+        saver = stack.enter_context(SqliteSaver.from_conn_string(str(checkpoint)))
+        saver.serde = checkpoint_serializer()
+        scratch = stack.enter_context(TemporaryDirectory(prefix="foreman-skills-", dir=checkpoint.parent))
+        connection = stack.enter_context(closing(sqlite3.connect(checkpoint, check_same_thread=False)))
+        if replacing:
+            prior, channels = None, {}
         if starting and prior is None and latest is not None:
-            # A thread holds one run, so a new run inherits nothing of a start that saved only its input.
+            # A thread holds one run. A new run inherits nothing from a cancelled run or an input-only save.
             saver.delete_thread(thread)
         refusal: NotReady | ReadFailed | None = None
         # Every later wake and answer uses the login and caps of the run's last start unchanged (the saved start, read below).
@@ -907,7 +915,8 @@ def run_live_delivery(
         if resumes and saved_values is not None and saved_values["run"].base_sha and not finished:
             # A resumed run keeps the identity triage admitted, in a checkout of the same repository.
             saved_run = saved_values["run"]
-            loaded = client.load_issue(repo, issue)
+            if loaded is None:
+                loaded = client.load_issue(repo, issue)
             ready = READY_LABEL in map(run_label, loaded["labels"])
             if (loaded["repo"].lower(), loaded["number"]) != (repo.lower(), issue) or (saved_run.repo.lower(), saved_run.issue) != (repo.lower(), issue):
                 raise ValueError("The issue does not match the saved repository and number.")

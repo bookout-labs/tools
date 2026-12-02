@@ -12,7 +12,7 @@ from foreman.lane_questions import lane_drawing, lane_questions
 from foreman.lanes import LanePlan
 from foreman.redaction import redact
 from foreman.slices import batch
-from foreman.github import DOING_LABEL, DONE_LABEL, NEEDS_ANSWER_LABEL, READY_LABEL, RUN_LABELS, STOPPED_LABEL, Forge, owned_comments, run_label
+from foreman.github import DOING_LABEL, DONE_LABEL, NEEDS_ANSWER_LABEL, RUN_LABELS, STOPPED_LABEL, Forge, owned_comments, run_label
 from foreman.outcomes import HALTS, PAUSES, Halt
 from foreman.stage_output import HumanPrompt
 from foreman.state import DeliveryResult, DeliveryState
@@ -120,12 +120,9 @@ def shows(forge: Forge, repo: str, number: int, label: str) -> bool:
 
 def write_status(forge: Forge, repo: str, number: int, status: Status) -> None:
     """Converge the issue on the status, writing only what differs. Other labels stay."""
-    if (labels := _run_labels(forge, repo, number)) is None:
-        return  # Another issue never takes this run's status.
-    if status.label is None:
-        if READY_LABEL not in map(run_label, labels):
-            return  # A delivery that outlived its label leaves the issue alone.
-    else:
+    if status.label is not None:
+        if (labels := _run_labels(forge, repo, number)) is None:
+            return
         add = [] if status.label in map(run_label, labels) else [status.label]
         remove = [name for name in labels if run_label(name) != status.label]
         if add:

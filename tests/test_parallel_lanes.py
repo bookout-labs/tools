@@ -709,7 +709,7 @@ class IntegrationTest(TestCase):
         repo = self.parent.repo
 
         class Forge(FakeGitHub):
-            def load_issue(self, repo, number):
+            def load_issue(self, repo, number, *, retry=True):
                 issue = super().load_issue(repo, number)
                 return {**issue, "author": "fixture-owner"} if number == 7 else issue
 
@@ -938,7 +938,7 @@ class IntegrationTest(TestCase):
         drawing, slices = self.draw_lane_fixture()
 
         class Forge(FakeGitHub):
-            def load_issue(self, repo, number):
+            def load_issue(self, repo, number, *, retry=True):
                 issue = super().load_issue(repo, number)
                 return {**issue, "author": "fixture-owner"} if number == 7 else issue
 

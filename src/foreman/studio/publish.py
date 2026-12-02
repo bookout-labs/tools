@@ -77,10 +77,10 @@ def annotation(deployment: Deployment) -> str:
 class Publisher(LiveForge):
     @override
     def _send(self, repo: str, method: str, path: str, *, payload: object = None,
-              operation: str | None = None) -> Response:
+              operation: str | None = None, retry: bool = True) -> Response:
         if repo != TOOLS or not credentials.configured:
             raise ForgeError("Studio publishing requires the tools App installation.")
-        return super()._send(repo, method, path, payload=payload, operation=operation)
+        return super()._send(repo, method, path, payload=payload, operation=operation, retry=retry)
 
     def preflight(self) -> None:
         try:

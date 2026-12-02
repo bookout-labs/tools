@@ -280,7 +280,8 @@ class RevertAdmissionTest(WakeTest):
     def test_TR8_the_recorded_revert_issue_stops_invalid_output_when_a_person_filed_it(self):
         number, _ = self.reverted()
         load_issue = self.github.load_issue
-        with patch.object(self.github, "load_issue", side_effect=lambda repo, issue: {**load_issue(repo, issue), "author": "octocat"}):
+        with patch.object(self.github, "load_issue",
+                          side_effect=lambda repo, issue, **kwargs: {**load_issue(repo, issue, **kwargs), "author": "octocat"}):
             self.admit_stops(number)
 
 
