@@ -218,7 +218,8 @@ class DispatchRun:
 
     def skill_quote(self, quote: DispatchQuote) -> DispatchQuote | DispatchFailure:
         try:
-            return replace(quote, plan={**quote.plan, "methods": self.worker_plan["methods"]})
+            return replace(quote, plan={**self.worker_plan, "models": quote.plan["models"],
+                                       "target": quote.plan["target"], "scope": quote.plan["scope"]})
         except (SkillMissing, WorkspaceError) as exc:
             return {"halt": Halt.skill_missing if isinstance(exc, SkillMissing) else Halt.git_failed, "detail": str(exc)}
 
@@ -244,8 +245,7 @@ def reserve(state: DispatchState, runtime: Runtime[DispatchRun]) -> DispatchUpda
     prepared = run.quote(state)
     if prepared is None:
         return {"reservation": None}
-    if isinstance(prepared, DispatchQuote):
-        prepared = run.skill_quote(prepared)
+    prepared = run.skill_quote(prepared) if isinstance(prepared, DispatchQuote) else prepared
     if not isinstance(prepared, DispatchQuote):
         return {**prepared}
     plan, index = prepared.plan, prepared.index
