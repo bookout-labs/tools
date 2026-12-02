@@ -160,8 +160,8 @@ class DispatchBudgetTests(unittest.TestCase):
                         self.assertEqual(run_exit_code(result), 75)
                         self.assertEqual(result["plan"].triage, "")
                         self.assertEqual(result["halt_detail"], {
-                            0.2: "Run Claude spend: $1.0. Dollar allowance: $1.",
-                            0.25: "Run Claude spend: $1.05. Dollar allowance: $1.",
+                            0.2: "Run Claude spend: $1.0. Dollar allowance: $1. Set by FOREMAN_MAX_BUDGET_USD.",
+                            0.25: "Run Claude spend: $1.05. Dollar allowance: $1. Set by FOREMAN_MAX_BUDGET_USD.",
                         }[cost])
                     else:
                         self.assertTrue(result["halt_detail"].startswith("Which?"))

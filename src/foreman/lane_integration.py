@@ -96,7 +96,7 @@ def prepare_integration(state: DeliveryState, run: "StageRun", plan: LanePlan) -
     except (ImplementationRejected, ReportUnreadable) as exc:
         failures = checks.verify_failures + int(isinstance(exc, ReportUnreadable))
         checks = checks.model_copy(update={"verify_failures": failures, "failure_output": str(exc)})
-        code = Halt.failed_check_cap if failures >= run.max_rounds else Halt.implementation_rejected
+        code = Halt.failed_check_cap if run.failed_checks(checks) >= run.max_rounds else Halt.implementation_rejected
         return {**stopped(code, str(exc)), "checks": checks}
     return {"checks": checked, "work": work.model_copy(update={"attempt_head": state["run"].base_sha})}
 

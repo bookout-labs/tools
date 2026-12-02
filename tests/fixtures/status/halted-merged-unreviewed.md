@@ -1,6 +1,8 @@
-Foreman halted with merged_unreviewed. GitHub merged the pull request at a head Foreman did not review.
+Foreman halted with merged_unreviewed. GitHub merged the pull request without the required review or authorization.
 
-GitHub merged PR #12 at cccccccccccccccccccccccccccccccccccccccc, not the reviewed head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. No delivery credit or dependent release.
+Adding Ready rereads PR #13 without calling a worker. The merge is final and this run stays Stopped. A person must review the merged head cccccccccccccccccccccccccccccccccccccccc and decide whether to revert it.
+
+GitHub merged PR #13 at cccccccccccccccccccccccccccccccccccccccc, not the reviewed head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. No delivery credit or dependent release.
 
 Watch: bookout-labs/tools#101
 
@@ -18,7 +20,7 @@ Failed checks: 0
 Blocking rounds: 0
 Tokens: 85086 of 20000000
 Dollars: $0.189433499999999975 of $3
-Pull request: #12
+Pull request: #13
 Verified head: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 Verify evidence: https://github.com/Example/Engine/pull/12#issuecomment-2
 

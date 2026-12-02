@@ -17,6 +17,8 @@ Read the published PR as Joe would. Find the changed boxes, a visible success an
 
 Run independent expectations for every scenario in [target.yaml](target.yaml) with Python 3.12, the real compiled graph and scripted workers. Use existing test doubles and offline forge or Git fixtures, recording typed route, exact identity, continuation and ordered effects. Exercise ordered conflicts, geometry of repository roots, cap boundaries after counting, stale candidate and PR identity, worker denial and interruption around every paid call or remote write. Execute each recovery twice. Inject concurrent wakes for one issue. Preserve historical checkpoints with their compatible release. Run the repository's unit suite, pyright and `sh evals/eval.sh` on proposed implementation changes.
 
+For each Ready scenario, assert the status comment on the halt before resuming. Match the named re-entry step and paid-call expectation against the next observed attempt or local action. Also replay a duplicate delivery and a crash after scheduling a resume. A duplicate delivery leaves the saved start in place. A settled halt makes no reservation or review post on duplicate delivery. An interrupted start reconciles its saved work under the saved allowance.
+
 | Release fixture | Exact expected behavior |
 | --- | --- |
 | Synthetic wrong-repository slice, shaped by #1174 | Two public fixtures have the same file name. A foreign assignment stops before a build or child write. A candidate legitimately revised for the intended repository passes both spec checks and merges. |

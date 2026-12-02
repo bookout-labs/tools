@@ -1,4 +1,5 @@
 import contextlib
+from dataclasses import replace
 from decimal import Decimal
 import fcntl
 import io
@@ -9,7 +10,7 @@ import threading
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 import httpx
 from cryptography.hazmat.primitives import serialization
@@ -17,6 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 
+from foreman.check_output import CheckEvidence
 from foreman.cli import main
 from foreman.contract import CONTRACT_PATH
 from foreman.delivery import LiveRun
@@ -177,7 +179,8 @@ class StartTest(unittest.TestCase):
                 self.assertIn("done not_ready", out)
                 status = self.forge.status[("Example/Engine", 8)]
                 self.assertIn(f"Foreman did not start this run (not_ready).\n\nNot ready: {missing}. Fix: ", status)
-                self.assertIn("in Example/Engine's Actions variables. Then remove and add the Ready label.", status)
+                self.assertIn("in Example/Engine's Actions variables.", status)
+                self.assertIn("Fix the requirement above, then remove and add Ready.", status)
                 self.assertEqual((self.worker_calls, self.forge.label_calls), (0, []))
                 self.assertEqual(self.forge.load_issue("Example/Engine", 8)["labels"], ["slice", "Ready"])
                 self.assertIsNone(saved_workspace(self.store, THREAD))
@@ -216,8 +219,13 @@ class StartTest(unittest.TestCase):
                 code, out, err = self.start(None)
             code_name, exit_code, detail = reports[answer]
             self.assertEqual(code, exit_code, out + err)
-            self.assertEqual(self.forge.status[("Example/Engine", 8)].split("\n\n<!--")[0],
-                             f"Foreman did not {verb} this run ({code_name}).\n\n{detail}")
+            status = self.forge.status[("Example/Engine", 8)]
+            self.assertTrue(status.startswith(f"Foreman did not {verb} this run ({code_name}).\n\n"
+                                              + detail.removesuffix(" Then remove and add the Ready label.")), status)
+            if verb == "resume":
+                self.assertIn("Raise each blocking cap named below, then add Ready to retry `spec.check`.", status)
+            if code_name == "not_ready":
+                self.assertIn("Fix the requirement above, then remove and add Ready.", status)
             self.assertEqual((len(reads), self.forge.load_issue("Example/Engine", 8)["labels"]), (1, labels))
 
         for answer in reports:
@@ -388,7 +396,8 @@ class StartTest(unittest.TestCase):
         self.assertIn("Not ready: the FOREMAN_MAX_BUDGET_USD repository variable '4.5o' is not a positive dollar amount. "
                       "Fix: set FOREMAN_MAX_BUDGET_USD to a positive amount", status)
         self.assertTrue(status.startswith("Foreman did not resume this run (not_ready).\n\nNot ready: "), status)
-        self.assertIn("in Example/Engine's Actions variables. Then remove and add the Ready label.", status)
+        self.assertIn("in Example/Engine's Actions variables.", status)
+        self.assertIn("Foreman reruns doctor's checks before it resumes at `spec.check`.", status)
         self.assertNotIn(CONTRACT_PATH, status)
         # The refusal is no halt, so the labels stay as the start found them and Ready waits for the fix.
         self.assertEqual(self.forge.load_issue("Example/Engine", 8)["labels"], ["slice", "Ready"])
@@ -468,7 +477,7 @@ class StartTest(unittest.TestCase):
         self.assertEqual([fresh(args) for args in (first, first_repair, retry, retry_repair)], [True, False, True, False])
         self.assertEqual(retry[-1], first[-1])
         status = self.forge.status["Example/Engine", 8]
-        self.assertIn("Remove and add Ready to resume at the halted step.", status)
+        self.assertIn("Add Ready to retry `triage.route`. A worker call gets its one repair turn", status)
         self.assertEqual(self.forge.load_issue("Example/Engine", 8)["labels"], ["slice", "Stopped"])
 
     def test_ready_resumes_invalid_output_when_the_fresh_answer_is_valid(self):
@@ -624,6 +633,7 @@ class InterruptedRunTest(WakeTest):
         budget_exceeded with no worker call. Its report shows the call as interrupted with that charge. After the operator
         raises the caps and adds Ready again, the builder call is made, in a fresh session."""
         self.killed_in_repair()
+        previous, _ = self.saved()
         self.assertFalse(fresh(self.cut))
         self.github.settings["FOREMAN_HUMAN_LOGIN"] = "someone-else"
         self.github.ready_again(8)
@@ -634,7 +644,10 @@ class InterruptedRunTest(WakeTest):
             _, _, resumed = self.start(skills=skills)
         skills.assert_not_called()
         self.assertEqual((doctor.call_count, builds), (1, []))
-        self.assertEqual(resumed["start"], StartSettings(human_login="someone-else", max_tokens=DEFAULT_TOKEN_CAP, max_budget_usd="3"))
+        self.assertEqual(resumed["start"], previous.model_copy(update={
+            "human_login": "someone-else", "max_tokens": DEFAULT_TOKEN_CAP, "max_budget_usd": "3",
+        }))
+        self.assertEqual(len(resumed["review"].review_findings), 1)
         self.github.settings["FOREMAN_HUMAN_LOGIN"] = "fixture-owner"
         cut = resumed["attempts"][-1]
         repaired = [(attempt["stage"], attempt["outcome"]) for attempt in resumed["attempts"]][-2:]
@@ -854,6 +867,7 @@ class InterruptedRunTest(WakeTest):
         self.assertEqual(self.deliver("issue_comment", delivery), "wake Example/Engine#8")
         _, _, merged = self.command(["wake", "--repo", "Example/Engine", "--issue", "8"], [{"implementation": "built"}, APPROVE])
         self.assertEqual((merged["stop"], merged["start"].max_tokens), ("merged", 990000000), merged.get("halt_detail"))
+        self.assertEqual(merged["start"], asked["start"])
 
     def test_a_reservation_never_sent_goes_out_with_its_saved_allowance_under_a_lowered_cap(self):
         """Known limit, by ruling: a call whose reservation was saved and never sent is made under that reservation even when the
@@ -901,6 +915,8 @@ class InterruptedRunTest(WakeTest):
         self.github.ready_again(8)
         _, _, halted = self.start(skills=MagicMock(side_effect=SkillMissing(self.pin)))
         self.assertEqual(halted["stop"], "skill_missing")
+        self.assertIn("Add Ready to retry `implement.edit` with the saved skill version.",
+                      self.github.status["Example/Engine", 8])
         self.assertEqual(self.saved()[1], before)
         self.assertNotIn(killed[0], [row["attempt_id"] for row in halted["attempts"]])
 
@@ -1086,11 +1102,175 @@ class InterruptedRunTest(WakeTest):
         _, _, merged = self.start()
         self.assertEqual((merged["stop"], len(self.github.merge_calls), len(self.calls)), ("merged", 1, calls))
 
-    def test_ready_on_a_run_on_a_terminal_halt_starts_nothing_and_reads_nothing(self):
-        """A halt outside the resumable halts is not an interrupted run, though the run has not ended."""
-        self.assertEqual(self.capped()["stop"], "failed_check_cap")
-        writes, calls = list(self.github.status_writes), len(self.calls)
+    def test_a_ready_event_resumes_the_same_capped_run_once(self):
+        from foreman.accept import Accepted
+        from foreman.receiver import receive, signature_for
+        from foreman.runner import CheckpointRuns
+
+        self.github.ready_event_id = lambda *_: len(self.github.ready_events)
+        halted = self.capped()
+        cap = halted["checks"].verify_failures
+        self.assertEqual(halted["start"].ready_event_id, 1)
+        self.assertIn("Add Ready to retry `implement.edit` with the saved failure evidence",
+                      self.github.status["Example/Engine", 8])
+        self.assertTrue(any(body.startswith("Foreman is running implement.\n\n")
+                            for _, _, body in self.github.status_writes))
         self.github.ready_again(8)
-        with self.unread():
-            self.assertEqual(self.start()[:2], (0, f"already started {THREAD}\n"))
-        self.assertEqual((self.github.status_writes, len(self.calls)), (writes, calls))
+        body, secret = json.dumps(READY).encode(), b"synthetic"
+        accepted = receive("issues", signature_for(body, secret), body, secret, CheckpointRuns(self.checkpoint), lambda _: None)
+        self.assertEqual(accepted, [Accepted("start", "Example/Engine", 8)])
+        self.github.settings["FOREMAN_MAX_BUDGET_USD"] = "bad"
+        self.assertEqual(self.start()[2]["stop"], "not_ready")
+        self.assertEqual(self.saved()[0], halted["start"])
+        del self.github.settings["FOREMAN_MAX_BUDGET_USD"]
+
+        with (self.checkout(EDITED), patch.object(FakeWorkspace, "check", return_value=CheckEvidence(7, {}, [])),
+              patch.object(self.github, "edit_labels", side_effect=ForgeError("label write failed"))):
+            code, _, retried = self.start([{"implementation": "built"}] * cap)
+        self.assertEqual((code, retried["stop"]), (75, "failed_check_cap"), retried.get("halt_detail"))
+        self.assertEqual(retried["steps"][len(halted["steps"]):], ["implement.prepare"] + ["implement.edit"] * cap)
+        self.assertEqual(retried["run"], halted["run"])
+        self.assertEqual(retried["attempts"][:len(halted["attempts"])], halted["attempts"])
+        self.assertEqual(len(retried["attempts"]) - len(halted["attempts"]), cap)
+        self.assertEqual((retried["start"].failed_checks_at_start, retried["checks"].verify_failures,
+                          retried["start"].budget_attempt_offset, retried["start"].ready_event_id), (cap, cap * 2, 0, 2))
+        saved = self.saved()
+        with patch("foreman.runner.repository", side_effect=AssertionError("duplicate started doctor")):
+            self.assertEqual(self.start()[2], retried)
+        self.assertEqual(self.saved(), saved)
+        self.assertEqual(self.github.load_issue("Example/Engine", 8)["labels"], ["slice", "Stopped"])
+        self.assertEqual(self.github.status["Example/Engine", 8].count("<!-- foreman status -->"), 1)
+        with patch.object(self.github, "ready_event_id", side_effect=AssertionError("stale event read")):
+            self.assertIsNone(self.start()[2])
+
+        self.github.ready_again(8)
+        with patch.object(self.github, "ready_event_id", side_effect=ForgeError("events unavailable")):
+            self.assertEqual(self.start()[2]["stop"], "git_failed")
+        self.assertEqual(self.saved(), saved)
+        self.assertIn("events unavailable", self.github.status["Example/Engine", 8])
+        with self.checkout(EDITED), patch.object(FakeWorkspace, "check", return_value=CheckEvidence(7, {}, [])):
+            _, _, newest = self.start([{"implementation": "built"}] * cap)
+        self.assertEqual((newest["start"].ready_event_id, newest["start"].failed_checks_at_start), (3, cap * 2))
+
+    def test_crash_after_scheduling_the_cap_resume_keeps_its_entry_and_start(self):
+        from langgraph.graph.state import CompiledStateGraph
+
+        self.github.ready_event_id = lambda *_: len(self.github.ready_events)
+        halted = self.capped()
+        cap = halted["checks"].verify_failures
+        self.github.ready_again(8)
+        def interrupted(graph, *args, **kwargs):
+            raise KeyboardInterrupt("killed after scheduling")
+
+        with (self.checkout(EDITED), patch.object(CompiledStateGraph, "stream", interrupted),
+              patch.object(self.github, "edit_labels", side_effect=ForgeError("label write failed"))):
+            with self.assertRaisesRegex(KeyboardInterrupt, "after scheduling"):
+                self.start()
+        self.assertEqual((self.saved()[0].ready_event_id, self.saved()[0].failed_checks_at_start), (2, cap))
+        with (self.checkout(EDITED), patch.object(FakeWorkspace, "check", return_value=CheckEvidence(7, {}, [])),
+              patch("foreman.runner.repository", side_effect=AssertionError("scheduled start repeated doctor"))):
+            _, _, resumed = self.start([{"implementation": "built"}] * cap)
+        self.assertEqual(resumed["stop"], "failed_check_cap")
+        self.assertEqual(resumed["steps"][len(halted["steps"]):], ["implement.prepare"] + ["implement.edit"] * cap)
+        self.assertEqual((resumed["checks"].verify_failures, resumed["start"].failed_checks_at_start), (cap * 2, cap))
+
+    def test_a_duplicate_ready_keeps_the_allowance_after_committed_stage_progress(self):
+        self.github.ready_event_id = lambda *_: len(self.github.ready_events)
+        halted = self.capped()
+        cap = halted["checks"].verify_failures
+        self.github.ready_again(8)
+        send = AttemptJournal.send
+        sent = []
+
+        def kill(journal, reservation):
+            sent.append(reservation)
+            if len(sent) == 2:
+                raise KeyboardInterrupt("killed after a failed check was saved")
+            return send(journal, reservation)
+
+        with (self.checkout(EDITED), patch.object(FakeWorkspace, "check", return_value=CheckEvidence(7, {}, [])),
+              patch.object(AttemptJournal, "send", kill),
+              patch.object(self.github, "edit_labels", side_effect=ForgeError("label write failed")),
+              self.assertRaisesRegex(KeyboardInterrupt, "after a failed check")):
+            self.start([{"implementation": "built"}])
+        start, journal = self.saved()
+        self.assertEqual((start.ready_event_id, start.failed_checks_at_start), (2, cap))
+        self.assertIn((sent[-1], None), journal)
+        with (self.checkout(EDITED), patch.object(FakeWorkspace, "check", return_value=CheckEvidence(7, {}, [])),
+              patch("foreman.runner.repository", side_effect=AssertionError("duplicate ran doctor"))):
+            _, _, resumed = self.start([{"implementation": "built"}] * (cap - 1))
+        self.assertEqual(resumed["stop"], "failed_check_cap")
+        self.assertEqual(resumed["start"], start)
+        self.assertEqual(resumed["checks"].verify_failures, cap * 2)
+        self.assertEqual(len(resumed["attempts"]) - len(halted["attempts"]), cap)
+        self.assertEqual([row["outcome"] for row in resumed["attempts"] if row["attempt_id"] == sent[-1]], ["ran"])
+
+
+class AdmissionRetryTest(WakeTest):
+    def test_tr21_retries_a_malformed_slice_then_admits_the_live_correction(self):
+        self.github.ready_event_id = lambda *_: len(self.github.ready_events)
+        original = self.github.body
+        self.github.body = "No slice"
+        for attempt, body in enumerate(("No slice", "Broken slice:\n\n```json\n{\n```"), 1):
+            self.github.body = body
+            if attempt > 1:
+                self.github.ready_again(8)
+            code, _, halted = self.command(["start", "--repo", "Example/Engine", "--issue", "8"])
+            self.assertEqual((code, halted["stop"], halted["run"].base_sha), (75, "missing_slice", ""))
+            self.assertFalse(halted.get("attempts"))
+            self.assertEqual(self.github.load_issue("Example/Engine", 8)["labels"], ["slice", "Ready"])
+            shown = self.github.status["Example/Engine", 8]
+            self.assertIn("`triage.admit` rereads the issue and validates the slice without calling a worker.", shown)
+            self.assertIn(halted["halt_detail"], shown)
+            self.assertEqual(shown.count("<!-- foreman status -->"), 1)
+        self.github.ready_again(8)
+        self.github.body = original
+        admitted = self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE])
+        self.assertEqual(admitted["stop"], "merged")
+        self.assertEqual(admitted["steps"][:3], ["triage.admit"] * 3)
+        self.assertEqual(admitted["start"].ready_event_id, 3)
+
+    def test_tr21_pre_admission_skill_retries_only_for_a_new_event(self):
+        self.github.ready_event_id = lambda *_: len(self.github.ready_events)
+        start = ["start", "--repo", "Example/Engine", "--issue", "8"]
+        missing = Mock(side_effect=SkillMissing(self.pin))
+        first = self.command(start, skills=missing)[2]
+        self.assertEqual(first["stop"], "skill_missing")
+        self.assertEqual(self.command(start, skills=missing)[2], first)
+        self.assertEqual(missing.call_count, 1)
+        self.github.ready_again(8)
+        second = self.command(start, skills=missing)[2]
+        self.assertEqual(second["start"].ready_event_id, 2)
+        self.assertEqual(second["steps"], ["triage.admit"])
+        self.assertEqual(missing.call_count, 2)
+        self.assertFalse(second.get("attempts"))
+        self.assertEqual(self.github.load_issue("Example/Engine", 8)["labels"], ["slice", "Ready"])
+        shown = self.github.status["Example/Engine", 8]
+        self.assertIn("remove and add Ready to retry admission at `triage.admit`", shown)
+        self.assertEqual(shown.count("<!-- foreman status -->"), 1)
+        self.github.ready_again(8)
+        admitted = self.walk([{"triage": "plan"}, {"implementation": "built"}, APPROVE])
+        self.assertEqual((admitted["stop"], admitted["steps"].count("triage.admit")), ("merged", 1))
+        self.assertEqual(admitted["start"].ready_event_id, 3)
+
+    def test_dp12_uses_the_corrected_dependency_and_preserves_admitted_model_order(self):
+        from foreman.config import load_config
+
+        self.github = FakeGitHub(["Ready"])
+        config = replace(load_config(), pstack=self.pin, matt_skills=self.pin.model_copy(update={"directory": "skills"}))
+        node = config.nodes["research"]
+        original = replace(node, models=tuple(model for model in node.models if model.family == "gpt"))
+        config.nodes["research"] = replace(original, other_family_from="spec")
+        with patch("foreman.runner.load_config", return_value=config) as configured:
+            first = self.walk([{"triage": "question"}])
+            self.assertEqual(first["stop"], "model_dependency_missing")
+            self.assertIn("Dispatch checks the installed model policy", self.github.status["Example/Engine", 8])
+            second = self.walk([])
+            self.assertEqual((second["stop"], second["attempts"]), ("model_dependency_missing", first["attempts"]))
+            config.nodes["research"] = replace(original, other_family_from="triage")
+            answered = self.walk([{"research": "The answer."}])
+        self.assertEqual(answered["stop"], "answered")
+        self.assertEqual(answered["run"], first["run"])
+        self.assertEqual(answered["attempts"][:-1], first["attempts"])
+        self.assertEqual(answered["attempts"][-1]["stage"], "research")
+        self.assertEqual(configured.call_args.kwargs["model_orders"], first["run"].model_orders)

@@ -920,7 +920,7 @@ class BaseMergeTest(BaseMergeFixture):
         self.assertEqual((self.git("status", "--porcelain"), self.git("rev-parse", "HEAD")), ("", published))
         self.assertNotEqual(run_subprocess(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=self.checkout).returncode, 0)
         assert self.status is not None
-        for words in ("Adding Ready checks the base again without calling a worker", "post a foreman stop comment", "Done label"):
+        for words in ("Adding Ready runs implement.prepare, which checks the base again without calling a worker", "post a foreman stop comment", "Done label"):
             self.assertIn(words, self.status)
         # Ready halts the same way with no paid call.
         again = self.walk(self.no_worker)

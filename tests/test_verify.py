@@ -310,6 +310,8 @@ class VerifyTest(unittest.TestCase):
             run.workspace.root = root
             driven = verify.drive(state(root), run)
             posted = verify.post(state(root, verify=driven["verify"]), run)
+            read_back = verify.post({**state(root), **posted}, run)
+        self.assertEqual(read_back["checks"].verify_failures, 1)
         dispatch.invoke.assert_called_once()
         self.assertEqual((driven["stop"], posted["stop"], posted["verify"].outcome), ("", "failed", "posted"))
         # The posted evidence keeps the link to its comment on the PR, which the final status comment carries.

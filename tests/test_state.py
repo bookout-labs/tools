@@ -74,3 +74,7 @@ class StateTests(unittest.TestCase):
                 self.assertEqual(after["attempts"], [*original["attempts"], attempt])
                 self.assertEqual(after["halt_detail"], "after move")
 
+
+class ReadySchemaTest(unittest.TestCase):
+    def test_ready_start_record_uses_schema_52(self):
+        self.assertEqual(SCHEMA_VERSION, 52)

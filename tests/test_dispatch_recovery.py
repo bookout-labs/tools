@@ -945,7 +945,7 @@ class WorkerUnavailableTests(unittest.TestCase):
             self.assertEqual((halted["halt"], github.edited[8][-1:]), ("worker_unavailable", ["Stopped"]))
             status = github.status["Example/Engine", 8]
             self.assertIn("worker_unavailable", status)
-            self.assertIn("Remove and add Ready to resume at the halted step.", status)
+            self.assertIn("Once a qualified worker is available, add Ready to retry `implement.edit`.", status)
             for name in models:
                 self.assertIn(f"{name}: quota.", status)
 

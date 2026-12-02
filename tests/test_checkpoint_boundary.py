@@ -236,10 +236,13 @@ from test_runner import FakeGitHub, FakeWorkspace, BRANCH, SLICE, slice_body
 
 root, pin, stage, phase = sys.argv[1:]
 root = Path(root)
-_, owner, field, stop = next(row for row in COUNTERS if row[0] == stage)
+_, owner, field, cap_halt = next(row for row in COUNTERS if row[0] == stage)
+baseline = {"check": "failed_checks_at_start", "spec": "spec_rejections_at_start", "review": "review_round_offset"}[stage]
 workspace = FakeWorkspace(root, check="check")
 workspace.current = WorktreeState(workspace.current.head, True, BRANCH)
 forge = FakeGitHub(["Ready"] if stage == "spec" else ["slice", "Ready"])
+ready_id = {"pause": 1, "resume": 2, "renew": 3, "duplicate": 3}[phase]
+forge.ready_event_id = lambda *_: ready_id
 handler = ScriptHandler(reviews=["changes"] * 3, slices=[SLICE])
 calls = []
 def count(state):
@@ -267,13 +270,15 @@ with patch("foreman.runner.load_config", return_value=config), patch.object(
 ):
     result = run_live_delivery(repo="Example/Engine", issue=8,
         checkpoint=root / "run.sqlite", run=LiveRun(forge, workspace), dispatcher=worker)
-assert count(result) == (1 if phase == "pause" else config.max_review_rounds), result
-assert result["stop"] == ("worker_unavailable" if phase == "pause" else stop), result
+assert result["stop"] == ("worker_unavailable" if phase == "pause" else cap_halt), result.get("halt_detail")
+assert result["start"].ready_event_id == ready_id
 assert not any(key in result for key in ("review_rounds", "verify_failures", "spec_failures"))
-print(json.dumps({"count": count(result), "calls": calls, "steps": result["steps"]}))
+print(json.dumps({"count": count(result), "baseline": getattr(result["start"], baseline),
+                  "calls": calls, "steps": result["steps"]}))
 '''
         env = {**os.environ, "LANGGRAPH_STRICT_MSGPACK": "true",
                "PYTHONPATH": os.pathsep.join([str(Path(__file__).parent), os.environ.get("PYTHONPATH", "")])}
+        cap = load_config().max_review_rounds
         with TemporaryDirectory() as directory:
             root = Path(directory)
             pin = fixture_pin(root / "skills")
@@ -282,13 +287,13 @@ print(json.dumps({"count": count(result), "calls": calls, "steps": result["steps
                     workspace = root / stage
                     workspace.mkdir()
                     results = []
-                    for phase in ("pause", "resume", "terminal"):
+                    for phase in ("pause", "resume", "renew", "duplicate"):
                         process = subprocess.run([sys.executable, "-c", script, str(workspace),
                                                   pin.model_dump_json(), stage, phase],
                                                  capture_output=True, text=True, env=env)
                         self.assertEqual(process.returncode, 0, process.stderr)
                         results.append(json.loads(process.stdout))
-                    self.assertEqual(results[0]["count"], 1)
-                    self.assertEqual(results[1]["count"], load_config().max_review_rounds)
-                    self.assertEqual(results[2]["calls"], [])
-                    self.assertEqual(results[1]["steps"], results[2]["steps"])
+                    self.assertEqual([result["count"] for result in results], [1, cap, 2 * cap, 2 * cap])
+                    self.assertEqual([result["baseline"] for result in results], [0, 0, cap, cap])
+                    self.assertEqual(results[3]["calls"], [])
+                    self.assertEqual(results[2]["steps"], results[3]["steps"])

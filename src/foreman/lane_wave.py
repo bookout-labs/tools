@@ -65,7 +65,7 @@ def _partition(value: int, count: int) -> list[int]:
 def _boundary(state: DeliveryState, run: StageRun, build: LaneBuild, *, comments: list[str] | None = None) -> DeliveryUpdate:
     if stop := human_stop(state, replace(run, rewrite=no_rewrite), comments=comments):
         return stop
-    failures = state["checks"].verify_failures
+    failures = run.failed_checks(state["checks"])
     if failures >= run.max_rounds:
         return stopped(Halt.failed_check_cap, f"The checks failed {failures} times.")
     halts = [cursor.halt for cursor in build.cursors.values() if cursor.halt]

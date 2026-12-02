@@ -460,25 +460,27 @@ class RepositoryBoundSpecTests(unittest.TestCase):
                 if entry == "drafted":
                     self.forge.labels = ["Ready"]
                     self.script.triage = "plan"
-                    self.script.slices = [EDIT]
+                    self.script.slices = [EDIT, SECOND]
 
                 real, guards = spec_step.check, []
 
                 def stale(state, run):
-                    # The saved verdict cleared a plan bound to another pinned base.
                     guards.append(entry)
                     plan = state["plan"]
-                    approved = SpecCandidate.from_record(plan.spec_candidate)
-                    changed = approved.model_copy(update={"target": {**approved.target, "base": "0" * 40}})
-                    self.assertNotEqual(changed.revision, approved.revision)
-                    return real({**state, "plan": changed.update(plan, single=entry == "stored")}, run)
+                    candidate = SpecCandidate.from_record(plan.spec_candidate)
+                    foreign = candidate.model_copy(update={"target": {**candidate.target, "base": "0" * 40}})
+                    self.assertNotEqual(foreign.revision, candidate.revision)
+                    return real({**state, "plan": foreign.update(plan, single=entry == "stored")}, run)
 
                 with patch.object(spec_step, "check", stale):
                     result = self.invoke()
                 self.assertEqual(guards, [entry])
                 self.assertEqual(result["stop"], "invalid_output")
+                self.assertEqual(result["plan"].spec_candidate["target"], result["run"].target())
+                self.assertIn("Add Ready to retry `spec.check`", self.forge.status[TARGET, 8])
                 self.assertEqual(self.forge.builds, [])
                 self.assertFalse(any("slice" in labels for _, _, labels in self.forge.created))
+                self.assertNotIn("spec_check", self.calls)
                 self.assertNotIn("implement", self.calls)
                 self.assertFalse({"spec_approval", "spec_failures"} & result["plan"].model_dump().keys())
 

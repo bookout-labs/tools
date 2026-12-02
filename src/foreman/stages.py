@@ -12,7 +12,7 @@ from typing import ClassVar, Literal, TYPE_CHECKING, cast
 from foreman.contract import CONTRACT_PATH, parse_contract, protected
 from foreman.config import Config, ModelSpec, order_for, contributors_for, family
 from foreman.skill_rules import SkillMethod, SkillRule
-from foreman.outcomes import Halt, stopped
+from foreman.outcomes import REPEATED_SPEC_REVISION, Halt, stopped
 from foreman.synthetic_trace import TraceCheck, TraceDraft
 from foreman.verify_evidence import bind_replay_dispositions, saved_replay
 from foreman.spec_check import SpecHistory, accept as accept_checked
@@ -28,8 +28,8 @@ from foreman.check_output import canonical_test_id
 from foreman.contracts import InvalidOutput
 from foreman.finding import PR_EXPLANATION
 from foreman.review_round import PASS_LABELS, history, accept
-from foreman.workspace import LargePlan, RelatedCheckout, Workspace, ReviewScope, WorktreeInspectionFailed, related_path
-from foreman.github import Forge, PublishedPullRequest, PullRequest, reread_git
+from foreman.workspace import LargePlan, RelatedCheckout, Workspace, ReviewScope, UnrecognizedCheckout, WorkState, WorktreeInspectionFailed, WorktreeState, dirty_report, related_path
+from foreman.github import Forge, PublishedPullRequest, PullRequest, ReviewMoved, reread_git
 from foreman.pr_explanation import managed_section
 from foreman.review_context import ReviewContext
 from foreman.studio import TOOLS
@@ -45,6 +45,7 @@ class Acceptance:
     workspace: Workspace | None = None
     config: Config | None = None
     attempt: AttemptRecord | None = None
+    spec_rejections_at_start: int = 0
 
 
 @dataclass(frozen=True)
@@ -187,16 +188,14 @@ def accept_spec(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
 
 
 def reject_candidate(plan: PlanState, revision: str, detail: str, max_rounds: int,
-                     reason: SpecRejection | None = None) -> "DeliveryUpdate":
-    """Count each rejected candidate once. The final allowed rejection or a repeated one stops planning."""
-    repeated = revision in plan.rejected_revisions
-    rejected = plan.rejected_revisions if repeated else [*plan.rejected_revisions, revision]
-    planning = plan.model_copy(update={"rejected_revisions": rejected, "spec_rejection": reason})
+                     reason: SpecRejection | None = None, *, spec_rejections_at_start: int = 0) -> "DeliveryUpdate":
+    """Count each distinct rejection against the current start while retaining the lifetime digests."""
+    if revision in plan.rejected_revisions:
+        return {"plan": plan, "human_question": "", **stopped(Halt.invalid_output, f"{REPEATED_SPEC_REVISION} {detail}")}
+    planning = plan.model_copy(update={"rejected_revisions": [*plan.rejected_revisions, revision], "spec_rejection": reason})
     update: "DeliveryUpdate" = {"plan": planning, "human_question": ""}
-    if planning.spec_failures >= max_rounds:
+    if planning.spec_failures - spec_rejections_at_start >= max_rounds:
         update.update(stopped(Halt.spec_cap, detail))
-    elif repeated:
-        update.update(stopped(Halt.invalid_output, f"Revision repeats a rejected plan. {detail}"))
     return update
 
 
@@ -224,7 +223,8 @@ def accept_spec_check(output: StageOutput, context: Acceptance) -> "DeliveryUpda
     if checked.approval:
         return {"plan": planning, "human_question": ""}
     detail = "\n".join(finding.summary for finding in checked.findings)
-    return reject_candidate(planning, candidate.revision, detail, context.config.max_review_rounds)
+    return reject_candidate(planning, candidate.revision, detail, context.config.max_review_rounds,
+                            spec_rejections_at_start=context.spec_rejections_at_start)
 
 
 def accept_implement(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
@@ -453,14 +453,28 @@ def review_glossary(repo: str, base: str, head: str, workspace: Workspace) -> st
     )
 
 
+def review_checkout(state: "DeliveryState", workspace: Workspace, worktree: WorktreeState) -> str:
+    owned = state.get("work", WorkState()).branch
+    branch = worktree.branch
+    if not branch or (owned and branch != owned):
+        cause = f"Review found {branch or 'a detached HEAD'} instead of the owned branch {owned}."
+    elif not worktree.clean:
+        cause = "Review found changes at the verified head."
+    else:
+        return branch
+    raise UnrecognizedCheckout(dirty_report(workspace.root, cause, worktree.changed_paths))
+
+
 def review_preparation(state: "DeliveryState", workspace: Workspace, forge: Forge) -> Preparation:
     review_state, checks = state["review"], state["checks"]
     run_state = state["run"]
     repo, head, issue = run_state.repo, checks.verified_head, run_state.issue
     worktree = workspace.inspect()
-    if not (repo and issue is not None and head and worktree.clean and worktree.branch and worktree.head == head):
-        raise WorktreeInspectionFailed("Review requires a clean branch at the verified HEAD.")
-    branch = worktree.branch
+    if not (repo and issue is not None and head):
+        raise WorktreeInspectionFailed("Review requires a repository, issue and verified HEAD.")
+    if worktree.head != head:
+        raise ReviewMoved(worktree.head)
+    branch = review_checkout(state, workspace, worktree)
     past = history({"rounds": review_state.review_findings})
     pinned = (state.get("dispatch_plan") or {}).get("target")
     target = (PullRequest.model_validate(pinned) if pinned and past.open_round(head, pinned["baseRefOid"])

@@ -176,6 +176,21 @@ class AcceptanceTestsTest(PublicationFixture):
         self.assertEqual(result["checks"].verify_failures, cap)
         self.assertEqual(self.created, [])
 
+    def test_im24_ready_retries_the_writer_before_any_edit(self):
+        cap = load_config().max_review_rounds
+        halted = self.deliver(TESTED, [("accept/once.t", "always\n")] * cap)
+        self.assertEqual((halted["stop"], halted["steps"][-1]), ("failed_check_cap", "implement.tests"))
+        self.assertIn("retry `implement.tests` with the saved failure evidence", self.status)
+        self.labels = ["slice", "Ready"]
+        self.ready_id += 1
+        resumed = self.deliver(TESTED, [("accept/once.t", "needs-items\n")])
+        self.assertEqual(resumed["stop"], "merged", resumed.get("halt_detail"))
+        self.assertEqual(self.nodes(), ["implement_tests"] * (cap + 1) + ["implement"])
+        self.assertEqual(resumed["start"].failed_checks_at_start, cap)
+        self.assertEqual(resumed["checks"].verify_failures, cap)
+        self.assertEqual(resumed["attempts"][:len(halted["attempts"])], halted["attempts"])
+        self.assertEqual(resumed["steps"][len(halted["steps"]):][:2], ["implement.prepare", "implement.tests"])
+
     def test_IM22_the_writer_gets_the_exact_proof_before_edit(self):
         criterion = "In sh .foreman/check.sh, compare the exact bytes of items.txt to smoke 72 followed by LF (eight bytes before the LF)."
         item = {**TESTED, "criteria": [{"text": criterion, "proof": {"kind": "test"}}]}

@@ -19,12 +19,12 @@ from foreman.redaction import register_public_shas
 from foreman.verify_evidence import review_dispatch
 from foreman.review_round import history
 from foreman.stage_output import Finding, names_mutation
-from foreman.stages import HEAD_MOVED, review_head_moved
+from foreman.stages import HEAD_MOVED, review_checkout, review_head_moved
 from foreman.state import DeliveryState, DeliveryUpdate
 from foreman.steps import StageInput, StageRun, human_stop
-from foreman.workspace import LargePlan, ContainerUnavailable, ReviewScope, TimedOut, WorkspaceError, WorktreeInspectionFailed
+from foreman.workspace import LargePlan, ContainerUnavailable, ReviewScope, TimedOut, UnrecognizedCheckout, WorkspaceError, WorktreeInspectionFailed
 
-HALTS = [Halt.review_cap, Halt.review_not_posted, Halt.env_unavailable, Halt.git_failed, Halt.publication_unreconciled]
+HALTS = [Halt.review_cap, Halt.review_not_posted, Halt.dirty_worktree, Halt.env_unavailable, Halt.git_failed, Halt.publication_unreconciled]
 # Foreman's own advisory finding, which names each changed file outside the plan's file list and the tests.
 OUTSIDE_PLAN = "foreman-outside-plan"
 
@@ -40,22 +40,22 @@ def inspect(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     head = state["checks"].verified_head
     target = (state.get("dispatch_plan") or {}).get("target")
     last = rounds[-1] if rounds else None
-    if (last and last.complete and not review.review_receipt and target and last.reviewed_head == head
-            and (target["headRefOid"], target["baseRefOid"]) == (head, last.base)):
-        # A resumed round keeps the assessment it reached for this head and base, and posts it.
-        return {"stop": ""}
     try:
         if not head:
             raise WorktreeInspectionFailed("The run did not record a verified HEAD.")
         worktree = run.workspace.inspect()
         if worktree.head != head:
             return review_head_moved(state)
-        if not worktree.clean or worktree.branch is None:
-            raise WorktreeInspectionFailed("The worktree changed after verification.")
+        review_checkout(state, run.workspace, worktree)
+        if (last and last.complete and not review.review_receipt and target and last.reviewed_head == head
+                and (target["headRefOid"], target["baseRefOid"]) == (head, last.base)):
+            return {"stop": ""}
         # The reviewer runs its commands in the run's container, built again when the run has none, as Verify does.
         run.workspace.prepare_container(base=state["run"].base_sha, log=run.check_log)
     except ContainerUnavailable as exc:
         return stopped(Halt.env_unavailable, str(exc))
+    except UnrecognizedCheckout as exc:
+        return stopped(Halt.dirty_worktree, str(exc))
     except WorkspaceError as exc:
         return stopped(Halt.git_failed, str(exc))
     if "lane_build" in state:
@@ -122,12 +122,13 @@ def demonstrate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         worktree = run.workspace.inspect()
         if worktree.head != head:
             return review_head_moved(state)
-        if not worktree.clean or worktree.branch is None:
-            raise WorktreeInspectionFailed("The worktree changed after verification.")
+        review_checkout(state, run.workspace, worktree)
         findings = [demonstrated(finding) for finding in report.findings if finding.id != OUTSIDE_PLAN]
         context = run.workspace.review_context(report.base, report.reviewed_head)
     except ContainerUnavailable as exc:
         return stopped(Halt.env_unavailable, str(exc))
+    except UnrecognizedCheckout as exc:
+        return stopped(Halt.dirty_worktree, str(exc))
     except WorkspaceError as exc:
         return stopped(Halt.git_failed, str(exc))
     if outside := sorted(path for path in context.head.changed | context.base.changed if path not in listed and not is_test_file(path)):
@@ -201,7 +202,9 @@ def route(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     blocked = bool(past.rounds and past.rounds[-1].blockers)
     large_plan = LargePlan.from_request(state["run"].request)
     cap = min(2, run.max_rounds) if large_plan else run.max_rounds
-    if blocked and (blocking := past.blocking) >= cap:
+    offset = run.start.review_round_offset if run.start else 0
+    blocking = sum(round.complete and bool(round.blockers) for round in past.rounds[offset:])
+    if blocked and blocking >= cap:
         return stopped(Halt.review_cap, f"Review requested changes after {blocking} rounds. Last review: {review.detail}")
     if blocked and large_plan:
         return {"stop": "blocking", "builder_session": None}
