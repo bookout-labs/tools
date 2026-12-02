@@ -196,10 +196,12 @@ def main(
     run = commands.add_parser("run", help="walk a graph")
     run.add_argument("graph")
     run.add_argument("--repo", required=True)
-    run.add_argument("--issue", type=int)
+    run.add_argument("--issue", "--i", type=int)
     run.add_argument("--request")
     run.add_argument("--dry-run", action="store_true")
     run.add_argument("--answer")
+    run.add_argument("--input", type=Path, help="JSON input for a shared graph")
+    run.add_argument("--publish", action="store_true", help="allow a shared graph to publish its result")
 
     start = commands.add_parser("start", help="start an issue's run from Ready with its repository's settings")
     start.add_argument("--repo", required=True)
@@ -224,6 +226,18 @@ def main(
     receive.add_argument("--managed", action="store_true", help="wait for delivery completion on the Studio's private listener")
 
     args = parser.parse_args(argv)
+    if args.command == "run":
+        if args.graph == GRAPH_NAME:
+            if args.input is not None or args.publish:
+                run.error("delivery does not accept --input or --publish")
+        else:
+            if any(value is not None for value in (args.issue, args.request, args.answer)):
+                run.error("shared graphs do not accept --issue, --request or --answer")
+            if args.publish and "--publish" not in (sys.argv[1:] if argv is None else argv):
+                run.error("spell out --publish to allow publication")
+            from foreman.graphs.runtime import run_shared
+            return run_shared(args.graph, args.repo, input_path=args.input, publish=args.publish,
+                              dry_run=args.dry_run, worker_runner=worker_runner)
     store = checkpoint or checkpoint_store()
     if args.command == "smoke":
         from foreman.smoke_command import smoke_command
@@ -306,9 +320,6 @@ def main(
                 server.serve_forever()
             except KeyboardInterrupt:
                 return 0
-    if args.command == "run" and args.graph != GRAPH_NAME:
-        print(f"unknown graph {args.graph}", file=sys.stderr)
-        return 2
     presentation = RunPresentation()
 
     def live(repo: str, issue: int, workspace: LiveWorkspace, *, answer: str | None = None, request: str | None = None,
