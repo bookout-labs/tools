@@ -65,7 +65,7 @@ class DryRunTests(unittest.TestCase):
 
 <!-- foreman:pr-explanation -->
 
-Foreman checked revision `<sha>` against base `<sha>`.
+Foreman checked revision `<sha>` against base `<sha>`. The change adds or deletes 0 text lines.
 
 ### What changed and why
 
