@@ -16,6 +16,7 @@ from urllib.parse import quote, urlencode
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from pydantic import AliasPath, AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, PositiveInt, RootModel, ValidationError, with_config
+import typing_extensions
 
 from foreman.adapters import Outcome
 from foreman.config import load_config
@@ -51,7 +52,7 @@ class Snapshot(TypedDict):
 
 
 @with_config(ConfigDict(extra="forbid"))
-class Drift(TypedDict):
+class Drift(typing_extensions.TypedDict):
     pr: PositiveInt
     path: str
     detail: Annotated[str, Field(min_length=1, max_length=500)]
@@ -342,9 +343,11 @@ class DocSyncCommand:
         try:
             with open_checkpoint(invocation) as checkpoint:
                 directory = state_home() / "foreman" / "shared" / invocation.graph / invocation.run_id
-                output = checkpoint.invoke(graph.compile(checkpointer=checkpoint.saver),
-                                           {"run_id": invocation.run_id, "limit": request.limit},
-                                           context=_Services(invocation, self.forge, partial(self.worker, invocation, directory)))
+                output = checkpoint.invoke(
+                    graph,
+                    {"run_id": invocation.run_id, "limit": request.limit},
+                    context=_Services(invocation, self.forge, partial(self.worker, invocation, directory)),
+                )
         except PatchRejected as exc:
             return result.model_copy(update={"status": "blocked", "reason": "invalid_doc_patch", "detail": str(exc)})
         except ForgeError as exc:
