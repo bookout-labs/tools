@@ -359,9 +359,6 @@ def accept_review(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
     return update
 
 
-EVIDENCE_REFERENCES = "\n\nA $ref in Delivery state repeats the value at that JSON pointer in the same Delivery state."
-
-
 def compact_evidence(fields: dict[str, object], root: str) -> dict[str, object]:
     """Keep the first copy of substantial, exactly equal evidence in the prompt."""
     first: dict[str, str] = {}
@@ -412,7 +409,7 @@ def implement_preparation(state: "DeliveryState", workspace: Workspace, forge: F
         granted += ("\nFor an undrawn choice, cite the approved drawing, describe current behavior with a concrete example, "
                     "and give options with their costs and a recommendation in human_question. If a saved answer calls for "
                     "behavior outside the approved drawing, build nothing and ask again, citing that answer as the proposed ruling.")
-    return Preparation(granted + related_checkouts(state) + EVIDENCE_REFERENCES)
+    return Preparation(granted + related_checkouts(state))
 
 
 def implementation_projection(state: "DeliveryState", workspace: Workspace) -> tuple[dict[str, object], ReviewContext | None]:
@@ -527,8 +524,6 @@ def review_preparation(state: "DeliveryState", workspace: Workspace, forge: Forg
     review_pass = past.next_pass(target.headRefOid, target.baseRefOid)
     instruction = (f"\n\n{PASS_LABELS[review_pass]}"
                    + review_glossary(repo, target.baseRefOid, target.headRefOid, workspace))
-    if review_pass != "a":
-        instruction += EVIDENCE_REFERENCES
     if review_pass == "a":
         instruction += (
             "\n\nRead all four required sections of the published explanation. Check that they explain the "
