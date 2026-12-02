@@ -331,7 +331,7 @@ def resumes_on_ready(saved: CheckpointTuple) -> bool:
     if _pauses(saved):
         return False
     if (halt := values.get("halt")) is not None:
-        return halt in RESUMABLE_HALTS
+        return halt in RESUMABLE_HALTS and (halt != Halt.skill_missing or bool(RunState.model_validate(values["run"]).base_sha))
     return values.get("stop") not in RELEASED_STOPS
 
 
@@ -769,8 +769,7 @@ def run_live_delivery(
         channels = prior.checkpoint["channel_values"] if prior else {}
         if prior is not None:
             require_schema_version(channels, thread)
-        replacing = not wake and answer is None and (channels.get("stop") == "cancelled" or (
-            channels.get("halt") == Halt.skill_missing and not RunState.model_validate(channels["run"]).base_sha))
+        replacing = not wake and answer is None and channels.get("stop") == "cancelled"
         starting = not wake and (replacing or prior is None or resumes_on_ready(prior))
         loaded = client.load_issue(repo, issue, retry=False) if starting and answer is None else None
         if loaded is not None:
