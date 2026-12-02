@@ -63,6 +63,26 @@ class PullRequestExplanationTest(unittest.TestCase):
                 proof = f"{SUCCESS}\n\n{output}\n\n{FAILURE}"
                 self.assertEqual(proof_in(self.render(f"{PROOF}\n\n{proof}\n\n{REVERSE}\n\nRevert this PR.")), proof)
 
+    def test_list_item_fences_preserve_proof_sections_and_pr_body(self):
+        for opening, indent, closing in (
+            ("- ~~~text", "  ", "~~~"),
+            ("- ```sh", "  ", "```"),
+            ("* ```", "  ", "```"),
+            ("1. ```", "   ", "```"),
+            ("- Output:\n\n    ~~~text", "  ", "~~~"),
+            ("1. Output:\n\n     ```sh", "   ", "```"),
+            ("- Outer item\n  - ```sh", "    ", "```"),
+        ):
+            block = f"{opening}\n{indent}{PROOF}\n{indent}#12 <output>\n{indent}{closing}"
+            source = f"{WHY}\n\n{block}\n\n{indent}See #42.\n\n{PROOF}\n\n{EXAMPLES}\n\n{REVERSE}\n\nRevert this PR."
+            with self.subTest(opening=opening, result="sections"):
+                self.assertEqual(combine_implementations((source,)), source)
+            with self.subTest(opening=opening, result="PR body"):
+                body = replace_section("Closes #8", self.render(source))
+                self.assertIn(f"{WHY}\n\n{block}\n\n{indent}See &#35;42.\n\nThis work addresses", body)
+                self.assertEqual(proof_in(body), EXAMPLES)
+                self.assertIn(f"{REVERSE}\n\nRevert this PR.", body)
+
     def test_empty_or_fenced_proof_heading_does_not_supply_evidence(self):
         for implementation in (f"{PROOF}\n\n{REVERSE}\n\nRevert.", f"{WHY}\n\n```md\n{PROOF}\nDraft text.\n```"):
             with self.subTest(implementation=implementation):
