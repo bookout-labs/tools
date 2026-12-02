@@ -26,7 +26,7 @@ from foreman.state import ChecksState, LaneBuild, PlanState, ReviewState, RunSta
 from foreman.steps import CANCELLATION, StageRun, verify
 from foreman.synthetic_replay import Observation, ReplayIdentity, ReplayReport, SealedReplay
 from foreman.worker import assignment
-from foreman.workspace import BaseMerge, ContainerUnavailable, LiveWorkspace, RelatedCheckout, WorkState, WorkspaceError, WorktreeState
+from foreman.workspace import ContainerUnavailable, LiveWorkspace, RelatedCheckout, WorkState, WorkspaceError, WorktreeState
 from pydantic import TypeAdapter, ValidationError
 from test_delivery import walk
 
@@ -199,7 +199,7 @@ class VerifyTest(unittest.TestCase):
             helper.write_text("echo published\n")
             (root / "outside.txt").write_text("published\n")
             git("commit", "-qam", "the PR edits the skill")
-            pinned = {**state(str(root), work=WorkState(branch="8-items", published_head=HEAD, base_merge=BaseMerge(head=git("rev-parse", "HEAD")))),
+            pinned = {**state(str(root)),
                       "run": RunState(repo="a/b", issue=8, workspace=str(root), base_sha=base)}
             workspace = Checkout(root, scratch=Path(scratch))
             text, methods, roots = stage_methods("verify", pinned, root, workspace)
@@ -210,7 +210,7 @@ class VerifyTest(unittest.TestCase):
             self.assertEqual((copied / "recipes").stat().st_mode & 0o777, 0o555)
             self.assertEqual((root / "outside.txt").read_text(), "published\n")
             self.assertIn("Use the published checkout for references outside that directory.", text)
-            self.assertIn(f"{SKILL} at the pinned base {base}", text)
+            self.assertIn(f"Foreman read {SKILL} at the candidate's base {base}. Follow the entry point text below.", text)
             self.assertIn("Drive a move.", text)
             self.assertNotIn("Report passed.", text)
             # A PR that deletes the skill still drives with the base's copy.
@@ -243,7 +243,8 @@ class VerifyTest(unittest.TestCase):
             git("add", "-A")
             git("commit", "-qm", "Change")
             head = git("rev-parse", "HEAD")
-            driving = state(directory, run=RunState(base_sha=pinned), work=WorkState(published_head=head, base_merge=BaseMerge(head=base)))
+            driving = state(directory, run=RunState(base_sha=pinned), work=WorkState(published_head=head),
+                            checks=ChecksState(merged_base=base))
             context = STAGES["verify"].prepare(driving, LiveWorkspace(root), Forge()).instruction
 
         self.assertIn(f"Published head verified by Foreman: {head}", context)
@@ -253,6 +254,43 @@ class VerifyTest(unittest.TestCase):
             "smoke.txt": {"base": "absent", "head": "file"},
         })
         self.assertIn("read its exact bytes from the checkout", " ".join(stage_text("verify").split()))
+
+    def test_a_human_merge_with_a_newer_skill_does_not_move_the_candidate_base(self):
+        with TemporaryDirectory() as directory, TemporaryDirectory() as scratch:
+            root = Path(directory)
+
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=Human", "-c", "user.email=human@example.test", *args], cwd=root,
+                                      check=True, capture_output=True, text=True).stdout.strip()
+
+            git("init", "-q", "-b", "main")
+            entry = root / SKILL
+            entry.parent.mkdir(parents=True)
+            entry.write_text("# Verify at admission\n")
+            git("add", SKILL)
+            git("commit", "-qm", "Pinned base")
+            pinned = git("rev-parse", "HEAD")
+            entry.write_text("# Follow the saved recipe\n")
+            git("commit", "-qam", "Foreman's merge base")
+            saved = git("rev-parse", "HEAD")
+            git("switch", "-qc", "8-items")
+            (root / "items.txt").write_text("candidate\n")
+            git("add", "items.txt")
+            git("commit", "-qm", "Candidate")
+            git("switch", "-q", "main")
+            entry.write_text("# Follow the newer recipe\n")
+            git("commit", "-qam", "Later base skill")
+            git("switch", "-q", "8-items")
+            git("merge", "--no-ff", "-m", "Human merges main", "main")
+            head = git("rev-parse", "HEAD")
+            driving = state(directory, run=RunState(base_sha=pinned), work=WorkState(published_head=head),
+                            checks=ChecksState(verify_skill=SKILL, merged_base=saved))
+            workspace = LiveWorkspace(root, scratch=Path(scratch))
+            text, _, _ = stage_methods("verify", driving, root, workspace)
+            self.assertEqual(entry.read_text(), "# Follow the newer recipe\n")
+            self.assertIn(f"at the candidate's base {saved}", text)
+            self.assertIn("# Follow the saved recipe", text)
+            self.assertNotIn("# Follow the newer recipe", text)
 
     def test_skill_lookup_takes_tracked_regular_files_and_the_first_directory(self):
         with checkout(".cursor/skills/verify-web/SKILL.md", ".claude/skills/verify-web/SKILL.md",

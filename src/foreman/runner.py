@@ -643,7 +643,7 @@ def _register_run_shas(state: DeliveryState | DeliveryResult) -> None:
         state.get("matt_skills_pin", {}).get("commit", ""),
         *(related.commit for related in state.get("related", [])),
         work.head_sha or "",
-        work.base_merge.head if work.base_merge else "",
+        state["checks"].merged_base,
         state["checks"].verified_head,
         state.get("merge", MergeState()).merge_commit_sha,
     ))

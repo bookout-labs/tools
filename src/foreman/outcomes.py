@@ -92,12 +92,7 @@ HALTS: Final[Mapping[Halt, Policy]] = {
     Halt.base_check_failed: Policy(
         "The repository's check fails at the base, so the candidate has nothing passing to be compared with. Fix the base branch.",
         "retry"),
-    Halt.base_protected_changed: Policy(
-        "The base head changed the contract file, and a run keeps the contract it was admitted with. Adding Ready checks the base "
-        "again without calling a worker, and halts again while the base still differs, so this run cannot take the base's change. "
-        "To start over, post a foreman stop comment, which ends this run cancelled and closes its pull request. Once the issue "
-        "shows the Done label, add Ready, which admits a new run with the base's current contract and its own budget. If the Done "
-        "label does not come, post the stop again.", "retry"),
+    Halt.base_protected_changed: Policy("Prepare could not merge the base head.", "retry"),
     Halt.production_unconfirmed: Policy(
         "The production check did not confirm the merge commit. Foreman filed no revert.", "retry"),
     Halt.criterion_unverified: Policy(

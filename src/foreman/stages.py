@@ -388,7 +388,7 @@ def verify_preparation(state: "DeliveryState", workspace: Workspace, forge: Forg
     head = work.published_head
     assert head is not None  # Verify.drive checks the published head before dispatch.
     pinned = state["run"].base_sha
-    base = work.base_merge.head if work.base_merge else pinned
+    base = state["checks"].candidate_base(pinned)
     paths = sorted(workspace.changed_files(base, head))
     path_kinds = {path: {"base": workspace.tracked_path(base, path), "head": workspace.tracked_path(head, path)} for path in paths}
     context = (f"\n\nPublished head verified by Foreman: {head}\n"

@@ -150,7 +150,8 @@ def stage_methods(stage: str, state: "DeliveryState", root: Path | None, workspa
             continue
         method = rule.skill
         if method == VERIFY_SKILL:
-            path, base = state["checks"].verify_skill, state["run"].base_sha
+            checks = state["checks"]
+            path, base = checks.verify_skill, checks.candidate_base(state["run"].base_sha)
             if path and (copy := workspace.pin_verify_skill(base, path)) is not None:
                 entry = copy / path
                 try:
@@ -159,7 +160,8 @@ def stage_methods(stage: str, state: "DeliveryState", root: Path | None, workspa
                     raise TargetSkillUnreadable(f"The verify skill {path} at {base} could not be read as UTF-8: {exc}") from exc
                 methods.append(path)
                 roots.append(str(entry.parent))
-                instructions.append(f"Follow {path} at the pinned base {base}. The read-only entry point is {entry}. "
+                instructions.append(f"Foreman read {path} at the candidate's base {base}. Follow the entry point text below. "
+                                    f"The read-only entry point is {entry}. "
                                     f"Open its recipes and helpers relative to {entry.parent}. Use the published checkout "
                                     f"for references outside that directory. The entry point's full text follows.\n{skill}")
             continue
