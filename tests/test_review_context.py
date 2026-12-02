@@ -333,7 +333,8 @@ class WorkspaceReviewContextTest(unittest.TestCase):
                 state = {"run": RunState(repo=repo, issue=1, base_sha=base),
                          "checks": ChecksState(verified_head=head), "review": ReviewState()}
                 stage = STAGES["review"]
-                prepared = stage.prepare(state, self.workspace, forge)
+                with patch.object(glossary, "shape", side_effect=AssertionError("Loading review context compiled the graph")):
+                    prepared = stage.prepare(state, self.workspace, forge)
                 instruction = stage_text("review") + prepared.instruction
                 state["dispatch_plan"] = DispatchPlan(models=[], methods=[], instruction=instruction,
                                                        scope=prepared.scope.record(), target=prepared.target).record()

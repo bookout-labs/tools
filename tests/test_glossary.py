@@ -4,7 +4,6 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-import tomllib
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -17,7 +16,7 @@ SOURCE = (ROOT / "glossary.toml").read_text(encoding="utf-8")
 
 class GlossaryTests(unittest.TestCase):
     def test_live_glossary(self):
-        self.assertEqual(glossary.load_glossary(), tomllib.loads(SOURCE))
+        self.assertEqual(glossary.load_glossary(), glossary.validate_glossary(SOURCE))
         candidate = SOURCE + '\nidea = {meaning = "A new concept.", code_names = [], not = ["node.retired"]}'
         self.assertIn("idea", glossary.validate_glossary(candidate))
 

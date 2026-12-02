@@ -16,6 +16,9 @@ from foreman.stages import STAGES
 from foreman.state import DeliveryGraphState
 
 
+_DOMAINS = frozenset({"halt", "stage", "contract", "node", "route", "work_kind", "attempt_outcome", "state", "issue_label"})
+
+
 def _literals(annotation: object) -> Iterable[str]:
     args = cast(tuple[object, ...], get_args(annotation))
     if not args:
@@ -66,15 +69,15 @@ def _one_line(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and bool(value.strip()) and value.splitlines() == [value]
 
 
-def _qualified(value: object, domains: Iterable[str]) -> TypeGuard[str]:
+def _qualified(value: object) -> TypeGuard[str]:
     if not _one_line(value):
         return False
     domain, _, name = value.partition(".")
     source, _, label = name.partition(".")
-    return domain in domains and (bool(source and label.strip()) if domain == "route" else bool(name) and name == name.strip())
+    return domain in _DOMAINS and (bool(source and label.strip()) if domain == "route" else bool(name) and name == name.strip())
 
 
-def _validate_glossary(text: str, domains: Iterable[str], required: set[str] | None) -> dict[str, object]:
+def _validate_glossary(text: str, required: set[str] | None = None) -> dict[str, object]:
     glossary: dict[str, object] = tomllib.loads(text)
     if not glossary:
         raise ValueError("The glossary has no terms.")
@@ -92,7 +95,7 @@ def _validate_glossary(text: str, domains: Iterable[str], required: set[str] | N
             if not isinstance(values, list):
                 raise ValueError(f"{term}: {field} must be an array of qualified identifiers")
             for name in cast(list[object], values):
-                if not _qualified(name, domains):
+                if not _qualified(name):
                     raise ValueError(f"{term}: invalid {field} identifier {name!r}")
                 if field == "not":
                     forbidden.add(name)
@@ -117,13 +120,13 @@ def validate_glossary(text: str) -> dict[str, object]:
     if empty := sorted(domain for domain, names in inventory.items() if not names):
         raise ValueError("Missing glossary owner data for " + ", ".join(empty))
     required = {f"{domain}.{name}" for domain, names in inventory.items() for name in names}
-    return _validate_glossary(text, inventory, required)
+    return _validate_glossary(text, required)
 
 
 def parse_glossary_proposal(text: str) -> dict[str, object]:
     # The candidate's owner declarations can differ from the running revision's inventory.
-    return _validate_glossary(text, _inventory(), None)
+    return _validate_glossary(text)
 
 
 def load_glossary() -> dict[str, object]:
-    return validate_glossary(files("foreman").joinpath("glossary.toml").read_text(encoding="utf-8"))
+    return _validate_glossary(files("foreman").joinpath("glossary.toml").read_text(encoding="utf-8"))
