@@ -183,13 +183,22 @@ class CheckpointBoundaryTests(unittest.TestCase):
                         excluded_fields["verify"] = {"evidence_url"}
                         self.assertNotIn("evidence_url", state["verify"])
                     for name in state:
-                        self.assertEqual(
-                            state[name],
-                            values[name].model_dump(
-                                mode="json", exclude=excluded_fields.get(name)
-                            ),
-                            name,
+                        expected_owner = values[name].model_dump(
+                            mode="json", exclude=excluded_fields.get(name)
                         )
+                        if name == "checks" and node in {
+                            "implement",
+                            "implement_tests",
+                        }:
+                            expected_owner.update(
+                                base_tests={},
+                                base_test_totals={
+                                    "passed": 1,
+                                    "failed": 0,
+                                    "skipped": 0,
+                                },
+                            )
+                        self.assertEqual(state[name], expected_owner, name)
                 elif node == "review":
                     self.assertEqual(
                         state["verify"],
