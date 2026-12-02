@@ -79,7 +79,14 @@ _GITLEAKS_REPORT = TypeAdapter(list[_GitleaksMatch])
 
 def _parse_gitleaks(output: str) -> list[ScannerFinding]:
     return [
-        ScannerFinding(ScannerName.gitleaks, row.RuleID, "high", row.File, row.StartLine, row.Description)
+        ScannerFinding(
+            ScannerName.gitleaks,
+            row.RuleID,
+            "high",
+            row.File,
+            row.StartLine,
+            row.Description,
+        )
         for row in _GITLEAKS_REPORT.validate_json(output)
     ]
 
@@ -108,10 +115,18 @@ class _SemgrepReport(_Report):
 def _parse_semgrep(output: str) -> list[ScannerFinding]:
     report = _SemgrepReport.model_validate_json(output)
     if report.errors:
-        raise _ReportedScanError(f"semgrep reported scan errors ({len(report.errors)} total).")
+        raise _ReportedScanError(
+            f"semgrep reported scan errors ({len(report.errors)} total)."
+        )
     return [
-        ScannerFinding(ScannerName.semgrep, row.check_id, row.extra.severity.lower(), row.path,
-                       row.start.line, row.extra.message)
+        ScannerFinding(
+            ScannerName.semgrep,
+            row.check_id,
+            row.extra.severity.lower(),
+            row.path,
+            row.start.line,
+            row.extra.message,
+        )
         for row in report.results
     ]
 
@@ -151,13 +166,24 @@ def _parse_osv(output: str) -> list[ScannerFinding]:
         for package in source.packages:
             for vulnerability in package.vulnerabilities:
                 name = f"{package.package.name}@{package.package.version}"
-                message = f"{name}: {vulnerability.summary}" if vulnerability.summary else name
+                message = (
+                    f"{name}: {vulnerability.summary}"
+                    if vulnerability.summary
+                    else name
+                )
                 severity = vulnerability.database_specific.get("severity")
-                findings.append(ScannerFinding(
-                    ScannerName.osv_scanner, vulnerability.id,
-                    severity.lower() if isinstance(severity, str) and severity else "unknown",
-                    source.source.path, None, message,
-                ))
+                findings.append(
+                    ScannerFinding(
+                        ScannerName.osv_scanner,
+                        vulnerability.id,
+                        severity.lower()
+                        if isinstance(severity, str) and severity
+                        else "unknown",
+                        source.source.path,
+                        None,
+                        message,
+                    )
+                )
     return findings
 
 
@@ -184,13 +210,23 @@ def _parse_knip(output: str) -> list[ScannerFinding]:
             if category in ("file", "owners"):
                 continue
             groups = (
-                _KNIP_GROUPS.validate_python(issues, strict=True) if category in ("cycles", "duplicates")
-                else [[issue] for issue in _KNIP_ITEMS.validate_python(issues, strict=True)]
+                _KNIP_GROUPS.validate_python(issues, strict=True)
+                if category in ("cycles", "duplicates")
+                else [
+                    [issue]
+                    for issue in _KNIP_ITEMS.validate_python(issues, strict=True)
+                ]
             )
             for items in groups:
                 message = ", ".join(item.name for item in items)
-                line = next((item.line for item in items if item.line is not None), None)
-                findings.append(ScannerFinding(ScannerName.knip, category, "warning", path, line, message))
+                line = next(
+                    (item.line for item in items if item.line is not None), None
+                )
+                findings.append(
+                    ScannerFinding(
+                        ScannerName.knip, category, "warning", path, line, message
+                    )
+                )
     return findings
 
 
@@ -208,7 +244,14 @@ _SQUAWK_REPORT = TypeAdapter(list[_SquawkViolation])
 def _parse_squawk(output: str) -> list[ScannerFinding]:
     # The JSON reporter uses zero-based lines. ScannerFinding uses one-based lines.
     return [
-        ScannerFinding(ScannerName.squawk, row.rule_name, row.level.lower(), row.file, row.line + 1, row.message)
+        ScannerFinding(
+            ScannerName.squawk,
+            row.rule_name,
+            row.level.lower(),
+            row.file,
+            row.line + 1,
+            row.message,
+        )
         for row in _SQUAWK_REPORT.validate_json(output)
     ]
 
@@ -234,32 +277,69 @@ class ScannerSpec:
                 return match[1]
         return None
 
-    def scan_command(self, executable: str, targets: Sequence[str] = ()) -> tuple[str, ...]:
+    def scan_command(
+        self, executable: str, targets: Sequence[str] = ()
+    ) -> tuple[str, ...]:
         return (executable, *self.scan_args, *targets)
 
 
-PINNED_SCANNERS: Mapping[ScannerName, ScannerSpec] = MappingProxyType({
-    ScannerName.gitleaks: ScannerSpec(
-        "gitleaks", "8.30.1",
-        ("dir", "--no-banner", "--redact=100", f"--exit-code={_GITLEAKS_FINDINGS_EXIT}",
-         "--report-format", "json", "--report-path", "-", "."),
-        _parse_gitleaks, version_prefix="gitleaks version ", findings_exit_code=_GITLEAKS_FINDINGS_EXIT,
-    ),
-    ScannerName.semgrep: ScannerSpec(
-        "semgrep", "1.187.0",
-        ("scan", "--oss-only", "--config", "p/default", "--metrics=off", "--disable-version-check",
-         "--strict", "--json", "."),
-        _parse_semgrep, version_args=("scan", "--disable-version-check", "--version"), findings_exit_code=None,
-    ),
-    ScannerName.osv_scanner: ScannerSpec(
-        "osv-scanner", "2.7.1", ("scan", "source", "--recursive", "--format", "json", "."), _parse_osv,
-        version_prefix="osv-scanner version: ",
-    ),
-    ScannerName.knip: ScannerSpec("knip", "6.50.0", ("--reporter", "json"), _parse_knip),
-    ScannerName.squawk: ScannerSpec(
-        "squawk", "2.74.0", ("check", "--reporter", "json", "--"), _parse_squawk, version_prefix="squawk ",
-    ),
-})
+PINNED_SCANNERS: Mapping[ScannerName, ScannerSpec] = MappingProxyType(
+    {
+        ScannerName.gitleaks: ScannerSpec(
+            "gitleaks",
+            "8.30.1",
+            (
+                "dir",
+                "--no-banner",
+                "--redact=100",
+                f"--exit-code={_GITLEAKS_FINDINGS_EXIT}",
+                "--report-format",
+                "json",
+                "--report-path",
+                "-",
+                ".",
+            ),
+            _parse_gitleaks,
+            version_prefix="gitleaks version ",
+            findings_exit_code=_GITLEAKS_FINDINGS_EXIT,
+        ),
+        ScannerName.semgrep: ScannerSpec(
+            "semgrep",
+            "1.187.0",
+            (
+                "scan",
+                "--oss-only",
+                "--config",
+                "p/default",
+                "--metrics=off",
+                "--disable-version-check",
+                "--strict",
+                "--json",
+                ".",
+            ),
+            _parse_semgrep,
+            version_args=("scan", "--disable-version-check", "--version"),
+            findings_exit_code=None,
+        ),
+        ScannerName.osv_scanner: ScannerSpec(
+            "osv-scanner",
+            "2.7.1",
+            ("scan", "source", "--recursive", "--format", "json", "."),
+            _parse_osv,
+            version_prefix="osv-scanner version: ",
+        ),
+        ScannerName.knip: ScannerSpec(
+            "knip", "6.50.0", ("--reporter", "json"), _parse_knip
+        ),
+        ScannerName.squawk: ScannerSpec(
+            "squawk",
+            "2.74.0",
+            ("check", "--reporter", "json", "--"),
+            _parse_squawk,
+            version_prefix="squawk ",
+        ),
+    }
+)
 
 
 CommandRunner = Callable[[tuple[str, ...], Path], subprocess.CompletedProcess[str]]
@@ -268,35 +348,77 @@ _COMMAND_ERRORS = (OSError, subprocess.SubprocessError, UnicodeError)
 
 
 def _run_command(argv: tuple[str, ...], cwd: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(argv, cwd=cwd, capture_output=True, encoding="utf-8", stdin=subprocess.DEVNULL, check=False)
+    return subprocess.run(
+        argv,
+        cwd=cwd,
+        capture_output=True,
+        encoding="utf-8",
+        stdin=subprocess.DEVNULL,
+        check=False,
+    )
 
 
-def _check_version(scanner: ScannerName, spec: ScannerSpec, executable: str, workdir: Path,
-                   run_command: CommandRunner) -> ScannerResult | None:
+def _check_version(
+    scanner: ScannerName,
+    spec: ScannerSpec,
+    executable: str,
+    workdir: Path,
+    run_command: CommandRunner,
+) -> ScannerResult | None:
     required = f"{spec.binary} {spec.version} is required"
     try:
         probe = run_command((executable, *spec.version_args), workdir)
     except _COMMAND_ERRORS as exc:
-        return ScannerResult(scanner, spec.version, None, ScannerStatus.failed,
-                             detail=f"{required}. The version check failed ({type(exc).__name__}).")
+        return ScannerResult(
+            scanner,
+            spec.version,
+            None,
+            ScannerStatus.failed,
+            detail=f"{required}. The version check failed ({type(exc).__name__}).",
+        )
     if probe.returncode:
-        return ScannerResult(scanner, spec.version, None, ScannerStatus.failed, exit_code=probe.returncode,
-                             detail=f"{required}. The version check exited with code {probe.returncode}.")
+        return ScannerResult(
+            scanner,
+            spec.version,
+            None,
+            ScannerStatus.failed,
+            exit_code=probe.returncode,
+            detail=f"{required}. The version check exited with code {probe.returncode}.",
+        )
     installed = spec.parse_version(probe.stdout) or spec.parse_version(probe.stderr)
     if installed != spec.version:
-        detail = f"Found version {installed}." if installed else "Could not read the installed version."
-        return ScannerResult(scanner, spec.version, installed, ScannerStatus.version_mismatch,
-                             detail=f"{required}. {detail}")
+        detail = (
+            f"Found version {installed}."
+            if installed
+            else "Could not read the installed version."
+        )
+        return ScannerResult(
+            scanner,
+            spec.version,
+            installed,
+            ScannerStatus.version_mismatch,
+            detail=f"{required}. {detail}",
+        )
     return None
 
 
-def _scan(scanner: ScannerName, spec: ScannerSpec, argv: tuple[str, ...], workdir: Path,
-          run_command: CommandRunner) -> ScannerResult:
+def _scan(
+    scanner: ScannerName,
+    spec: ScannerSpec,
+    argv: tuple[str, ...],
+    workdir: Path,
+    run_command: CommandRunner,
+) -> ScannerResult:
     try:
         scan = run_command(argv, workdir)
     except _COMMAND_ERRORS as exc:
-        return ScannerResult(scanner, spec.version, spec.version, ScannerStatus.failed,
-                             detail=f"{spec.binary} could not run ({type(exc).__name__}).")
+        return ScannerResult(
+            scanner,
+            spec.version,
+            spec.version,
+            ScannerStatus.failed,
+            detail=f"{spec.binary} could not run ({type(exc).__name__}).",
+        )
 
     detail = None
     if scan.returncode not in (0, spec.findings_exit_code):
@@ -310,14 +432,37 @@ def _scan(scanner: ScannerName, spec: ScannerSpec, argv: tuple[str, ...], workdi
             detail = detail or f"{spec.binary} returned an invalid JSON report."
         else:
             if detail is None and (findings or scan.returncode == 0):
-                findings.sort(key=lambda row: (row.path, row.line or 0, row.rule_id, row.severity, row.message))
+                findings.sort(
+                    key=lambda row: (
+                        row.path,
+                        row.line or 0,
+                        row.rule_id,
+                        row.severity,
+                        row.message,
+                    )
+                )
                 status = ScannerStatus.findings if findings else ScannerStatus.passed
-                return ScannerResult(scanner, spec.version, spec.version, status, tuple(findings),
-                                     exit_code=scan.returncode)
-            detail = detail or f"{spec.binary} exited with code {scan.returncode} and reported no findings."
+                return ScannerResult(
+                    scanner,
+                    spec.version,
+                    spec.version,
+                    status,
+                    tuple(findings),
+                    exit_code=scan.returncode,
+                )
+            detail = (
+                detail
+                or f"{spec.binary} exited with code {scan.returncode} and reported no findings."
+            )
 
-    return ScannerResult(scanner, spec.version, spec.version, ScannerStatus.failed,
-                         detail=detail, exit_code=scan.returncode)
+    return ScannerResult(
+        scanner,
+        spec.version,
+        spec.version,
+        ScannerStatus.failed,
+        detail=detail,
+        exit_code=scan.returncode,
+    )
 
 
 def run_scanners(
@@ -336,7 +481,16 @@ def run_scanners(
         if found is None:
             detail = f"{spec.binary} {spec.version} is required but the executable is missing from PATH."
             return ScanStepResult(
-                (ScannerResult(scanner, spec.version, None, ScannerStatus.missing, detail=detail),), detail,
+                (
+                    ScannerResult(
+                        scanner,
+                        spec.version,
+                        None,
+                        ScannerStatus.missing,
+                        detail=detail,
+                    ),
+                ),
+                detail,
             )
         executable = str(Path(found).absolute())
         if failure := _check_version(scanner, spec, executable, workdir, run_command):
@@ -344,4 +498,9 @@ def run_scanners(
         targets = squawk_paths if scanner == ScannerName.squawk else ()
         commands.append((scanner, spec, spec.scan_command(executable, targets)))
 
-    return ScanStepResult(tuple(_scan(scanner, spec, argv, workdir, run_command) for scanner, spec, argv in commands))
+    return ScanStepResult(
+        tuple(
+            _scan(scanner, spec, argv, workdir, run_command)
+            for scanner, spec, argv in commands
+        )
+    )

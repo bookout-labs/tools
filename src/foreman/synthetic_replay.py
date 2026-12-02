@@ -119,8 +119,12 @@ class ReplayReport(ReplayModel):
 
     @property
     def passed(self) -> bool:
-        return (not self.failures and not self.stand_ins and not self.unexercised
-                and self.final_result == self.expected_final_result)
+        return (
+            not self.failures
+            and not self.stand_ins
+            and not self.unexercised
+            and self.final_result == self.expected_final_result
+        )
 
 
 class SealedReplay(ReplayModel):
@@ -136,39 +140,76 @@ def drawn_replacement(row: ExpectedRow) -> Replacement | None:
     stand_in = row.stand_in
     if stand_in is None:
         return None
-    return Replacement(row=row_id(row), next_step=row.next_step,
-                       outcome=Outcome(result=stand_in.result, saved_fields=stand_in.saved_fields, effects=stand_in.effects))
+    return Replacement(
+        row=row_id(row),
+        next_step=row.next_step,
+        outcome=Outcome(
+            result=stand_in.result,
+            saved_fields=stand_in.saved_fields,
+            effects=stand_in.effects,
+        ),
+    )
 
 
 def matches(expected: JsonValue, actual: JsonValue) -> bool:
     if isinstance(expected, dict) and expected.keys() == {"$type"}:
-        return expected["$type"] == {str: "string", list: "array", dict: "object", bool: "boolean",
-                                     int: "integer", float: "number", type(None): "null"}[type(actual)]
+        return (
+            expected["$type"]
+            == {
+                str: "string",
+                list: "array",
+                dict: "object",
+                bool: "boolean",
+                int: "integer",
+                float: "number",
+                type(None): "null",
+            }[type(actual)]
+        )
     if isinstance(expected, dict) and isinstance(actual, dict):
-        return expected.keys() == actual.keys() and all(matches(value, actual[key]) for key, value in expected.items())
+        return expected.keys() == actual.keys() and all(
+            matches(value, actual[key]) for key, value in expected.items()
+        )
     if isinstance(expected, list) and isinstance(actual, list):
-        return len(expected) == len(actual) and all(matches(left, right) for left, right in zip(expected, actual))
+        return len(expected) == len(actual) and all(
+            matches(left, right) for left, right in zip(expected, actual)
+        )
     return type(expected) is type(actual) and expected == actual
 
 
 def differences(expected: Values, actual: Values) -> list[str]:
-    return sorted(key for key in expected.keys() | actual.keys()
-                  if key not in expected or key not in actual or not matches(expected[key], actual[key]))
+    return sorted(
+        key
+        for key in expected.keys() | actual.keys()
+        if key not in expected
+        or key not in actual
+        or not matches(expected[key], actual[key])
+    )
 
 
-def compare(identity: ReplayIdentity, trace: ExpectedTrace, exchange: Exchange) -> ReplayReport:
+def compare(
+    identity: ReplayIdentity, trace: ExpectedTrace, exchange: Exchange
+) -> ReplayReport:
     remaining = {row_id(row): row for row in trace.rows}
     observations: list[Observation] = []
     failures: list[Failure] = []
     stand_ins: dict[Row, Substitution] = {}
     position = {key: index for index, key in enumerate(remaining)}
     last = -1
-    while isinstance(observed := NEXT.validate_json(exchange("next", None)), Observation):
+    while isinstance(
+        observed := NEXT.validate_json(exchange("next", None)), Observation
+    ):
         observations.append(observed)
         key = observed.row
         expected = remaining.pop(key, None)
         if expected is None:
-            failures.append(Failure(row=key, kind="first", differences=["unexpected row"], affected_inputs={}))
+            failures.append(
+                Failure(
+                    row=key,
+                    kind="first",
+                    differences=["unexpected row"],
+                    affected_inputs={},
+                )
+            )
             continue
         inputs = differences(expected.inputs, observed.inputs)
         changes = [f"inputs.{name}" for name in inputs]
@@ -176,21 +217,47 @@ def compare(identity: ReplayIdentity, trace: ExpectedTrace, exchange: Exchange) 
             changes.append("result")
         if expected.next_step != observed.next_step:
             changes.append("next_step")
-        changes += [f"saved_fields.{name}" for name in differences(expected.saved_fields, observed.saved_fields)]
-        changes += [f"effects.{name}" for name in differences(expected.effects, observed.effects)]
+        changes += [
+            f"saved_fields.{name}"
+            for name in differences(expected.saved_fields, observed.saved_fields)
+        ]
+        changes += [
+            f"effects.{name}"
+            for name in differences(expected.effects, observed.effects)
+        ]
         if position[key] < last:
             changes.append("route order")
         last = max(last, position[key])
         if not changes:
             continue
-        affected = {name: source for name in inputs if (source := observed.causes.get(name)) in stand_ins}
-        failures.append(Failure(row=key, kind="after a stand-in" if affected else "first",
-                                differences=changes, affected_inputs=affected))
-        if identity.mode == "diagnostic" and (replacement := drawn_replacement(expected)) is not None:
+        affected = {
+            name: source
+            for name in inputs
+            if (source := observed.causes.get(name)) in stand_ins
+        }
+        failures.append(
+            Failure(
+                row=key,
+                kind="after a stand-in" if affected else "first",
+                differences=changes,
+                affected_inputs=affected,
+            )
+        )
+        if (
+            identity.mode == "diagnostic"
+            and (replacement := drawn_replacement(expected)) is not None
+        ):
             applied = Applied.model_validate_json(exchange("replace", replacement))
             stand_ins[key] = Substitution(replacement=replacement, applied=applied)
-    return ReplayReport(identity=identity, observations=observations, failures=failures, stand_ins=list(stand_ins.values()),
-                        unexercised=list(remaining), final_result=observed.final_result, expected_final_result=trace.final_result)
+    return ReplayReport(
+        identity=identity,
+        observations=observations,
+        failures=failures,
+        stand_ins=list(stand_ins.values()),
+        unexercised=list(remaining),
+        final_result=observed.final_result,
+        expected_final_result=trace.final_result,
+    )
 
 
 def recover(path: Path, identity: ReplayIdentity) -> SealedReplay | None:
@@ -198,13 +265,19 @@ def recover(path: Path, identity: ReplayIdentity) -> SealedReplay | None:
         sealed = SealedReplay.model_validate_json(path.read_bytes())
     except FileNotFoundError:
         return None
-    if sealed.report.identity != identity or sealed.digest != spec_digest(sealed.report.model_dump(mode="json")):
-        raise ValueError("The saved replay report does not match its identity and seal.")
+    if sealed.report.identity != identity or sealed.digest != spec_digest(
+        sealed.report.model_dump(mode="json")
+    ):
+        raise ValueError(
+            "The saved replay report does not match its identity and seal."
+        )
     return sealed
 
 
 def seal(path: Path, report: ReplayReport) -> SealedReplay:
-    sealed = SealedReplay(report=report, digest=spec_digest(report.model_dump(mode="json")))
+    sealed = SealedReplay(
+        report=report, digest=spec_digest(report.model_dump(mode="json"))
+    )
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, delete=False) as pending:
         temporary = Path(pending.name)

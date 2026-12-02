@@ -25,16 +25,30 @@ def diagram(name, title):
 
 def file_card(path, file):
     parts = file["repository"].split("/") + path.split("/")
-    branch = "\n".join("    " * depth + ("└── " if depth else "") + part
-                       for depth, part in enumerate(parts))
+    branch = "\n".join(
+        "    " * depth + ("└── " if depth else "") + part
+        for depth, part in enumerate(parts)
+    )
     suffix = " (baseline)" if file["kind"] == "baseline prompt" else ""
     name = text(PurePosixPath(path).name + suffix)
-    link = f'<a href="{text(file["url"])}">{name}</a>' if "url" in file else f'<span>{name}</span>'
-    summary = "".join(f"<dt>{text(key)}</dt><dd>{text(value)}</dd>"
-                      for key, value in file["summary"].items() if value)
-    description = text(file["description"] or
-                       ("Planned owner. File absent at the baseline." if "url" not in file
-                        else "Description missing from the source file."))
+    link = (
+        f'<a href="{text(file["url"])}">{name}</a>'
+        if "url" in file
+        else f"<span>{name}</span>"
+    )
+    summary = "".join(
+        f"<dt>{text(key)}</dt><dd>{text(value)}</dd>"
+        for key, value in file["summary"].items()
+        if value
+    )
+    description = text(
+        file["description"]
+        or (
+            "Planned owner. File absent at the baseline."
+            if "url" not in file
+            else "Description missing from the source file."
+        )
+    )
     return f"""<li class="file-chip">{link}
       <details class="file-details">
         <summary aria-label="Details for {name}" title="Details for {name}">ⓘ</summary>
@@ -67,21 +81,31 @@ def gate_popover(stage, gate, rule):
 
 def stage_page(name, stage, files, paths, decisions, gate_rule):
     warp = stage["warp"]
-    steps = "".join(f"<li><strong>{text(row['action'])}</strong><p>{text(row['result'])}</p></li>"
-                    for row in stage["steps"].values())
-    gates = "".join(gate_popover(name, gate, gate_rule) for gate in stage.get("gates", []))
+    steps = "".join(
+        f"<li><strong>{text(row['action'])}</strong><p>{text(row['result'])}</p></li>"
+        for row in stage["steps"].values()
+    )
+    gates = "".join(
+        gate_popover(name, gate, gate_rule) for gate in stage.get("gates", [])
+    )
     recovery = stage.get("failure_and_resume", {}).get("recovery")
     contract = f"<p>{text(stage['scope'])}</p>" if "scope" in stage else ""
     if recovery:
         contract += f"<p>{text(recovery)}</p>"
     outputs = stage.get("outputs", {})
     if "merge_binding" in outputs:
-        contract += (f"<p>{text(outputs['merge_binding'])} "
-                     f'<a href="{text(outputs["source"])}">GitHub PR API ↗</a></p>')
-    scenarios = "".join(f"<li><strong>{text(case['given'])}</strong><p>{text(case['expect'])}</p></li>"
-                        for case in stage["scenarios"].values())
-    choices = "".join(f'<a href="#decisions">{text(decisions[key])}</a>'
-                      for key in stage.get("decisions", []))
+        contract += (
+            f"<p>{text(outputs['merge_binding'])} "
+            f'<a href="{text(outputs["source"])}">GitHub PR API ↗</a></p>'
+        )
+    scenarios = "".join(
+        f"<li><strong>{text(case['given'])}</strong><p>{text(case['expect'])}</p></li>"
+        for case in stage["scenarios"].values()
+    )
+    choices = "".join(
+        f'<a href="#decisions">{text(decisions[key])}</a>'
+        for key in stage.get("decisions", [])
+    )
     path = name if name == "dispatch" else "stages/" + name
     panel = "".join(file_card(path, files[path]) for path in paths)
     return f"""<section class="page" id="{text(name)}">
@@ -92,7 +116,7 @@ def stage_page(name, stage, files, paths, decisions, gate_rule):
       <div class="columns"><section><h2>What happens</h2><ol class="steps">{steps}</ol></section>
       <section><h2>Warp equivalent</h2><p><strong>{text(warp["equivalent"])}</strong></p>
       <p>{text(warp["divergence"])}</p><p><a href="{text(warp["page"])}">Read Warp’s documentation ↗</a></p>
-      {f'<h2>Human gates</h2><ul class="gate-list">{gates}</ul>' if gates else ''}</section></div>
+      {f'<h2>Human gates</h2><ul class="gate-list">{gates}</ul>' if gates else ""}</section></div>
       <details class="reference"><summary>Scope, recovery and checks</summary>
         {contract}<ul>{list_items(stage["invariants"])}</ul>
         <h3>Cases the implementation must pass</h3><ul class="steps">{scenarios}</ul>
@@ -103,8 +127,10 @@ def stage_page(name, stage, files, paths, decisions, gate_rule):
 
 
 def warp_note(warp):
-    return (f"<p><strong>Warp equivalent: {text(warp['equivalent'])}.</strong> {text(warp['divergence'])} "
-            f'<a href="{text(warp["page"])}">Read Warp’s documentation ↗</a></p>')
+    return (
+        f"<p><strong>Warp equivalent: {text(warp['equivalent'])}.</strong> {text(warp['divergence'])} "
+        f'<a href="{text(warp["page"])}">Read Warp’s documentation ↗</a></p>'
+    )
 
 
 def repository_page(contract, doctor):
@@ -124,13 +150,18 @@ def repository_page(contract, doctor):
 
 
 def scorer_page(scorers):
-    cards = "".join(f"""<article><h2>{text(name.replace("_", " ").capitalize())}</h2>
+    cards = "".join(
+        f"""<article><h2>{text(name.replace("_", " ").capitalize())}</h2>
       <p>Judges {text(scorer["judges"])}. {text(scorer["question"])}</p>
       <p>Labels: {text(", ".join(scorer["labels"]))}</p></article>"""
-                    for name, scorer in scorers.items() if isinstance(scorer, dict) and "judges" in scorer)
+        for name, scorer in scorers.items()
+        if isinstance(scorer, dict) and "judges" in scorer
+    )
     implementation = scorers["implementation"]
-    scenarios = "".join(f"<li><strong>{text(case['given'])}</strong><p>{text(case['expect'])}</p></li>"
-                        for case in scorers["scenarios"].values())
+    scenarios = "".join(
+        f"<li><strong>{text(case['given'])}</strong><p>{text(case['expect'])}</p></li>"
+        for case in scorers["scenarios"].values()
+    )
     return f"""<section class="page" id="scorers"><header class="page-head"><h1>How runs are scored</h1>
       <p>{text(scorers["rule"])}</p></header>
       <p>{text(scorers["when"])}</p><p>{text(scorers["escape_input"])}</p><p>{text(scorers["model"])}</p>
@@ -145,29 +176,42 @@ def render_inline(value):
     parts = re.split(r"\[([^\]]+)\]\((https://[^)]+)\)", value)
     result = [text(parts[0])]
     for i in range(1, len(parts), 3):
-        label, url, following = parts[i:i + 3]
+        label, url, following = parts[i : i + 3]
         result.append(f'<a href="{text(url)}">{text(label)} ↗</a>{text(following)}')
     return "".join(result)
 
 
 def page(directory, target, files, sections):
     decisions = (directory / "decisions.md").read_text()
-    agreed = decisions.split("## Agreed direction\n", 1)[1].split("\n## D1.", 1)[0].strip()
+    agreed = (
+        decisions.split("## Agreed direction\n", 1)[1].split("\n## D1.", 1)[0].strip()
+    )
     agreement, _, source = agreed.rpartition("\n\n")
     agreement_lines = agreement.splitlines()
-    agreement_items = list_items(line[2:] for line in agreement_lines if line.startswith("- "))
+    agreement_items = list_items(
+        line[2:] for line in agreement_lines if line.startswith("- ")
+    )
     headings = dict(re.findall(r"^## (D\d+)\. (.*)$", decisions, re.M))
     cards = []
     for block in re.split(r"\n## (?=D\d+\.)", decisions)[1:]:
         heading, _, body = block.partition("\n")
-        cards.append(f"<article><h2>{text(heading)}</h2><p>{render_inline(body.strip())}</p></article>")
+        cards.append(
+            f"<article><h2>{text(heading)}</h2><p>{render_inline(body.strip())}</p></article>"
+        )
 
     stages = target["stages"]
-    stage_links = "".join(f'<a href="#{text(key)}">{text(key.title())}</a>' for key in stages)
-    worker_links = "".join(f'<a href="#worker-{text(key)}">{text(key.title())}</a>' for key in target["workers"])
+    stage_links = "".join(
+        f'<a href="#{text(key)}">{text(key.title())}</a>' for key in stages
+    )
+    worker_links = "".join(
+        f'<a href="#worker-{text(key)}">{text(key.title())}</a>'
+        for key in target["workers"]
+    )
     gate_rule = target["rules"]["gates"]["continuation"]
-    stage_pages = "".join(stage_page(name, stage, files, sections[name], headings, gate_rule)
-                          for name, stage in {**stages, "dispatch": target["dispatch"]}.items())
+    stage_pages = "".join(
+        stage_page(name, stage, files, sections[name], headings, gate_rule)
+        for name, stage in {**stages, "dispatch": target["dispatch"]}.items()
+    )
     worker_pages = []
     for name, worker in target["workers"].items():
         procedure_text = []
@@ -178,7 +222,10 @@ def page(directory, target, files, sections):
             stage = stages[stage_name]
             instructions = procedure.get("instructions", stage["instructions"])
             skills = procedure.get("skills", stage["skills"])
-            skill_text = list_items(f"{skill['method']} Applied {skill['when'].replace('_', ' ')}." for skill in skills)
+            skill_text = list_items(
+                f"{skill['method']} Applied {skill['when'].replace('_', ' ')}."
+                for skill in skills
+            )
             prompt = instructions["prompt"]
             prompt_file = (directory / files[prompt]["url"]).read_text()
             _, _, prompt_body = prompt_file.partition("\n\n")
@@ -187,7 +234,7 @@ def page(directory, target, files, sections):
             <span> · Model policy <code>{text(procedure["model_policy"])}</code></span></p>
             <details><summary>Complete worker instructions</summary>
               <p>{text(prompt_body)}</p></details>
-            {f'<ul>{skill_text}</ul>' if skill_text else ''}</li>""")
+            {f"<ul>{skill_text}</ul>" if skill_text else ""}</li>""")
         worker_pages.append(f"""<section class="page" id="worker-{text(name)}">
         <header class="page-head"><h1>{text(worker["title"])}</h1><p>{text(worker["method"])}</p></header>
         {diagram("workers/" + name, worker["title"])}<div class="columns"><section>

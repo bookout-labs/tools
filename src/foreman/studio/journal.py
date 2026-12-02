@@ -22,7 +22,9 @@ class Envelope:
 class Deployment(BaseModel):
     sha: str
     previous: str
-    phase: Literal["smoking", "passed", "switching", "rolling_back", "failed", "retry", "active"]
+    phase: Literal[
+        "smoking", "passed", "switching", "rolling_back", "failed", "retry", "active"
+    ]
     schema_version: int = 0
     evidence: str = ""
     tag: str = ""
@@ -50,10 +52,19 @@ class Journal:
 
     @staticmethod
     def insert(db: sqlite3.Connection, envelope: Envelope) -> bool:
-        return db.execute(
-            "INSERT OR IGNORE INTO inbox (id, event, signature, body, repo) VALUES (?, ?, ?, ?, ?)",
-            (envelope.id, envelope.event, envelope.signature, envelope.body, envelope.repo),
-        ).rowcount == 1
+        return (
+            db.execute(
+                "INSERT OR IGNORE INTO inbox (id, event, signature, body, repo) VALUES (?, ?, ?, ?, ?)",
+                (
+                    envelope.id,
+                    envelope.event,
+                    envelope.signature,
+                    envelope.body,
+                    envelope.repo,
+                ),
+            ).rowcount
+            == 1
+        )
 
     def accept(self, envelope: Envelope) -> bool:
         with self.connect() as db:
@@ -62,19 +73,28 @@ class Journal:
 
     def waiting(self) -> list[Envelope]:
         with self.connect() as db:
-            return [Envelope(*row) for row in db.execute(
-                "SELECT id, event, signature, body, repo FROM inbox WHERE settled IS NULL ORDER BY arrival"
-            )]
+            return [
+                Envelope(*row)
+                for row in db.execute(
+                    "SELECT id, event, signature, body, repo FROM inbox WHERE settled IS NULL ORDER BY arrival"
+                )
+            ]
 
     def settle(self, delivery: str) -> None:
         with self.connect() as db:
-            db.execute("UPDATE inbox SET settled = datetime('now'), body = x'' WHERE id = ?", (delivery,))
+            db.execute(
+                "UPDATE inbox SET settled = datetime('now'), body = x'' WHERE id = ?",
+                (delivery,),
+            )
 
     def deployments(self) -> list[Deployment]:
         with self.connect() as db:
-            return [Deployment.model_validate_json(record) for record, in db.execute(
-                "SELECT record FROM deployments ORDER BY rowid"
-            )]
+            return [
+                Deployment.model_validate_json(record)
+                for (record,) in db.execute(
+                    "SELECT record FROM deployments ORDER BY rowid"
+                )
+            ]
 
     def save(self, deployment: Deployment, completion: Envelope | None = None) -> None:
         with self.connect() as db:
@@ -86,7 +106,14 @@ class Journal:
                 self.insert(db, completion)
 
     def retry(self, sha: str) -> bool:
-        failed = next((item for item in self.deployments() if item.sha == sha and item.phase == "failed"), None)
+        failed = next(
+            (
+                item
+                for item in self.deployments()
+                if item.sha == sha and item.phase == "failed"
+            ),
+            None,
+        )
         if failed is None:
             return False
         self.save(failed.model_copy(update={"phase": "retry"}))

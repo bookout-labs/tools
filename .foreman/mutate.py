@@ -27,8 +27,13 @@ def replacement(node: ast.AST, text: str) -> tuple[str, str] | None:
 def mutate(entry: str) -> None:
     path, _, number = entry.rpartition(":")
     file = Path(path)
-    if (not path.startswith("src/") or file.suffix != ".py" or not number.isdecimal()
-            or not file.resolve().is_relative_to(Path("src").resolve()) or not file.is_file()):
+    if (
+        not path.startswith("src/")
+        or file.suffix != ".py"
+        or not number.isdecimal()
+        or not file.resolve().is_relative_to(Path("src").resolve())
+        or not file.is_file()
+    ):
         return
     original = file.read_bytes()
     lines = original.decode("utf-8").splitlines(keepends=True)
@@ -46,7 +51,13 @@ def mutate(entry: str) -> None:
         if change is None:
             continue
         kind, statement = change
-        mutant = "".join([*lines[:line - 1], lines[line - 1].replace(text, statement, 1), *lines[line:]])
+        mutant = "".join(
+            [
+                *lines[: line - 1],
+                lines[line - 1].replace(text, statement, 1),
+                *lines[line:],
+            ]
+        )
         try:
             compile(mutant, path, "exec")
         except SyntaxError:
@@ -58,13 +69,22 @@ def mutate(entry: str) -> None:
                 result = subprocess.run(
                     [sys.executable, ".foreman/check.py", "--unit-only"],
                     env={**os.environ, "PYTHONPYCACHEPREFIX": scratch},
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
                 )
         finally:
             file.write_bytes(original)
         identity = f"{entry}:{kind}:{sha256(text.encode()).hexdigest()[:12]}"
-        print(json.dumps({"line": entry, "id": identity,
-                          "result": "survived" if result.returncode == 0 else "killed"}), flush=True)
+        print(
+            json.dumps(
+                {
+                    "line": entry,
+                    "id": identity,
+                    "result": "survived" if result.returncode == 0 else "killed",
+                }
+            ),
+            flush=True,
+        )
         return
 
 

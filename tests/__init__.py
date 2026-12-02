@@ -21,13 +21,17 @@ for _name in ("http_proxy", "https_proxy", "all_proxy"):
 os.environ["no_proxy"] = os.environ["NO_PROXY"] = "localhost,127.0.0.1,::1"
 # Issue locks are per user. Each suite run gets its own runtime directory, shared by the processes it starts, so concurrent runs don't collide.
 _RUNTIME_PREFIX = "foreman-test-runtime-"
-if not os.path.basename(os.environ.get("XDG_RUNTIME_DIR", "")).startswith(_RUNTIME_PREFIX):
+if not os.path.basename(os.environ.get("XDG_RUNTIME_DIR", "")).startswith(
+    _RUNTIME_PREFIX
+):
     os.environ["XDG_RUNTIME_DIR"] = tempfile.mkdtemp(prefix=_RUNTIME_PREFIX)
     atexit.register(shutil.rmtree, os.environ["XDG_RUNTIME_DIR"], True)
 
 # Codex doubles keep session rollouts across Ready, including when another process handles it.
 CODEX_HOME = Path(os.environ["XDG_RUNTIME_DIR"]) / "codex"
-patch("foreman.adapters.codex.CodexAdapter.env", {"CODEX_HOME": str(CODEX_HOME)}).start()
+patch(
+    "foreman.adapters.codex.CodexAdapter.env", {"CODEX_HOME": str(CODEX_HOME)}
+).start()
 
 
 def _loopback(host):
@@ -42,7 +46,9 @@ def _loopback(host):
 def _audit(event, args):
     if event == "socket.connect":
         connection, address = args
-        if connection.family in (socket.AF_INET, socket.AF_INET6) and not _loopback(address[0]):
+        if connection.family in (socket.AF_INET, socket.AF_INET6) and not _loopback(
+            address[0]
+        ):
             raise AssertionError(f"External connection forbidden: {address}")
     if event == "socket.getaddrinfo" and not _loopback(args[0]):
         raise AssertionError(f"External name resolution forbidden: {args[0]}")
@@ -56,4 +62,5 @@ patch("foreman.delivery.uuid4", return_value=SimpleNamespace(hex=RUN_ID)).start(
 # No test reaches the docker daemon: a workspace that names no container host gets the double, which runs each command on the
 # host in the directory a real container mounts at the same path.
 from tests.container_double import HostContainers  # noqa: E402
+
 patch("foreman.workspace.DockerHost", HostContainers).start()
