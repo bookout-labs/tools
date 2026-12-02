@@ -63,6 +63,10 @@ class _Report(BaseModel):
     model_config = ConfigDict(strict=True)
 
 
+class _ReportedScanError(Exception):
+    pass
+
+
 class _GitleaksMatch(_Report):
     RuleID: str
     Description: str
@@ -98,13 +102,17 @@ class _SemgrepMatch(_Report):
 
 class _SemgrepReport(_Report):
     results: list[_SemgrepMatch]
+    errors: list[object] = []
 
 
 def _parse_semgrep(output: str) -> list[ScannerFinding]:
+    report = _SemgrepReport.model_validate_json(output)
+    if report.errors:
+        raise _ReportedScanError(f"semgrep reported scan errors ({len(report.errors)} total).")
     return [
         ScannerFinding(ScannerName.semgrep, row.check_id, row.extra.severity.lower(), row.path,
                        row.start.line, row.extra.message)
-        for row in _SemgrepReport.model_validate_json(output).results
+        for row in report.results
     ]
 
 
@@ -239,7 +247,8 @@ PINNED_SCANNERS: Mapping[ScannerName, ScannerSpec] = MappingProxyType({
     ),
     ScannerName.semgrep: ScannerSpec(
         "semgrep", "1.187.0",
-        ("scan", "--oss-only", "--config", "p/default", "--metrics=off", "--disable-version-check", "--json", "."),
+        ("scan", "--oss-only", "--config", "p/default", "--metrics=off", "--disable-version-check",
+         "--strict", "--json", "."),
         _parse_semgrep, version_args=("scan", "--disable-version-check", "--version"), findings_exit_code=None,
     ),
     ScannerName.osv_scanner: ScannerSpec(
@@ -292,18 +301,20 @@ def _scan(scanner: ScannerName, spec: ScannerSpec, argv: tuple[str, ...], workdi
     detail = None
     if scan.returncode not in (0, spec.findings_exit_code):
         detail = f"{spec.binary} exited with code {scan.returncode}."
-    else:
+    if detail is None or scanner == ScannerName.semgrep:
         try:
             findings = spec.parse_findings(scan.stdout)
+        except _ReportedScanError as exc:
+            detail = str(exc)
         except ValueError:
-            detail = f"{spec.binary} returned an invalid JSON report."
+            detail = detail or f"{spec.binary} returned an invalid JSON report."
         else:
-            if findings or scan.returncode == 0:
+            if detail is None and (findings or scan.returncode == 0):
                 findings.sort(key=lambda row: (row.path, row.line or 0, row.rule_id, row.severity, row.message))
                 status = ScannerStatus.findings if findings else ScannerStatus.passed
                 return ScannerResult(scanner, spec.version, spec.version, status, tuple(findings),
                                      exit_code=scan.returncode)
-            detail = f"{spec.binary} exited with code {scan.returncode} and reported no findings."
+            detail = detail or f"{spec.binary} exited with code {scan.returncode} and reported no findings."
 
     return ScannerResult(scanner, spec.version, spec.version, ScannerStatus.failed,
                          detail=detail, exit_code=scan.returncode)

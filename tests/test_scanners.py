@@ -30,7 +30,8 @@ FIXTURES = {
     ),
     ScannerName.semgrep: Fixture(
         "semgrep", "1.187.0", "1.187.0\n",
-        ("scan", "--oss-only", "--config", "p/default", "--metrics=off", "--disable-version-check", "--json", "."),
+        ("scan", "--oss-only", "--config", "p/default", "--metrics=off", "--disable-version-check",
+         "--strict", "--json", "."),
         '{"results":[],"errors":[]}',
         '{"results":[{"check_id":"unsafe-call","path":"src/task.py","start":{"line":4},'
         '"extra":{"severity":"WARNING","message":"Avoid unsafe calls"}}],"errors":[]}',
@@ -186,6 +187,18 @@ class ScannerStepTests(unittest.TestCase):
                     self.assertEqual(row.findings, ())
                     self.assertEqual(row.exit_code, code)
                     self.assertIn("invalid JSON report" if code == 0 else "exited with code 2", row.detail or "")
+
+    def test_semgrep_reported_errors_fail_the_scan(self) -> None:
+        report = '{"results":[],"errors":[{"type":"PartialParsing"}]}'
+        for exit_code in (0, 3):
+            with self.subTest(exit_code=exit_code):
+                self.tools.reports["semgrep"] = (exit_code, report)
+                result = self.scan(ScannerName.semgrep)
+                (row,) = result.results
+                self.assertFalse(result.ok)
+                self.assertEqual(row.status, ScannerStatus.failed)
+                self.assertIn("scan errors (1 total)", row.detail or "")
+                self.assertEqual(row.exit_code, exit_code)
 
     def test_findings_exit_without_findings_is_a_tool_error(self) -> None:
         self.tools.reports["squawk"] = (1, "[]")
