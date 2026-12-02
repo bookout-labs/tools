@@ -1,15 +1,19 @@
 """Smoke transport operations without cleanup policy."""
-import tests
-
-from github_transport_fixture import patch_github
 
 import json
 import subprocess
-import unittest
 from unittest.mock import patch
 
-from foreman.credentials import CredentialFailure, COMMAND_TIMEOUT
-from foreman.github import CommandFailed, CommandTimedOut, PublicationReadFailed, ForgeError, LiveForge
+from foreman.credentials import COMMAND_TIMEOUT, CredentialFailure
+from foreman.github import (
+    CommandFailed,
+    CommandTimedOut,
+    ForgeError,
+    LiveForge,
+    PublicationReadFailed,
+)
+from github_transport_fixture import patch_github
+from tests import unittest
 
 REPO = 'bookout-labs/foreman-smoke'
 OUTER = '''query($owner:String!, $name:String!, $endCursor:String) {

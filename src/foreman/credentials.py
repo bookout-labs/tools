@@ -1,14 +1,14 @@
 """Studio-owned, repository-scoped GitHub App credentials."""
 
-from dataclasses import dataclass, field
-from datetime import datetime
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
-from threading import Lock
 import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from threading import Lock
 from typing import TypeVar
 
 import jwt

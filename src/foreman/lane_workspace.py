@@ -1,9 +1,9 @@
 """Git workspaces and checked slice publication for parallel large plans."""
 
+import os
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
-import os
 from subprocess import TimeoutExpired
 from typing import TYPE_CHECKING
 
@@ -13,8 +13,17 @@ from foreman.github import reread_git
 from foreman.outcomes import Halt, stopped
 from foreman.proof import batch_tests, weakened_paths
 from foreman.stage_output import AcceptanceTestsOutput, ImplementOutput
-from foreman.workspace import (CommitSHA, ImplementationRejected, LiveWorkspace, UnrecognizedCheckout, Workspace,
-                               WorkspaceError, WorkState, commit_sha, dirty_report)
+from foreman.workspace import (
+    CommitSHA,
+    ImplementationRejected,
+    LiveWorkspace,
+    UnrecognizedCheckout,
+    Workspace,
+    WorkspaceError,
+    WorkState,
+    commit_sha,
+    dirty_report,
+)
 
 if TYPE_CHECKING:
     from foreman.lanes import BuildLane, LaneSlice
@@ -237,7 +246,7 @@ def confirmed_heads(workspace: Workspace, base: str, lane: "BuildLane", count: i
     if len(rows) != count or rows[-1][0] != head:
         raise ImplementationRejected(f"{head} does not contain the confirmed prefix for lane {lane.id}.")
     result: dict[int, str] = {}
-    for (sha, parent, trailer), item in zip(rows, lane.slices):
+    for (sha, parent, trailer), item in zip(rows, lane.slices, strict=False):
         if item.issue is None or commit_sha(parent) is None or trailer != f"#{item.issue}":
             raise ImplementationRejected(f"{sha} is not the checked commit for {item.title} in lane {lane.id}.")
         result[item.issue] = sha

@@ -1,25 +1,46 @@
-import tests
 
-from github_transport_fixture import patch_github, projected_github
-
-from contextlib import nullcontext
 import json
+from contextlib import nullcontext
 from pathlib import Path
-import unittest
 from typing import get_args
 from unittest.mock import Mock, patch
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from foreman.readiness import MergeReceipt, MergeState, Observation, Outcome, PullSnapshot
-from publication_fixture import contract_text
-from foreman.github import CLOSE_MARKER, CommandFailed, ForgeError, IssueComment, LiveForge, MergeNotArmed, PublishedPullRequest, PullRequest
-from foreman.state import ChecksState, PlanState, ReviewState, RunState, StartSettings, WorkState, checkpoint_serializer
+import test_runner
+from foreman.github import (
+    CLOSE_MARKER,
+    CommandFailed,
+    ForgeError,
+    IssueComment,
+    LiveForge,
+    MergeNotArmed,
+    PublishedPullRequest,
+    PullRequest,
+)
+from foreman.readiness import (
+    MergeReceipt,
+    MergeState,
+    Observation,
+    Outcome,
+    PullSnapshot,
+)
+from foreman.state import (
+    ChecksState,
+    PlanState,
+    ReviewState,
+    RunState,
+    StartSettings,
+    WorkState,
+    checkpoint_serializer,
+)
 from foreman.status import STATUS_MARKER, shows
 from foreman.steps import CANCELLATION, TOO_LATE, StageRun, merge
-from test_github import PR, HEAD, BASE, BRANCH, REPO
-import test_runner
+from github_transport_fixture import patch_github, projected_github
+from publication_fixture import contract_text
+from test_github import BASE, BRANCH, HEAD, PR, REPO
 from test_runner import WakeTest
+from tests import unittest
 
 MERGE = "c" * 40
 READINESS = dict(number=12, state="open", draft=False, head=dict(sha=HEAD, ref=BRANCH),
@@ -75,8 +96,6 @@ def stage_run(forge, workspace=None):
 
 class ReadinessTest(unittest.TestCase):
     def test_a_final_read_failure_halts_merge(self):
-        merged = Observation(repo=REPO, pr=PullSnapshot.model_validate(
-            {**READINESS, "state": "closed", "merged": True}), checks=[], outcome="ready", recovery="Merged.")
         unavailable = ForgeError("Bad gateway", 502)
         html_error = CommandFailed("invalid character '<' looking for beginning of value")
         for readings, stop, waits in (
@@ -254,7 +273,7 @@ class ReadinessTest(unittest.TestCase):
         for queued in (True, False):
             with self.subTest(queued=queued):
                 commands = []
-                def reply(repo, command, **kwargs):
+                def reply(repo, command, *, commands=commands, queued=queued, **kwargs):
                     commands.append(command)
                     if command[2] == "graphql" and "dequeuePullRequest" not in command[4]:
                         return json.dumps({"id": "PR_12", "state": "OPEN",
@@ -278,7 +297,7 @@ class ReadinessTest(unittest.TestCase):
                                                    ("queue unreachable", ["OPEN", "OPEN"], True, True)):
             with self.subTest(name):
                 commands, states = [], iter(reads)
-                def reply(repo, command, **kwargs):
+                def reply(repo, command, *, commands=commands, dequeue_fails=dequeue_fails, states=states, **kwargs):
                     commands.append(command)
                     if "dequeuePullRequest" in command[4]:
                         if dequeue_fails:
@@ -433,7 +452,7 @@ class MergeWaitTest(WakeTest):
                 }
                 seen = []
 
-                def reply(_, command):
+                def reply(_, command, *, replies=replies, seen=seen):
                     route = command[2] if command[1] == "api" else " ".join(command[1:3])
                     seen.append(route)
                     return json.dumps(replies[route])
@@ -447,7 +466,8 @@ class MergeWaitTest(WakeTest):
     def test_a_pending_check_waits_for_its_delivery_and_uncomputed_mergeability_halts(self):
         replies = [{"triage": "plan"}, {"implementation": "built"}, test_runner.APPROVE]
         observe, outcome = self.github.readiness, ["uncomputed"]
-        read = lambda *args: observe(*args).model_copy(update={"outcome": outcome[0]})
+        def read(*args):
+            return observe(*args).model_copy(update={"outcome": outcome[0]})
         self.enterContext(patch.object(self.github, "readiness", side_effect=read))
         with patch("foreman.steps.merge.time", Clock()):
             halted = self.walk(replies)

@@ -1,12 +1,9 @@
-import tests
-
-from foreman.state import RunState, StartSettings, SCHEMA_VERSION
-
-import unittest
 
 from foreman.delivery import halted
+from foreman.outcomes import HALTS, RESUMABLE_HALTS, Halt, exit_code
 from foreman.runner import checkpoint_state
-from foreman.outcomes import HALTS, Halt, RESUMABLE_HALTS, exit_code
+from foreman.state import SCHEMA_VERSION, RunState, StartSettings
+from tests import unittest
 
 
 class HaltPolicyTest(unittest.TestCase):

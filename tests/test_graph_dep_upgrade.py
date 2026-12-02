@@ -1,24 +1,30 @@
+import json
+import os
+import subprocess
+import unittest
 from collections.abc import Mapping
 from contextlib import chdir, redirect_stdout
 from dataclasses import replace
 from difflib import unified_diff
 from io import StringIO
-import json
-import os
 from pathlib import Path
-import subprocess
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import patch
 
 from pydantic import HttpUrl, JsonValue, ValidationError
 
 from foreman.cli import main
 from foreman.graphs import load_graph
-from foreman.graphs.dep_upgrade import DepUpgradeCommand, ReviewAnswer, Upgrade, UpgradeJob, parse_outdated, publish_pr
+from foreman.graphs.dep_upgrade import (
+    DepUpgradeCommand,
+    ReviewAnswer,
+    Upgrade,
+    UpgradeJob,
+    parse_outdated,
+    publish_pr,
+)
 from foreman.graphs.runtime import Invocation, SharedResult
 from foreman.workspace import LiveWorkspace
-
 
 REPO = "example/engine"
 URL = "https://example.com/major-release.md"

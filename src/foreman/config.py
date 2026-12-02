@@ -1,15 +1,15 @@
 """Model assignment. This is data. A node does not get to rewrite it."""
 
+import os
+import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-import os
 from pathlib import Path
-import tomllib
 from typing import TypeGuard
 
-from foreman._raw import is_dict, is_list
-
 from pydantic import BaseModel, ConfigDict, Field
+
+from foreman._raw import is_dict, is_list
 
 DEFAULT_PATH = Path(__file__).with_name("models.toml")
 ROLES = {"coordinator", "builder", "reviewer", "verifier"}

@@ -1,25 +1,36 @@
 """Parallel slice workspaces and replay against real Git worktrees and a bare remote."""
 
 import os
-from pathlib import Path
 import sqlite3
-from tempfile import TemporaryDirectory
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from container_double import HostContainers
-from publication_fixture import TEST_REPORT, contract_text, write_proof_launcher
-from test_checkouts import REPO, git
-
 from foreman.adapters import Outcome
 from foreman.contract import CONTRACT_PATH
-from foreman.lane_workspace import LaneWorkspace, NoChangeProof, lane_start, slice_edit_problem, visible_tests
+from foreman.lane_workspace import (
+    LaneWorkspace,
+    NoChangeProof,
+    lane_start,
+    slice_edit_problem,
+    visible_tests,
+)
 from foreman.lanes import BuildLane, LaneSlice
 from foreman.outcomes import Halt
 from foreman.stage_output import ImplementOutput
 from foreman.state import ChecksState
 from foreman.worker import AttemptJournal, WorkerResult
-from foreman.workspace import ImplementationRejected, LiveWorkspace, UnrecognizedCheckout, WorkspaceError, WorkState
+from foreman.workspace import (
+    ImplementationRejected,
+    LiveWorkspace,
+    UnrecognizedCheckout,
+    WorkspaceError,
+    WorkState,
+)
+from publication_fixture import TEST_REPORT, contract_text, write_proof_launcher
+from test_checkouts import REPO, git
 
 PARENT_BRANCH = "7-parallel-build-abcd1234"
 

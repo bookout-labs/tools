@@ -1,25 +1,46 @@
-import tests
 
-from github_transport_fixture import patch_github, projected_github
-
-from datetime import datetime, timedelta
 import json
+import os
+import subprocess
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import subprocess
-import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from pydantic import ValidationError
-import os
-from unittest.mock import Mock
 
-from foreman.github import (ForgeError, HandoffChanged, IssueBlocker, LiveForge, MergeNotArmed, QueueRejected, CommandTimedOut,
-                            CommandFailed, queue_receipt, render_slice_body)
-from foreman.readiness import Escape, MergeState, Observation, PullSnapshot, QueuePolicy, QueueSnapshot
+from foreman.github import (
+    CommandFailed,
+    CommandTimedOut,
+    ForgeError,
+    HandoffChanged,
+    IssueBlocker,
+    LiveForge,
+    MergeNotArmed,
+    QueueRejected,
+    queue_receipt,
+    render_slice_body,
+)
+from foreman.readiness import (
+    Escape,
+    MergeState,
+    Observation,
+    PullSnapshot,
+    QueuePolicy,
+    QueueSnapshot,
+)
 from foreman.stage_output import PlanState, load_stored_slice
 from foreman.steps import merge
-from test_readiness import MERGE, READINESS, REVIEWED, ProductionWorkspace, published, stage_run
+from github_transport_fixture import patch_github, projected_github
+from test_readiness import (
+    MERGE,
+    READINESS,
+    REVIEWED,
+    ProductionWorkspace,
+    published,
+    stage_run,
+)
+from tests import unittest
 
 FIXTURES = Path(__file__).with_name("fixtures") / "github"
 NODE_ID = "PR_fixture"

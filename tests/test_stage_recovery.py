@@ -1,18 +1,16 @@
 """#236 recovery: a crash around each research and child-filing write replays without a paid call."""
 
-import tests
 
 import subprocess
-import unittest
 from unittest.mock import patch
 
-from github_transport_fixture import patch_github
-
+import test_runner
 from foreman.contract import CONTRACT_PATH
 from foreman.github import ForgeError, LiveForge, owned_comments
 from foreman.stage_output import spec_digest
-import test_runner
+from github_transport_fixture import patch_github
 from test_runner import BUILDER, CONSUMER, FakeGitHub
+from tests import unittest
 
 REPO = "Example/Engine"
 PLAN = [{"triage": "plan"}, {"spec": "Plan", "spec_gate": "ready", "slices": [CONSUMER, {**BUILDER, "kind": "protected", "files": [CONTRACT_PATH]}]}]
@@ -100,7 +98,7 @@ class StageRecoveryTest(unittest.TestCase):
                 original = github.issue_comment_records
                 readbacks = []
 
-                def read(repo, number):
+                def read(repo, number, *, case=case, hidden=hidden, original=original, readbacks=readbacks):
                     records = original(repo, number)
                     answer = [comment for comment in records if "<!-- foreman answer " in (comment.body or "")]
                     if not answer:
@@ -128,7 +126,7 @@ class StageRecoveryTest(unittest.TestCase):
                 original = github.parent_issue
                 readbacks = []
 
-                def read(repo, number):
+                def read(repo, number, *, case=case, hidden=hidden, original=original, readbacks=readbacks):
                     parent = original(repo, number)
                     if parent is None or number != 101:
                         return parent
@@ -172,7 +170,7 @@ class StageRecoveryTest(unittest.TestCase):
                 pending = iter(responses)
                 reads = []
 
-                def lookup(forge, repo, issue, marker):
+                def lookup(forge, repo, issue, marker, *, pending=pending, reads=reads):
                     answer = next(pending, None)
                     reads.append(marker)
                     if isinstance(answer, ForgeError):

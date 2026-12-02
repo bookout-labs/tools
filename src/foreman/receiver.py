@@ -1,22 +1,23 @@
 """The receiver: plain code on the Foreman host that takes each delivery from the App's webhook, verifies its signature and
 hands it unchanged to accept, then runs its answers. It calls no model, and neither does accept."""
 
+import hashlib
+import hmac
+import json
+import os
+import subprocess
+import sys
+import threading
 from collections.abc import Callable
 from concurrent.futures import Future, wait
 from functools import partial
-import hashlib
-import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import json
-import os
 from pathlib import Path
-import subprocess
-import sys
 from tempfile import NamedTemporaryFile
-import threading
+
 from typing_extensions import override
 
-from foreman.accept import REPOSITORY, AcceptError, Accepted, SavedRuns, accept_event
+from foreman.accept import REPOSITORY, Accepted, AcceptError, SavedRuns, accept_event
 from foreman.credentials import CredentialFailure, credentials
 from foreman.github import Forge, ForgeError
 from foreman.redaction import redact

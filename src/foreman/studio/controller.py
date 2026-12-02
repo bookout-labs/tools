@@ -1,9 +1,9 @@
 """Read the queue, route the release smoke, then drain and switch on its verdict."""
 
-from contextlib import suppress
 import http.client
 import json
 import subprocess
+from contextlib import suppress
 from uuid import uuid4
 
 from pydantic import ValidationError

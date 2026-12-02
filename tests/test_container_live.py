@@ -2,21 +2,20 @@
 check's limit. The unit suite's double stands in everywhere else, so these run only where FOREMAN_DOCKER_TESTS names an image
 the host has, such as python:3.12, which carries sh and git."""
 
-import tests
 
 import json
-from itertools import product
 import os
-from pathlib import Path
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 import time
-import unittest
+from itertools import product
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from foreman.container import ContainerUnavailable, DockerHost, TimedOut
 from foreman.contract import CONTRACT_PATH
 from foreman.workspace import LiveWorkspace
+from tests import unittest
 
 IMAGE = os.environ.get("FOREMAN_DOCKER_TESTS", "")
 # Colima shares the home directory, so each checkout sits in this one.

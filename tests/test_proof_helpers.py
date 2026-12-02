@@ -1,10 +1,10 @@
 """Exercise the proof helpers without installed tools, network access, or a browser."""
 
 import json
+import unittest
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
 from tempfile import TemporaryDirectory
-import unittest
 
 from foreman.proof_helpers import (
     DEFAULT_WCAG_TAGS,
@@ -14,7 +14,6 @@ from foreman.proof_helpers import (
     run_axe,
     run_schemathesis,
 )
-
 
 _SCHEMA = "openapi.yaml"
 _BASE_URL = "http://example.test"

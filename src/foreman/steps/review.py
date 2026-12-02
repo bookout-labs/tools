@@ -11,18 +11,32 @@ from pydantic import TypeAdapter
 from foreman.contracts import InvalidOutput
 from foreman.dispatch import DISPATCH
 from foreman.finding import Weight, blocks, describe_weight
-from foreman.github import CommandTimedOut, ForgeError, PullRequest, ReviewComment, ReviewMoved
-from foreman.outcomes import Halt, stopped
+from foreman.github import (
+    CommandTimedOut,
+    ForgeError,
+    PullRequest,
+    ReviewComment,
+    ReviewMoved,
+)
 from foreman.lanes import pinned_lanes
+from foreman.outcomes import Halt, stopped
 from foreman.proof import is_test_file
 from foreman.redaction import register_public_shas
-from foreman.verify_evidence import review_dispatch
 from foreman.review_round import history
 from foreman.stage_output import Finding, names_mutation
 from foreman.stages import HEAD_MOVED, review_checkout, review_head_moved
 from foreman.state import DeliveryState, DeliveryUpdate
 from foreman.steps import StageInput, StageRun, human_stop
-from foreman.workspace import LargePlan, ContainerUnavailable, ReviewScope, TimedOut, UnrecognizedCheckout, WorkspaceError, WorktreeInspectionFailed
+from foreman.verify_evidence import review_dispatch
+from foreman.workspace import (
+    ContainerUnavailable,
+    LargePlan,
+    ReviewScope,
+    TimedOut,
+    UnrecognizedCheckout,
+    WorkspaceError,
+    WorktreeInspectionFailed,
+)
 
 HALTS = [Halt.review_cap, Halt.review_not_posted, Halt.dirty_worktree, Halt.env_unavailable, Halt.git_failed, Halt.publication_unreconciled]
 # Foreman's own advisory finding, which names each changed file outside the plan's file list and the tests.

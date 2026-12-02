@@ -6,17 +6,39 @@ from foreman.check_output import CheckOutput, ReportUnreadable
 from foreman.dispatch import DispatchResult, DispatchRun
 from foreman.lane_tree import prerequisite_start
 from foreman.lane_wave import LaneSteps
-from foreman.lane_workspace import LaneProof, LaneWorkspace, NoChangeProof, confirmed_heads, visible_tests
+from foreman.lane_workspace import (
+    LaneProof,
+    LaneWorkspace,
+    NoChangeProof,
+    confirmed_heads,
+    visible_tests,
+)
 from foreman.lanes import BuildLane, LanePlan
 from foreman.outcomes import Halt, stopped
 from foreman.proof import needs_tests
-from foreman.stage_output import DispatchStage, ImplementOutput
-from foreman.state import DeliveryState, DeliveryUpdate, LaneBuild, LaneCursor, LaneHalt, LaneNext, LaneStep
-from foreman.steps import StageRun
 from foreman.publication import commit_message
+from foreman.stage_output import DispatchStage, ImplementOutput
+from foreman.state import (
+    DeliveryState,
+    DeliveryUpdate,
+    LaneBuild,
+    LaneCursor,
+    LaneHalt,
+    LaneNext,
+    LaneStep,
+)
+from foreman.steps import StageRun
 from foreman.steps.implement import edit, mutate, tests
-from foreman.workspace import (ContainerUnavailable, ImplementationRejected, LargePlan, LiveWorkspace, UnrecognizedCheckout, WorkState,
-                               WorkspaceError, ended)
+from foreman.workspace import (
+    ContainerUnavailable,
+    ImplementationRejected,
+    LargePlan,
+    LiveWorkspace,
+    UnrecognizedCheckout,
+    WorkspaceError,
+    WorkState,
+    ended,
+)
 
 
 def lane_steps(run: StageRun, plan: LanePlan, branch: str) -> LaneSteps:
@@ -144,7 +166,7 @@ def lane_steps(run: StageRun, plan: LanePlan, branch: str) -> LaneSteps:
             return cursor.model_copy(update={"halt": _lane_halt(exc)})
         if halt := update.get("halt"):
             return cursor.model_copy(update={"work": update.get("work", work), "checks": update.get("checks", cursor.checks),
-                                             "halt": LaneHalt(code=halt, detail=update.get("halt_detail", ""))})
+                                             "halt": LaneHalt(code=Halt(halt), detail=update.get("halt_detail", ""))})
         checks = update.get("checks", cursor.checks)
         published = step == "publish"
         if published:

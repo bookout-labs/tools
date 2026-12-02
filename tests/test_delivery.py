@@ -1,33 +1,39 @@
 """Test delivery."""
-import tests
 
-import unittest
-
+import json
+import re
 from dataclasses import replace
 from itertools import chain, repeat
-import json
 from pathlib import Path
-import re
 from tempfile import TemporaryDirectory
 from typing import get_args
+from unittest.mock import patch
 
 from foreman.adapters import Outcome
 from foreman.check_output import CheckEvidence
-from foreman.config import PSTACK_PIN, ModelSpec, NodeConfig, load_config
 from foreman.cli import run_exit_code
+from foreman.config import PSTACK_PIN, ModelSpec, NodeConfig, load_config
 from foreman.delivery import LiveRun, compile_delivery, run_delivery, stage_text
+from foreman.dry_run import SCRIPTED_USAGE, DryRun, ScriptHandler
 from foreman.github import LiveForge
 from foreman.runner import run_live_delivery
 from foreman.stage_output import WorkKind
 from foreman.stages import STAGES
-from foreman.worker import assignment
 from foreman.state import ChecksState
+from foreman.worker import assignment
 from foreman.workspace import LiveWorkspace, WorktreeState
-from unittest.mock import patch
-from foreman.dry_run import DryRun, ScriptHandler, SCRIPTED_USAGE
+from publication_fixture import (
+    PROOF_LAUNCHER,
+    TEST_REPORT,
+    VERIFY_SKILL_PATH,
+    PublicationFixture,
+    contract_text,
+    proof_command,
+    run_subprocess,
+    slice_body,
+)
 from skill_fixture import FixtureSkills, skill_fixture
-from publication_fixture import PROOF_LAUNCHER, TEST_REPORT, VERIFY_SKILL_PATH, PublicationFixture, contract_text, proof_command, run_subprocess, slice_body
-
+from tests import unittest
 
 SLICES = [
     {
@@ -151,7 +157,7 @@ class DeliveryTest(unittest.TestCase):
                               for item in slices]
                 script = ScriptHandler(slices=slices)
 
-                def dispatch(node, model, state, instruction):
+                def dispatch(node, model, state, instruction, *, field=field, omitted=omitted, script=script, stage=stage):
                     outcome = script(node, model, state, instruction)
                     if node == stage:
                         return replace(outcome, output={**outcome.output, field: omitted})
@@ -168,7 +174,7 @@ class DeliveryTest(unittest.TestCase):
         from test_runner import FakeGitHub, FakeWorkspace
 
         slices = [{**item, "criteria": [{"text": "The user sees the change.", "proof": {"kind": "test"}}]} for item in SLICES]
-        for missing in ("red", "green", None):
+        def assert_reports(missing):
             with self.subTest(missing=missing), TemporaryDirectory() as folder, skill_fixture() as (config, _):
                 root = Path(folder)
                 workspace, forge = FakeWorkspace(root), FakeGitHub(["Ready"])
@@ -211,6 +217,9 @@ class DeliveryTest(unittest.TestCase):
                     self.assertEqual(result["stop"], "merged", result.get("halt_detail"))
                     self.assertEqual(len(forge.opened), 1)
 
+        for missing in ("red", "green", None):
+            assert_reports(missing)
+
     def test_single_slice_rejects_a_missing_dependency(self):
         script = ScriptHandler(triage="plan", slices=[SLICES[1]])
 
@@ -235,7 +244,7 @@ class DeliveryTest(unittest.TestCase):
             with self.subTest(kind=kind):
                 handler = ScriptHandler(triage="plan", slices=invalid)
 
-                def repair(node, model, state, instruction):
+                def repair(node, model, state, instruction, *, handler=handler, kind=kind, named=named):
                     if node == "spec" and (rejection := state["plan"].spec_rejection):
                         self.assertEqual(rejection["kind"], kind)
                         self.assertIn(named, rejection["detail"])
@@ -395,7 +404,7 @@ class DeliveryTest(unittest.TestCase):
                 with_model_order(config, "review", *review_models)
                 handler = ScriptHandler(reviews=["changes", "approve"])
 
-                def switch_builder(node, model, state, instruction):
+                def switch_builder(node, model, state, instruction, *, handler=handler):
                     if node == "implement" and state["review"].review == "changes" and model and model.family == "gpt":
                         return Outcome("quota", usage=SCRIPTED_USAGE)
                     return handler(node, model, state, instruction)
@@ -543,7 +552,7 @@ class DeliveryTest(unittest.TestCase):
             with skill_fixture() as (config, scratch):
                 skill_path = (scratch / "skills" / statechart).resolve()
 
-                def worker(node, model, state, instruction):
+                def worker(node, model, state, instruction, *, dispatched_methods=dispatched_methods, item=item, name=name, script=script, skill_path=skill_path):
                     if node == "spec":
                         plan = state["plan"]
                         if item is None:
@@ -615,7 +624,7 @@ class WorkerInputTests(unittest.TestCase):
 
                 real_check = workspace._run_prepared
 
-                def check(command, seconds, log):
+                def check(command, seconds, log, *, real_check=real_check, workspace=workspace):
                     if command == proof_command("exit 0") and (workspace.root / "tests/test_acceptance.py").exists():
                         report = workspace.root / TEST_REPORT
                         report.parent.mkdir(exist_ok=True)
@@ -624,7 +633,7 @@ class WorkerInputTests(unittest.TestCase):
                         return int(bool(red))
                     return real_check(command, seconds, log)
 
-                def handler(node, model, state, instruction):
+                def handler(node, model, state, instruction, *, script=script, workspace=workspace):
                     calls.append((node, set(state), assignment(node, state, instruction, None)))
                     if node == "implement_tests":
                         # The writer's test is in the checkout, and the check's report lists it failing.
@@ -718,7 +727,7 @@ class BaseMergeFixture(PublicationFixture):
         """The stages after the first review round, each round's three review passes counted once."""
         stages = [attempt["stage"] for attempt in result["attempts"]]
         stages = stages[stages.index("review") + 3:]
-        return [stage for previous, stage in zip([None, *stages], stages) if stage != "review" or previous != "review"]
+        return [stage for previous, stage in zip([None, *stages], stages, strict=False) if stage != "review" or previous != "review"]
 
 
 class BaseMergeTest(BaseMergeFixture):
@@ -738,7 +747,7 @@ class BaseMergeTest(BaseMergeFixture):
                 self.reset_fixture()
                 broken = ""
 
-                def edit():
+                def edit(*, deleted=deleted, symlinks=symlinks):
                     nonlocal broken
                     self.assertFalse(broken)
                     self.edit()

@@ -1,7 +1,7 @@
 """Draft and confirm a regression test before proposing a slice issue."""
 
-from dataclasses import dataclass
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from textwrap import indent
@@ -9,16 +9,37 @@ from typing import Annotated, Literal
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, TypeAdapter, ValidationError, with_config
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StringConstraints,
+    TypeAdapter,
+    ValidationError,
+    with_config,
+)
 from typing_extensions import TypedDict
 
 from foreman.check_output import ReportUnreadable
 from foreman.config import ConfigError, load_config
 from foreman.container import ContainerUnavailable
-from foreman.contract import CONTRACT_PATH, ContractError, RelativePath, parse_contract, protected
+from foreman.contract import (
+    CONTRACT_PATH,
+    ContractError,
+    RelativePath,
+    parse_contract,
+    protected,
+)
 from foreman.doctor import NotReady, pin_related
 from foreman.github import ForgeError, LiveForge, render_slice_body, reread_git
-from foreman.graphs.runtime import Invocation, SharedAttempt, SharedResult, SharedStatus, open_checkpoint
+from foreman.graphs.runtime import (
+    Invocation,
+    SharedAttempt,
+    SharedResult,
+    SharedStatus,
+    open_checkpoint,
+)
 from foreman.redaction import redact, register_public_shas
 from foreman.stage_output import Criterion, StoredSlice, TestProof
 from foreman.state import state_home

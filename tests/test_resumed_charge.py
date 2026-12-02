@@ -1,13 +1,12 @@
 """Dispatch charges each resumed call for that turn's usage."""
 
-import tests
 
-from decimal import Decimal
 import json
+import unittest
+from decimal import Decimal
 from pathlib import Path
 from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import patch
 
 from foreman.adapters import Call, Outcome, Session
@@ -21,8 +20,8 @@ from foreman.stage_output import DispatchPlan
 from foreman.state import BuilderSession, StartSettings
 from foreman.steps import follow
 from foreman.worker import CliWorker
-from tests.test_adapters import codex_events, codex_process
 from test_delivery import walk, with_model_order
+from tests.test_adapters import codex_events, codex_process
 
 FIXTURES = Path(__file__).with_name("fixtures")
 # Opus through ClaudeAdapter.command (tests/capture-claude-resume-totals.py): a parent, its fork, the fork's fork, and a
@@ -216,7 +215,7 @@ class ResumedChargeTests(unittest.TestCase):
                 rollout = day / f"rollout-2026-11-30T00-53-59-{session}.jsonl"
                 launches = []
 
-                def run(args, cwd, env):
+                def run(args, cwd, env, *, evidence=evidence, launches=launches, rollout=rollout):
                     resumed = args[:3] == ["codex", "exec", "resume"]
                     launches.append(args[-2] if resumed else None)
                     events = codex_events()

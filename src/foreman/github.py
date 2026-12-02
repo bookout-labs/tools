@@ -2,27 +2,82 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from itertools import chain
 import json
 import logging
 import re
 import subprocess
+from collections.abc import Callable, Iterator, Sequence
+from itertools import chain
 from time import sleep
-from typing import runtime_checkable, TYPE_CHECKING, Generic, Iterator, Literal, Protocol, TypeVar
-from typing_extensions import TypedDict, NotRequired
+from typing import (
+    TYPE_CHECKING,
+    Generic,
+    Literal,
+    NotRequired,
+    Protocol,
+    TypeVar,
+    runtime_checkable,
+)
 from urllib.parse import quote
 
 import httpx
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, PositiveInt, RootModel, TypeAdapter, ValidationError, with_config
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    PositiveInt,
+    RootModel,
+    TypeAdapter,
+    ValidationError,
+    with_config,
+)
+from typing_extensions import TypedDict
 
-from foreman.readiness import BranchPolicy, CheckEvidence, CheckPages, Commit, Observation, PullSnapshot, Outcome, Rules, StatusPages, QueueSnapshot, QueueEntry, MergeReceipt, QueuePolicy, AutoMergeRequest, PullRequestState
-from foreman.credentials import CredentialFailure, NotInstalled, Subscription, Unanswered, credentials, failure
+from foreman.credentials import (
+    CredentialFailure,
+    NotInstalled,
+    Subscription,
+    Unanswered,
+    credentials,
+    failure,
+)
 from foreman.github_http import (
-    CommandFailed as CommandFailed, CommandTimedOut as CommandTimedOut, ForgeError as ForgeError,
-    observe_write, request, response_error, retry_read, retry_write,
+    CommandFailed as CommandFailed,
+)
+from foreman.github_http import (
+    CommandTimedOut as CommandTimedOut,
+)
+from foreman.github_http import (
+    ForgeError as ForgeError,
+)
+from foreman.github_http import (
+    observe_write,
+    request,
+    response_error,
+    retry_read,
+    retry_write,
+)
+from foreman.readiness import (
+    AutoMergeRequest,
+    BranchPolicy,
+    CheckEvidence,
+    CheckPages,
+    Commit,
+    MergeReceipt,
+    Observation,
+    Outcome,
+    PullRequestState,
+    PullSnapshot,
+    QueueEntry,
+    QueuePolicy,
+    QueueSnapshot,
+    Rules,
+    StatusPages,
 )
 from foreman.redaction import redact
+
 if TYPE_CHECKING:
     from foreman.stage_output import StoredSlice
 from foreman.workspace import WorkspaceError, WorktreeInspectionFailed, commit_sha
@@ -152,7 +207,7 @@ class PublishedPullRequest(PullRequest):
 
 
 class BranchPullRequest(PublishedPullRequest):
-    headRepositoryOwner: "RepositoryOwner | None"
+    headRepositoryOwner: RepositoryOwner | None
 
 
 class BranchPullRequests(RootModel[list[BranchPullRequest]]):
@@ -518,7 +573,7 @@ def redact_slice(child: StoredSlice) -> StoredSlice:
 ProductionConfirmation = Callable[[str, int, int | None], bool | None]
 
 
-def unmet_prerequisites(forge: "Forge", repo: str, blockers: list[IssueBlocker], item: StoredSlice | None,
+def unmet_prerequisites(forge: Forge, repo: str, blockers: list[IssueBlocker], item: StoredSlice | None,
                         production_confirmation: ProductionConfirmation) -> str:
     """Foreman-owned prerequisites need a production receipt. Other issues need GitHub closure."""
     if item is not None:
@@ -540,7 +595,7 @@ def unmet_prerequisites(forge: "Forge", repo: str, blockers: list[IssueBlocker],
     return ""
 
 
-def human_comment_records(forge: "Forge", login: str, repo: str, issue: int) -> list[IssueComment]:
+def human_comment_records(forge: Forge, login: str, repo: str, issue: int) -> list[IssueComment]:
     """Comments the configured human posted on the issue, which the coordinator relays under their identity."""
     expected = login.strip().casefold()
     assert expected, "A run reads human comments only under its configured login."
@@ -548,7 +603,7 @@ def human_comment_records(forge: "Forge", login: str, repo: str, issue: int) -> 
             if comment.user is not None and comment.user.login.casefold() == expected]
 
 
-def human_comments(forge: "Forge", login: str, repo: str, issue: int) -> list[str]:
+def human_comments(forge: Forge, login: str, repo: str, issue: int) -> list[str]:
     return [(comment.body or "").strip() for comment in human_comment_records(forge, login, repo, issue)]
 
 
@@ -1043,7 +1098,7 @@ class LiveForge:
                         lambda: folded <= {label.name.casefold() for label in self._rest(repo, LabelledItem, path).labels})
         for name in labels[len(add):]:
             try:
-                self._write(repo, "DELETE", f"{path}/labels/{quote(name, safe='')}", None, lambda: not present(name))
+                self._write(repo, "DELETE", f"{path}/labels/{quote(name, safe='')}", None, lambda name=name: not present(name))
             except CommandFailed as exc:
                 if exc.status != 404 or present(name):
                     raise

@@ -1,19 +1,15 @@
 """Reviewer eligibility and checkpoint recovery across independent processes."""
-import tests
 
 import json
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 
-from langgraph.checkpoint.sqlite import SqliteSaver
-
-from foreman.state import ReviewState, checkpoint_serializer
 from foreman.config import order_for, parse_config
+from foreman.state import ReviewState
 from skill_fixture import fixture_pin
-
+from tests import unittest
 
 SCRIPT = r'''
 import json
@@ -186,7 +182,7 @@ class ReviewerAvailabilityTest(unittest.TestCase):
                 self.assertEqual([a["outcome"] for a in first["result"]["attempts"] if a["stage"] == "review"], outcomes)
                 expected = ["gpt-6.2-sol-high", "claude-opus-5-5-high"] if author == "claude" else ["claude-opus-5-5-high", "gpt-6.2-sol-high"]
                 self.assertEqual(first["calls"], expected)
-                for model, kind in zip(expected, outcomes):
+                for model, kind in zip(expected, outcomes, strict=True):
                     self.assertIn(f"{model}: {kind}. review fixture", first["result"]["halt_detail"])
                 again = self.invoke(root, author, outcomes, 75)
                 self.assertEqual(again["calls"], expected)
@@ -222,7 +218,7 @@ class ReviewerAvailabilityTest(unittest.TestCase):
                 if not code:
                     # RV5: each pass starts its own selection, so passes (b) and (c) prefer the other family again.
                     every = [a for a in result["result"]["attempts"] if a["stage"] == "review"]
-                    self.assertEqual([(name, a["model"]) for a, name in zip(every, result["passes"]) if name != "a"],
+                    self.assertEqual([(name, a["model"]) for a, name in zip(every, result["passes"], strict=True) if name != "a"],
                                      [("b", "claude-opus-5-5-high"), ("c", "claude-opus-5-5-high")])
                     self.assertEqual(result["result"].get("halt_detail", ""), "")
                     provenance = result["result"]["review"].review_findings[-1]["provenance"]["a"]

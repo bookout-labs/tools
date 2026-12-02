@@ -1,19 +1,36 @@
 """Typed CLI and checkpoint contracts for shared graphs."""
 
+import json
+import re
+import sys
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
-import json
 from math import isfinite
 from pathlib import Path
-import re
-import sys
-from typing import TYPE_CHECKING, Literal, NotRequired, Protocol, Self, TypedDict, TypeVar, runtime_checkable
+from typing import (
+    TYPE_CHECKING,
+    Literal,
+    NotRequired,
+    Protocol,
+    Self,
+    TypedDict,
+    TypeVar,
+    runtime_checkable,
+)
 from uuid import uuid4
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import StateGraph
-from pydantic import BaseModel, Field, JsonValue, TypeAdapter, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    JsonValue,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from foreman.graphs import GraphLoadError, GraphLookupError, load_graph
 from foreman.redaction import redact

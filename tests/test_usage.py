@@ -1,17 +1,17 @@
 import json
-from subprocess import CompletedProcess
 import unittest
+from subprocess import CompletedProcess
 
 from pydantic import TypeAdapter, ValidationError
 
 from foreman.adapters import Usage
 from foreman.adapters.claude import ClaudeAdapter
-from foreman.adapters.grok import GrokAdapter
 from foreman.adapters.codex import CodexAdapter
-from foreman.stage_output import AttemptUsage, AttemptUsageRecord
+from foreman.adapters.grok import GrokAdapter
 from foreman.config import ModelSpec
-from foreman.delivery import run_tokens, run_delivery
+from foreman.delivery import run_delivery, run_tokens
 from foreman.dry_run import ScriptHandler
+from foreman.stage_output import AttemptUsage, AttemptUsageRecord
 from tests.test_adapters import CALL, fixture_process
 
 

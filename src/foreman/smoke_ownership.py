@@ -1,14 +1,21 @@
 """GitHub ownership and process exclusion for smoke fixtures."""
 
-from collections.abc import Generator
-from contextlib import contextmanager
 import fcntl
 import os
 import re
 import subprocess
+from collections.abc import Generator
+from contextlib import contextmanager
 from uuid import uuid4
 
-from foreman.github import BOT_LOGIN, READY_LABEL, SMOKE_LABEL, ForgeError, LiveForge, SmokeIssue
+from foreman.github import (
+    BOT_LOGIN,
+    READY_LABEL,
+    SMOKE_LABEL,
+    ForgeError,
+    LiveForge,
+    SmokeIssue,
+)
 from foreman.state import checkpoint_store
 
 _RUN = re.compile(r"<!-- foreman-smoke-run: [0-9a-f]{4}(?:-[0-9a-f]{4}){7} -->")

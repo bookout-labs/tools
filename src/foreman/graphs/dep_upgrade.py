@@ -1,13 +1,14 @@
 """Prepare one major dependency upgrade from a clean local repository checkout."""
 
-from collections.abc import Callable
-from dataclasses import dataclass
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import tomllib
+from collections.abc import Callable
+from dataclasses import dataclass
+from itertools import pairwise
+from pathlib import Path
 from typing import Literal
 
 import httpx
@@ -15,13 +16,26 @@ from langgraph.graph import END, START, StateGraph
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
-from pydantic import BaseModel, Field, HttpUrl, JsonValue, TypeAdapter, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    HttpUrl,
+    JsonValue,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+)
 from typing_extensions import TypedDict
 
 from foreman.config import ConfigError, load_config, order_for
 from foreman.credentials import CredentialFailure, command_environment
 from foreman.github import ForgeError, LiveForge
-from foreman.graphs.runtime import Invocation, SharedResult, SharedStatus, open_checkpoint
+from foreman.graphs.runtime import (
+    Invocation,
+    SharedResult,
+    SharedStatus,
+    open_checkpoint,
+)
 from foreman.redaction import redact
 from foreman.state import state_home
 from foreman.worker import CliWorker
@@ -339,7 +353,7 @@ def build_graph(job: UpgradeJob, services: "DepUpgradeCommand") -> StateGraph[Up
     for run in stages:
         graph.add_node(run.__name__, stage(run))
     graph.add_edge(START, discover_outdated.__name__)
-    for current, following in zip(stages, stages[1:]):
+    for current, following in pairwise(stages):
         graph.add_conditional_edges(
             current.__name__, lambda state: END if "status" in state else "continue",
             {"continue": following.__name__, END: END},

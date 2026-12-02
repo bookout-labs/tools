@@ -1,8 +1,3 @@
-import tests
-from foreman.stages import STAGES
-
-import unittest
-
 from foreman.adapters import Outcome, Usage
 from foreman.config import load_config
 from foreman.delivery import MODEL_STAGES
@@ -10,8 +5,10 @@ from foreman.dispatch import InvalidOutput
 from foreman.dry_run import ScriptHandler
 from foreman.review_context import SCRIPTED_REVIEW_CONTEXT
 from foreman.stage_output import parse_output
-from test_delivery import walk
+from foreman.stages import STAGES
 from skill_fixture import verify_checkout
+from test_delivery import walk
+from tests import unittest
 
 SESSION = "00000000-0000-4000-8000-000000000000"
 
@@ -33,7 +30,7 @@ class RejectedStageOutputTest(unittest.TestCase):
                                 parse_output(STAGES[stage].output, {}, context=SCRIPTED_REVIEW_CONTEXT)
                             diagnostic = str(raised.exception)
 
-                        def worker(node, model, state, instruction):
+                        def worker(node, model, state, instruction, *, calls=calls, diagnostic=diagnostic, fallback=fallback, kind=kind, script=script, stage=stage):
                             if node == stage:
                                 calls.append(model.name if model else None)
                                 if fallback and len(calls) == 1:

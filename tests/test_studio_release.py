@@ -1,26 +1,32 @@
 """Offline release traces with local HTTP listeners, scratch state, and a GitHub double."""
 
-from contextlib import ExitStack, redirect_stderr, suppress
 import http.client
-from io import StringIO
 import json
 import os
-from pathlib import Path
 import runpy
 import select
 import signal
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
-from threading import Event, Thread, Timer
 import time
 import unittest
+from contextlib import ExitStack, redirect_stderr, suppress
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event, Thread, Timer
 from unittest.mock import Mock, patch
 
 import httpx
 
-from foreman.receiver import listener as receiver, signature_for
-from foreman.smoke import RELEASE_PROOF, SMOKE_TARGETS, release_smoke_passed, t1_unavailable
+from foreman.receiver import listener as receiver
+from foreman.receiver import signature_for
+from foreman.smoke import (
+    RELEASE_PROOF,
+    SMOKE_TARGETS,
+    release_smoke_passed,
+    t1_unavailable,
+)
 from foreman.state import CheckpointVersionError
 from foreman.studio import PORT, PRODUCTION_PORT, TOOLS
 from foreman.studio.controller import Controller
@@ -57,7 +63,7 @@ class IntakeTest(unittest.TestCase):
             with self.subTest(command=command):
                 envelope = Envelope(command, "issues", signature_for(body, SECRET), body, repo)
 
-                def saving_release(argv, **kwargs):
+                def saving_release(argv, *, command=command, **kwargs):
                     if argv[4] == command:
                         raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
                     return subprocess.CompletedProcess(argv, 0, stdout="ignored\n")
@@ -66,7 +72,7 @@ class IntakeTest(unittest.TestCase):
                     self.assertTrue(intake.accept(envelope))
                     intake.replay(port)
                     self.assertTrue(intake.changed.wait_for(
-                        lambda: envelope.id in intake.interrupted or envelope not in journal.waiting(), timeout=5))
+                        lambda *, envelope=envelope: envelope.id in intake.interrupted or envelope not in journal.waiting(), timeout=5))
                 self.assertEqual(journal.waiting(), [envelope])
                 forge.upsert_comment.assert_not_called()
 

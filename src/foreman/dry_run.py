@@ -1,10 +1,10 @@
 """A handler that walks the graph without calling a model."""
 
+import json
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
-import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import quote
@@ -14,24 +14,57 @@ from foreman.check_output import CheckEvidence
 from foreman.config import ModelSpec
 from foreman.credentials import Subscription
 from foreman.doctor import EVENTS
-from foreman.skill_rules import git
-from foreman.stage_output import PlanState, DispatchPlan, SpecCheckOutput, StoredSlice, WorkKind
 from foreman.github import (
-    BOT_LOGIN, CLOSE_MARKER, AppInstallation, Permission, PullRequest, PublishedPullRequest, Issue, IssueComment, LinkedIssue, IssueBlocker, ReviewComment, ReviewReceipt,
-    GitRead, marked, pull_request_payload, render_slice_body, status_body,
+    BOT_LOGIN,
+    CLOSE_MARKER,
+    AppInstallation,
+    GitRead,
+    Issue,
+    IssueBlocker,
+    IssueComment,
+    LinkedIssue,
+    Permission,
+    PublishedPullRequest,
+    PullRequest,
+    ReviewComment,
+    ReviewReceipt,
+    marked,
+    pull_request_payload,
+    render_slice_body,
+    status_body,
 )
-from foreman.redaction import redact
 from foreman.readiness import MergeReceipt, Observation, PullSnapshot, QueuePolicy, Ref
-from foreman.review_context import ReviewContext, SCRIPTED_REVIEW_CONTEXT
+from foreman.redaction import redact
+from foreman.review_context import SCRIPTED_REVIEW_CONTEXT, ReviewContext
 from foreman.review_round import PASS_LABELS
+from foreman.skill_rules import git
+from foreman.stage_output import (
+    DispatchPlan,
+    PlanState,
+    SpecCheckOutput,
+    StoredSlice,
+    WorkKind,
+)
 from foreman.workspace import (
-    WorkState, WorktreeState, ReviewDiff, ImplementationCandidate, LiveWorkspace, branch_command, commit_commands, push_command, CheckLog,
-    PathKind, DetachedContainer, RelatedCheckout, ReviewScope, WorkspaceError, repository_parts,
+    CheckLog,
+    DetachedContainer,
+    ImplementationCandidate,
+    LiveWorkspace,
+    PathKind,
+    RelatedCheckout,
+    ReviewDiff,
+    ReviewScope,
+    WorkspaceError,
+    WorkState,
+    WorktreeState,
+    branch_command,
+    commit_commands,
+    push_command,
+    repository_parts,
 )
 
 if TYPE_CHECKING:
     from foreman.dispatch import Handler
-    from foreman.state import DeliveryState
 
 SCRIPTED_USAGE = Usage(cache_read_input_tokens=0, cache_creation_input_tokens=0, input_tokens=1, output_tokens=1, total_cost_usd=0.0)
 SCRIPTED_SESSION_ID = "01234567-89ab-cdef-0123-456789abcdef"
@@ -211,7 +244,7 @@ class DryRun:
         """The handler with its builder writing to this checkout, so inspect shows the edits as a worktree would.
 
         A builder answer that asks a question or reports no_change edits nothing. Any other answer leaves edits."""
-        def call(node: str, model: ModelSpec | None, state: "DeliveryState", instruction: str, /) -> Outcome:
+        def call(node: str, model: ModelSpec | None, state: Mapping[str, object], instruction: str, /) -> Outcome:
             outcome = handler(node, model, state, instruction)
             if node == "implement" and outcome.kind == "ran" and not (outcome.output.get("no_change") or outcome.output.get("human_question")):
                 self.clean = False

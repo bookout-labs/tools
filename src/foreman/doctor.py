@@ -6,24 +6,42 @@ no green record in the host's run store. Only the full part starts a container. 
 requirement and its exact fix. A read GitHub gives no usable answer to is a failed read, never not_ready.
 """
 
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
 import hashlib
 import shlex
 import sqlite3
 import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import TypeVar
 
 from typing_extensions import override
 
 from foreman.check_output import ReportUnreadable
-from foreman.contract import CONTRACT_PATH, FOREMAN_DIRECTORY, Contract, ContractError, parse_contract, run_production_check, under_directory
+from foreman.contract import (
+    CONTRACT_PATH,
+    FOREMAN_DIRECTORY,
+    Contract,
+    ContractError,
+    parse_contract,
+    run_production_check,
+    under_directory,
+)
 from foreman.github import READY_LABEL, AppInstallation, Forge, ForgeError, Permission
 from foreman.state import StartSettings
 from foreman.usd import BudgetUsd, usd_text
-from foreman.workspace import (HEALTH_INTERVAL_SECONDS, CheckLog, ContainerUnavailable, InvalidVerifySkill, RelatedCheckout,
-                               RelatedServiceFailed, SetupFailed, Workspace, WorkspaceError, ended)
+from foreman.workspace import (
+    HEALTH_INTERVAL_SECONDS,
+    CheckLog,
+    ContainerUnavailable,
+    InvalidVerifySkill,
+    RelatedCheckout,
+    RelatedServiceFailed,
+    SetupFailed,
+    Workspace,
+    WorkspaceError,
+    ended,
+)
 
 
 @dataclass(frozen=True)

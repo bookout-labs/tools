@@ -1,21 +1,25 @@
 """Ownership survives process death without relying on a checkpoint."""
-import tests
-
-from github_transport_fixture import patch_github
 
 import json
 import os
-from pathlib import Path
 import signal
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 from foreman.github import BOT_LOGIN, ForgeError, LiveForge, SmokeIssue, SmokeOpenPull
 from foreman.smoke_command import SMOKE_REPO as REPO
-from foreman.smoke_ownership import CLEANUP, cleanup_smoke, create_smoke_issue, owned, smoke_lock
+from foreman.smoke_ownership import (
+    CLEANUP,
+    cleanup_smoke,
+    create_smoke_issue,
+    owned,
+    smoke_lock,
+)
+from github_transport_fixture import patch_github
 from tests.test_smoke_forge import connection, issue
 
 MARKER = '<!-- foreman-smoke-run: ' + '0123-4567-89ab-cdef-0123-4567-89ab-cdef' + ' -->'
@@ -164,7 +168,7 @@ class SmokeOwnershipTest(unittest.TestCase):
         for variant in ('unowned', 'substring', 'closed', 'duplicate_issue', 'duplicate_marker'):
             with self.subTest(variant=variant):
                 forge = Mock()
-                def lost(repo, title, body, labels, *, marker):
+                def lost(repo, title, body, labels, *, marker, forge=forge, variant=variant):
                     item = fixture().model_copy(update={'body': f"{body}\n\n{marker}"})
                     if variant == 'unowned':
                         item.user.login = 'personal'
@@ -185,7 +189,7 @@ class SmokeOwnershipTest(unittest.TestCase):
         for lost in (False, True):
             with self.subTest(lost=lost):
                 posted = []
-                def transport(args, **kwargs):
+                def transport(args, *, lost=lost, posted=posted, **kwargs):
                     if '--method' in args:
                         body = next(arg.removeprefix('body=') for arg in args if arg.startswith('body='))
                         posted.append(body)
@@ -269,7 +273,7 @@ with patch('foreman.smoke_command.LiveForge', return_value=forge), \\
                 path.write_text(json.dumps({'issues': [], 'pulls': []}))
                 env = {**os.environ, 'XDG_STATE_HOME': directory,
                        'PYTHONPATH': str(Path(__file__).resolve().parent) + os.pathsep + os.environ.get('PYTHONPATH', '')}
-                def run(mode):
+                def run(mode, *, env=env, path=path):
                     return subprocess.run([sys.executable, '-c', code, str(path), mode], env=env, capture_output=True, timeout=60)
                 crashed = run(phase)
                 self.assertEqual(crashed.returncode, -signal.SIGKILL, crashed.stderr)

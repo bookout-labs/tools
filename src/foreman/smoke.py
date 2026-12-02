@@ -1,7 +1,7 @@
 """Pure smoke verdicts over a final delivery checkpoint."""
 
-from dataclasses import dataclass
 import json
+from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import ValidationError
@@ -37,7 +37,7 @@ def release_smoke_passed(code: int, output: str, sha: str) -> bool:
         return False
     proofs = [line.removeprefix(RELEASE_PROOF) for line in output.splitlines() if line.startswith(RELEASE_PROOF)]
     return sorted(proofs) in [
-        sorted(json.dumps([repo, sha, verdict]) for repo, verdict in zip(SMOKE_TARGETS, verdicts))
+        sorted(json.dumps([repo, sha, verdict]) for repo, verdict in zip(SMOKE_TARGETS, verdicts, strict=True))
         for verdicts in ((78, 0), (0, 78), (78, 78))
     ]
 

@@ -1,9 +1,9 @@
-import tests
 
 import json
-from pathlib import Path
 import re
-import unittest
+from pathlib import Path
+
+from tests import unittest
 
 
 class CorpusSchemaTest(unittest.TestCase):

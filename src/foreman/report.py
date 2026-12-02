@@ -3,10 +3,10 @@
 It holds only what Foreman's own code names or counts, so no text a CLI, a provider, a worker or a person wrote reaches it.
 """
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
 from importlib.metadata import version
-import re
 from typing import NamedTuple
 
 from foreman._raw import is_dict

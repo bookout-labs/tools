@@ -1,6 +1,4 @@
-import tests
 
-from dataclasses import dataclass, field
 import hashlib
 import hmac
 import io
@@ -8,28 +6,48 @@ import json
 import os
 import socket
 import threading
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-import unittest
 from unittest.mock import patch
-from contextlib import redirect_stderr, redirect_stdout
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from foreman.accept import AcceptError, Accepted, MergeRun, OpenRun, accept_event
+from foreman.accept import Accepted, AcceptError, MergeRun, OpenRun, accept_event
 from foreman.cli import main, started_by
 from foreman.github import BATCH_CHILD, BOT_LOGIN, ForgeError
 from foreman.receiver import MAX_BODY, listener
-from foreman.stage_output import HumanPrompt, StoredSlice, load_stored_slice, merge_marker
+from foreman.stage_output import (
+    HumanPrompt,
+    StoredSlice,
+    load_stored_slice,
+    merge_marker,
+)
 from foreman.state import SCHEMA_VERSION, checkpoint_serializer
 from foreman.status import shows
 from foreman.steps import CANCELLATION
 from foreman.workspace import WorkspaceError
 from publication_fixture import BRANCH, REPO, PublicationFixture
-from test_runner import APPROVE, EMPTY_SLICE, FINDING, MERGE_COMMIT, FakeGitHub, FakeWorkspace, WakeTest, checker_reply, comment, priced_quota, refusal, slice_body, worker_reply
+from test_runner import (
+    APPROVE,
+    EMPTY_SLICE,
+    FINDING,
+    MERGE_COMMIT,
+    FakeGitHub,
+    FakeWorkspace,
+    WakeTest,
+    checker_reply,
+    comment,
+    priced_quota,
+    refusal,
+    slice_body,
+    worker_reply,
+)
+from tests import unittest
 
 
 def delivery(label="Ready", action="labeled", **issue):
@@ -94,7 +112,8 @@ class AcceptTest(unittest.TestCase):
     def test_a_closed_prerequisite_no_foreman_run_owns_is_rechecked_whoever_closed_it(self):
         """S26: an issues closed delivery on a real issue with no open run answers recheck from the delivery alone, for any
         sender, Foreman's App included. A closed issue an open run owns, or a closed pull request, is ignored."""
-        closed = lambda login: {**delivery(action="closed"), "sender": {"login": login}}
+        def closed(login):
+            return {**delivery(action="closed"), "sender": {"login": login}}
         for login in ("octocat", "bookout-labs-foreman[bot]"):
             with self.subTest(login=login):
                 self.assertEqual(accept_event("issues", closed(login), NO_RUN), [Accepted("recheck", "Example/Engine", 7)])
@@ -127,7 +146,8 @@ class AcceptTest(unittest.TestCase):
         action, and never by the issue's number or in another repository. A finished check wakes every run in merge in its
         repository, because no run saves the commit GitHub may record it on."""
         saved = Saved(merging={"Example/Engine": [MergeRun(8, 12), MergeRun(9, 13)], "Other/Engine": [MergeRun(8, 12)]})
-        wake = lambda *issues: [Accepted("wake", "Example/Engine", issue) for issue in issues]
+        def wake(*issues):
+            return [Accepted("wake", "Example/Engine", issue) for issue in issues]
 
         def pull(event, number, action="closed", repo="Example/Engine"):
             return accept_event(event, {"action": action, "pull_request": {"number": number}, "repository": {"full_name": repo}}, saved)

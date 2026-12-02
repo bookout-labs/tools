@@ -1,10 +1,10 @@
 """Live probe: what a Claude reviewer is handed for a review diff far past Bash's output limit. Run outside unittest's offline policy."""
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import tempfile
+from pathlib import Path
 
 from foreman.adapters import Call
 from foreman.adapters.claude import ClaudeAdapter

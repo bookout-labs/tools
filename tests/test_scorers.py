@@ -1,7 +1,5 @@
-import tests
 
 import json
-import unittest
 from unittest.mock import Mock
 
 from foreman.adapters import Outcome, Usage
@@ -13,6 +11,7 @@ from foreman.scorers import SCORERS, score_run
 from foreman.state import ChecksState, PlanState, ReviewState, RunState
 from foreman.steps import StageRun, implement
 from foreman.workspace import WorkState, WorktreeState
+from tests import unittest
 
 MERGE = "c" * 40
 SLICE = {"title": "Add a field", "kind": "feature", "stateful": False, "non_goals": [], "removed_tests": [], "files": [], "criteria": [{"text": "The response includes the field.", "proof": {"kind": "drive", "not_drivable": None}}]}
@@ -53,7 +52,7 @@ class ScorerTest(unittest.TestCase):
                           ("review_quality", "actionable", "claude-opus-5-5-high", "0.5")])
         self.assertTrue(all(score["reason"] for score in scores))
         # Each scorer's instruction is its drawn question, and its schema allows only its labels.
-        for (_, instruction, schema), scorer in zip(asked.calls, SCORERS.values()):
+        for (_, instruction, schema), scorer in zip(asked.calls, SCORERS.values(), strict=True):
             self.assertIn(scorer.question, instruction)
             self.assertEqual(schema["properties"]["label"]["enum"], list(scorer.labels))
         # Scored once: the run is due nothing more, and the run's result is unchanged.

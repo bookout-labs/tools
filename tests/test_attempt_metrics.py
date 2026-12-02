@@ -1,14 +1,13 @@
-import tests
 
 import json
 from pathlib import Path
 from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
-import unittest
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from pydantic import TypeAdapter, ValidationError
 
+from container_double import container_route
 from foreman.adapters import Call, NativeUsage, NativeUsageTokens, Outcome
 from foreman.adapters.claude import ClaudeAdapter
 from foreman.adapters.codex import CodexAdapter
@@ -22,7 +21,7 @@ from foreman.state import checkpoint_serializer
 from foreman.worker import CliWorker
 from skill_fixture import skill_fixture
 from test_adapters import fixture_process
-from container_double import container_route
+from tests import unittest
 
 
 class AttemptMetricsTests(unittest.TestCase):
@@ -204,7 +203,7 @@ class AttemptMetricsTests(unittest.TestCase):
             self.assertEqual(result["stop"], "needs_human")
             for metric in ("prompt_bytes", "native_usage", "cli_model_totals", "claude-haiku-5-5"):
                 self.assertNotIn(metric, prompts[1])
-            for recorded, prompt in zip(result["attempts"], prompts):
+            for recorded, prompt in zip(result["attempts"], prompts, strict=True):
                 self.assertEqual(recorded["prompt_bytes"], len(prompt.encode("utf-8")))
                 self.assertEqual(recorded["native_usage"]["aggregation"], "cli_model_totals")
             attempt = result["attempts"][0]

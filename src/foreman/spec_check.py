@@ -8,8 +8,18 @@ from pydantic import Field, PositiveInt, model_validator
 from foreman.contracts import InvalidOutput
 from foreman.finding import blocks
 from foreman.stage_output import (
-    Contract, PlanState, SettledRuling, SpecCandidate, SpecRound as SpecRound, SpecCheckOutput, SpecCitation, SpecFinding, SliceFinding,
+    Contract,
+    PlanState,
+    SettledRuling,
+    SliceFinding,
     SliceRecord,
+    SpecCandidate,
+    SpecCheckOutput,
+    SpecCitation,
+    SpecFinding,
+)
+from foreman.stage_output import (
+    SpecRound as SpecRound,
 )
 
 

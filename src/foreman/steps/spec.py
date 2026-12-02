@@ -4,27 +4,55 @@ from collections.abc import Callable
 from typing import TypeVar
 
 import yaml
-from pydantic import TypeAdapter, ValidationError
-
 from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import interrupt
+from pydantic import TypeAdapter, ValidationError
 
 from foreman.config import family
 from foreman.contracts import InvalidOutput
 from foreman.dispatch import DISPATCH
-from foreman.github import (BATCH_CHILD, READY_LABEL, RUN_LABELS, SLICE_LABEL, ForgeError, PublicationReadFailed, find_or_create_issue,
-                            marked, post_plan_comment, render_slice_body, run_label, split_slice_statechart)
+from foreman.github import (
+    BATCH_CHILD,
+    READY_LABEL,
+    RUN_LABELS,
+    SLICE_LABEL,
+    ForgeError,
+    PublicationReadFailed,
+    find_or_create_issue,
+    marked,
+    post_plan_comment,
+    render_slice_body,
+    run_label,
+    split_slice_statechart,
+)
 from foreman.github_http import observe_write
 from foreman.lanes import resolve_lanes
 from foreman.outcomes import Halt, stopped
 from foreman.replay_rig import read_replay_pins
 from foreman.spec_check import SpecHistory
 from foreman.stage_output import (
-    Assumption, CandidateSlice, GateReply, HumanAnswer, HumanPrompt, InvalidSlicePlan, SettledRuling, SpecAuthor, SpecCandidate, StoredSlice, WorkKind, parse_output,
+    Assumption,
+    CandidateSlice,
+    GateReply,
+    HumanAnswer,
+    HumanPrompt,
+    InvalidSlicePlan,
+    SettledRuling,
+    SpecAuthor,
+    SpecCandidate,
+    StoredSlice,
+    WorkKind,
+    parse_output,
     spec_digest,
 )
-from foreman.stages import check_assumptions, check_files, check_proofs, clean_slices, reject_candidate
+from foreman.stages import (
+    check_assumptions,
+    check_files,
+    check_proofs,
+    clean_slices,
+    reject_candidate,
+)
 from foreman.state import ChecksState, DeliveryState, DeliveryUpdate
 from foreman.steps import StageInput, StageRun, cancel, human_stop
 from foreman.workspace import LargePlan, LargePlanIndex, WorkspaceError
@@ -254,12 +282,14 @@ def file_children(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             body = render_slice_body(marked(prose, marker), child)
             if issue["repo"].lower() != repo.lower() or issue["body"] != body:
                 return unreconciled(f"Issue #{number} carries the marker for {child.title} with a different repository or body.")
-            link = ensure(lambda: forge.parent_issue(repo, number), lambda: forge.add_sub_issue(repo, parent, number))
+            link = ensure(lambda number=number: forge.parent_issue(repo, number),
+                          lambda number=number: forge.add_sub_issue(repo, parent, number))
             if link is None or link.number != parent or not link.in_repo(repo):
                 return unreconciled(f"GitHub does not show #{number} under parent #{parent}.")
             for blocker in child.blocker_numbers:
-                if not ensure(lambda: blocker in {link.number for link in forge.blockers(repo, number) if link.in_repo(repo)},
-                              lambda: forge.add_blocker(repo, number, blocker)):
+                if not ensure(lambda blocker=blocker, number=number: blocker in {
+                    link.number for link in forge.blockers(repo, number) if link.in_repo(repo)},
+                    lambda number=number, blocker=blocker: forge.add_blocker(repo, number, blocker)):
                     return unreconciled(f"GitHub does not show #{blocker} blocking #{number}.")
             numbers[child.title] = number
             if not batch and not child.ci_workflow:
@@ -269,10 +299,10 @@ def file_children(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                 post_plan_comment(forge, repo, number, "", chart)
         for number in released:
 
-            def release() -> None:
+            def release(number: int = number) -> None:
                 forge.ensure_label(repo, READY_LABEL, RUN_LABELS[READY_LABEL])
                 forge.edit_labels(repo, number, [READY_LABEL], [])
-            if not ensure(lambda: any(map(run_label, forge.load_issue(repo, number)["labels"])), release):
+            if not ensure(lambda number=number: any(map(run_label, forge.load_issue(repo, number)["labels"])), release):
                 return unreconciled(f"GitHub does not show #{number} released.")
     except ForgeError as exc:
         return unreconciled(f"GitHub could not confirm the children of #{parent} for {revision} ({exc}).")

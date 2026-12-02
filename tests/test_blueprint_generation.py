@@ -1,10 +1,10 @@
-from hashlib import sha256
 import os
-from pathlib import Path
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 import unittest
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from docs.graph.blueprint import project_actual as projection
 

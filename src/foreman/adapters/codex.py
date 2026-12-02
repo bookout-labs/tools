@@ -1,19 +1,28 @@
 """Run one Codex turn and read its JSONL result."""
 
-from collections.abc import Mapping
-from dataclasses import dataclass, replace
 import json
 import os
-from pathlib import Path
 import re
 import shutil
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from pathlib import Path
 from subprocess import CompletedProcess
 from typing import ClassVar
 
 from pydantic import TypeAdapter, ValidationError
 
 from foreman._raw import is_dict
-from foreman.adapters import Call, CapabilityUnavailable, NativeUsage, NativeUsageTokens, Outcome, OutcomeKind, Usage, build_outcome
+from foreman.adapters import (
+    Call,
+    CapabilityUnavailable,
+    NativeUsage,
+    NativeUsageTokens,
+    Outcome,
+    OutcomeKind,
+    Usage,
+    build_outcome,
+)
 from foreman.config import ModelSpec
 
 EVENT = TypeAdapter(dict[str, object])
@@ -100,7 +109,7 @@ def rollout_usage(session_id: str, *, baseline: NativeUsageTokens | None = None,
         cached, written = baseline["cache_read_input_tokens"], baseline["cache_creation_input_tokens"]
         if cached is None or written is None:
             return None
-        saved: dict[str, int] = dict(zip(fields, (baseline["input_tokens"] + cached, cached, written, baseline["output_tokens"])))
+        saved: dict[str, int] = dict(zip(fields, (baseline["input_tokens"] + cached, cached, written, baseline["output_tokens"]), strict=True))
         # A rollout can be missing the last count before the resume. Use the saved total
         # as the baseline, unless the earlier rollout already exceeds it.
         if any(start[field] > saved[field] for field in fields):

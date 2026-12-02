@@ -1,19 +1,18 @@
 """The npm target's fixture contract and prerequisites, and the order and totals of the smoke's targets."""
-import tests
 
-from contextlib import ExitStack, nullcontext, redirect_stdout, redirect_stderr
-from decimal import Decimal
 import io
 import json
-from pathlib import Path
 import subprocess
 import tempfile
-import unittest
+from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
+from decimal import Decimal
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 from foreman import smoke_command as smoke
 from foreman.runner import SavedRun
 from test_smoke import passing
+from tests import unittest
 
 
 class NpmSmokeTest(unittest.TestCase):

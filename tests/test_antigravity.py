@@ -1,37 +1,49 @@
-import tests
 
 import json
 import os
-from pathlib import Path
 import platform
 import shutil
 import socket
 import stat
 import subprocess
-from subprocess import CompletedProcess
 import sys
-from tempfile import TemporaryDirectory
 import threading
-import unittest
+from pathlib import Path
+from subprocess import CompletedProcess
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from container_double import HostContainers
-from foreman.adapters import Call, CapabilityUnavailable, ExecRoute, NativeUsage, Session
+from foreman.adapters import (
+    Call,
+    CapabilityUnavailable,
+    ExecRoute,
+    NativeUsage,
+    Session,
+)
 from foreman.adapters.antigravity import (
-    AntigravityAdapter,
     EXEC_PERMISSION,
     ISOLATED_HOME_NAME,
     TOKEN_RELATIVE_PATH,
+    AntigravityAdapter,
     _symlink_chain,
     read_usage,
 )
 from foreman.budget import work_tokens
-from foreman.config import EFFORTS, FAMILIES, ModelSpec, load_config, order_for, parse_config
+from foreman.config import (
+    EFFORTS,
+    FAMILIES,
+    ModelSpec,
+    load_config,
+    order_for,
+    parse_config,
+)
 from foreman.contract import parse_contract
 from foreman.stage_output import Attempt, AttemptUsage
-from foreman.state import ChecksState, RunState
+from foreman.state import RunState
 from foreman.worker import ADAPTERS, CliWorker, run_worker_command
 from foreman.workspace import LiveWorkspace
+from tests import unittest
 
 SESSION = "2a88d933-475b-4c9c-b654-77efea77aee9"
 DIFF = "git --no-replace-objects diff --no-color a...b --"
@@ -844,7 +856,7 @@ class AntigravityParsingTest(unittest.TestCase):
                 binary, token = stage_env(root)
                 observed_homes: list[Path] = []
 
-                def failing_run(args, cwd, env, exc=error):
+                def failing_run(args, cwd, env, exc=error, *, observed_homes=observed_homes):
                     home = isolated_home(args)
                     staged = home / TOKEN_RELATIVE_PATH
                     self.assertEqual(stat.S_IMODE(staged.stat().st_mode), 0o600)
@@ -853,7 +865,7 @@ class AntigravityParsingTest(unittest.TestCase):
                     raise exc
 
                 with patch("foreman.adapters.antigravity.platform.system", return_value="Darwin"), \
-                        patch("foreman.adapters.antigravity.shutil.which", side_effect=lambda n: "/usr/bin/sandbox-exec" if n == "sandbox-exec" else (str(binary) if n == str(binary) else None)), \
+                        patch("foreman.adapters.antigravity.shutil.which", side_effect=lambda n, *, binary=binary: "/usr/bin/sandbox-exec" if n == "sandbox-exec" else (str(binary) if n == str(binary) else None)), \
                         patch.dict(os.environ, {"FOREMAN_ANTIGRAVITY_BIN": str(binary), "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token)}), \
                         self.assertRaises(type(error)):
                     CliWorker(checkout, failing_run, scratch_root=scratch, containers=lambda base: ("container-1", 1800))(

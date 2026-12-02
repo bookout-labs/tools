@@ -10,17 +10,48 @@ from langgraph.types import interrupt
 
 from foreman.budget import cut_off
 from foreman.container import ContainerUnavailable
-from foreman.doctor import GreenChecks
 from foreman.dispatch import DispatchInput, DispatchResult, DispatchRun, DispatchState
-from foreman.report import Rewrite, no_rewrite
-from foreman.github import Forge, ForgeError, ProductionConfirmation, human_comment_records
+from foreman.doctor import GreenChecks
+from foreman.github import (
+    Forge,
+    ForgeError,
+    ProductionConfirmation,
+    human_comment_records,
+)
 from foreman.outcomes import Halt, stopped
 from foreman.readiness import Escape, MergeState, MergeWait, Observation
-from foreman.verify_evidence import replay_summary, saved_replay
+from foreman.report import Rewrite, no_rewrite
 from foreman.review_round import ReviewRound
-from foreman.stage_output import AttemptRecord, DispatchResume, DispatchStage, GateReply, GateStage, HumanAnswer, HumanPrompt, LARGE_PLAN_TRACE, PlanState, ReviewState, VerifyState, spec_digest
-from foreman.state import ChecksState, DeliveryFields, DeliveryState, DeliveryUpdate, RunState, StartSettings
-from foreman.workspace import CheckLog, UnrecognizedCheckout, WorkState, Workspace, WorkspaceError
+from foreman.stage_output import (
+    LARGE_PLAN_TRACE,
+    AttemptRecord,
+    DispatchResume,
+    DispatchStage,
+    GateReply,
+    GateStage,
+    HumanAnswer,
+    HumanPrompt,
+    PlanState,
+    ReviewState,
+    VerifyState,
+    spec_digest,
+)
+from foreman.state import (
+    ChecksState,
+    DeliveryFields,
+    DeliveryState,
+    DeliveryUpdate,
+    RunState,
+    StartSettings,
+)
+from foreman.verify_evidence import replay_summary, saved_replay
+from foreman.workspace import (
+    CheckLog,
+    UnrecognizedCheckout,
+    Workspace,
+    WorkspaceError,
+    WorkState,
+)
 
 DispatchGraph = CompiledStateGraph[DispatchState, DispatchRun, DispatchInput, DispatchResult]
 STOP, ESCAPE = "foreman stop", "foreman escape"

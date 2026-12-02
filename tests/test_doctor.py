@@ -1,44 +1,63 @@
 """Doctor's quick requirements, its command, and admission reading the contract at the pinned base (target.yaml target_contract, doctor)."""
-import tests
-
-import httpx
-import yaml
-
-from github_transport_fixture import patch_github
 
 import contextlib
 import hashlib
 import io
 import json
 import os
-from pathlib import Path
 import sqlite3
 import subprocess
-from tempfile import TemporaryDirectory
-import unittest
 import unittest.mock
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 
+import httpx
+import yaml
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from langgraph.checkpoint.sqlite import SqliteSaver
 
+from foreman.check_output import CheckEvidence
 from foreman.cli import SETUP_PAGE, main, setup_page
 from foreman.contract import CONTRACT_PATH, ContractError, parse_contract
+from foreman.credentials import (
+    CredentialFailure,
+    NotInstalled,
+    Subscription,
+    Unanswered,
+)
 from foreman.delivery import LiveRun
+from foreman.doctor import (
+    CHECK,
+    EVENTS,
+    MUTATION,
+    PRODUCTION,
+    QUICK,
+    RELATED,
+    REQUIREMENTS,
+    SETUP,
+    WRITE_ACCESS,
+    GreenChecks,
+    NotReady,
+    ReadFailed,
+    contract,
+    repository,
+)
+from foreman.doctor import FULL as FULL_CHECK
+from foreman.doctor import START as APP_START
 from foreman.dry_run import ScriptHandler
-from foreman.credentials import CredentialFailure, NotInstalled, Subscription, Unanswered
-from foreman.doctor import CHECK, EVENTS, MUTATION, PRODUCTION, RELATED, FULL as FULL_CHECK, QUICK, REQUIREMENTS, SETUP, START as APP_START, WRITE_ACCESS, GreenChecks, NotReady, ReadFailed, contract, repository
 from foreman.github import ForgeError, LiveForge
 from foreman.outcomes import Halt
 from foreman.runner import issue_thread, run_live_delivery, saved_workspace
 from foreman.state import ChecksState, PlanState, ReviewState, RunState, StartSettings
 from foreman.steps import triage
-from foreman.check_output import CheckEvidence
 from foreman.workspace import DetachedContainer, LiveWorkspace
-from skill_fixture import fixture_skills
+from github_transport_fixture import patch_github
 from publication_fixture import PROOF_LAUNCHER, PROOF_SCRIPT, SUBSCRIBED, proof_command
+from skill_fixture import fixture_skills
 from test_runner import FakeGitHub, FakeWorkspace
+from tests import unittest
 
 SKILL = ".claude/skills/verify-web/SKILL.md"
 START = "start: {command: npm start, health: curl -sf localhost:3000, timeout_seconds: 60}\n"

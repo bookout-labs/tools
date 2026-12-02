@@ -3,7 +3,13 @@ import unittest
 from dataclasses import dataclass
 from pathlib import Path
 
-from foreman.scanners import PINNED_SCANNERS, ScannerFinding, ScannerName, ScannerStatus, run_scanners
+from foreman.scanners import (
+    PINNED_SCANNERS,
+    ScannerFinding,
+    ScannerName,
+    ScannerStatus,
+    run_scanners,
+)
 
 
 @dataclass(frozen=True)

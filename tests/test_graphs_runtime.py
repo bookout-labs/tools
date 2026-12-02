@@ -1,13 +1,12 @@
+import sqlite3
+import unittest
 from contextlib import closing, redirect_stderr, redirect_stdout
 from importlib.machinery import ModuleSpec
 from io import StringIO
-import json
 from pathlib import Path
-import sqlite3
 from tempfile import TemporaryDirectory
 from types import ModuleType
 from typing import TypedDict
-import unittest
 from unittest.mock import patch
 
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -16,7 +15,12 @@ from pydantic import BaseModel, JsonValue
 
 from foreman.cli import main
 from foreman.graphs import load_graph
-from foreman.graphs.runtime import Invocation, SharedResult, SharedState, open_checkpoint
+from foreman.graphs.runtime import (
+    Invocation,
+    SharedResult,
+    SharedState,
+    open_checkpoint,
+)
 
 
 class DummyInput(BaseModel, strict=True, extra="forbid"):

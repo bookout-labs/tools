@@ -1,20 +1,19 @@
-import tests
 
-from contextlib import contextmanager
 import json
-from pathlib import Path
 import subprocess
+from contextlib import contextmanager
+from pathlib import Path
 from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import MagicMock, patch
 
 from foreman.adapters import Call, ExecRoute
 from foreman.adapters.claude import EXEC_TOOL, ClaudeAdapter
 from foreman.adapters.codex import CodexAdapter, rollout_usage
-from foreman.worker import CliWorker
 from foreman.adapters.grok import GrokAdapter
 from foreman.config import ModelSpec
+from foreman.worker import CliWorker
+from tests import unittest
 
 CALL = Call("", "{}", False, Path("."))
 SESSION = "01a1ff05-7685-7282-b515-828a0b63ee12"

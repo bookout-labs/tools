@@ -1,40 +1,61 @@
-import tests
 
-from github_transport_fixture import patch_github
-from tests import RUN_ID
-
-from contextlib import ExitStack
-from functools import wraps
 import json
 import os
-from dataclasses import replace
-from pathlib import Path
 import re
 import subprocess
+from contextlib import ExitStack
+from dataclasses import replace
+from functools import wraps
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from pydantic import ValidationError
 
-from foreman.readiness import MergeState
 from foreman.adapters import Outcome
 from foreman.config import FAMILIES, load_config
+from foreman.container import ContainerSpec, DockerHost, Mount, TimedOut, stream
 from foreman.contract import CONTRACT_PATH
-from foreman.dry_run import ScriptHandler, SCRIPTED_USAGE
-from foreman.redaction import redact, register_test_values
-from foreman.github import BOT_LOGIN, CLOSE_MARKER, ForgeError, LiveForge
-from foreman.pr_explanation import END, HEADINGS, START, drawings, explanation, managed_section, prose, replace_section
-from foreman.publication import COAUTHOR_EMAILS, commit_message, publish_pr
 from foreman.delivery import LiveRun
+from foreman.dry_run import SCRIPTED_USAGE, ScriptHandler
+from foreman.github import BOT_LOGIN, CLOSE_MARKER, ForgeError, LiveForge
+from foreman.pr_explanation import (
+    END,
+    HEADINGS,
+    START,
+    drawings,
+    explanation,
+    managed_section,
+    prose,
+    replace_section,
+)
+from foreman.publication import COAUTHOR_EMAILS, commit_message, publish_pr
+from foreman.readiness import MergeState
+from foreman.redaction import redact, register_test_values
+from foreman.runner import issue_thread, ready_resumes, run_live_delivery
 from foreman.stage_output import Slice, merge_marker
 from foreman.state import ChecksState, PlanState, ReviewState, RunState
-from foreman.runner import ready_resumes, issue_thread, run_live_delivery
 from foreman.steps import CANCELLATION, implement
-from foreman.workspace import WorkState, WorkspaceError, LiveWorkspace
-from foreman.container import ContainerSpec, DockerHost, Mount, TimedOut, stream
-from publication_fixture import (CHECK, EMPTY_SLICE, IMAGE, MUTATION, PROOF_LAUNCHER, PublicationFixture, REPO, TOTALS, VERIFY_SKILL_PATH, contract_text,
-                                 proof_command, resume_id, run_subprocess, slice_body)
+from foreman.workspace import LiveWorkspace, WorkspaceError, WorkState
+from github_transport_fixture import patch_github
+from publication_fixture import (
+    CHECK,
+    EMPTY_SLICE,
+    IMAGE,
+    MUTATION,
+    PROOF_LAUNCHER,
+    REPO,
+    TOTALS,
+    VERIFY_SKILL_PATH,
+    PublicationFixture,
+    contract_text,
+    proof_command,
+    resume_id,
+    run_subprocess,
+    slice_body,
+)
 from test_delivery import BaseMergeFixture
+from tests import RUN_ID
 
 BUILDER_SESSION = "00000000-0000-4000-8000-00000000b11d"
 
@@ -237,7 +258,8 @@ class PublicationTest(PublicationFixture):
         self.pr_body = f"{preserved}\n\n{first}"
         workspace, forge = LiveWorkspace(self.checkout), LiveForge()
         run = SimpleNamespace(workspace=workspace, forge=forge)
-        read = lambda: forge.pull_request_for(REPO, self.branch)
+        def read():
+            return forge.pull_request_for(REPO, self.branch)
         repaired = {**state, "implementation": "### What changed and why\n\nShow each item only once."}
         original = self.subprocess
         writes = []
@@ -263,7 +285,8 @@ class PublicationTest(PublicationFixture):
         self.queue_merges = False
         state = self.walk()
         run = SimpleNamespace(workspace=LiveWorkspace(self.checkout), forge=LiveForge())
-        read = lambda: run.forge.pull_request_for(REPO, self.branch)
+        def read():
+            return run.forge.pull_request_for(REPO, self.branch)
         with patch.object(run.forge, "update_pull_request_body"):
             result = publish_pr({**state, "implementation": "Revised prose"}, run, ["Closes #8"], bool, read)
         self.assertEqual(result["stop"], "publication_unreconciled")
@@ -391,7 +414,7 @@ class PublicationTest(PublicationFixture):
                 self.reset_fixture()
                 tip = self.advance_origin()
                 original = LiveWorkspace.create_branch if not checkpointed else LiveWorkspace.commit
-                def crash(*args, **kwargs):
+                def crash(*args, checkpointed=checkpointed, original=original, **kwargs):
                     if not checkpointed:
                         original(*args, **kwargs)
                     raise SystemExit("crash")
@@ -441,7 +464,7 @@ class PublicationTest(PublicationFixture):
                 self.git("fetch", "origin", "main")
                 before = LiveWorkspace(self.checkout).inspect()
                 original = LiveWorkspace._git
-                def failing(workspace, *args, **kwargs):
+                def failing(workspace, *args, kind=kind, original=original, **kwargs):
                     if args[0] == "fetch" and kind in ("auth", "timeout"):
                         raise WorkspaceError("App authentication denied" if kind == "auth" else "git fetch timed out")
                     return original(workspace, *args, **kwargs)
@@ -465,7 +488,7 @@ class PublicationTest(PublicationFixture):
                 fetches = []
                 pin_base = LiveWorkspace.pin_base
 
-                def run(command, **kwargs):
+                def run(command, *, fetches=fetches, responses=responses, **kwargs):
                     if command[0] == "git" and "--refmap=" in command:
                         status = responses[len(fetches)]
                         fetches.append(status)
@@ -473,7 +496,7 @@ class PublicationTest(PublicationFixture):
                             return subprocess.CompletedProcess(command, 128, b"", f"fatal: HTTP {status}".encode())
                     return self.subprocess(command, **kwargs)
 
-                def pin(workspace, branch, *, observe=None):
+                def pin(workspace, branch, *, observe=None, pin_base=pin_base):
                     with patch("foreman.workspace.subprocess.run", side_effect=run):
                         return pin_base(workspace, branch, observe=observe)
 
@@ -610,7 +633,7 @@ class PublicationTest(PublicationFixture):
             with self.subTest(already_closed=closed):
                 self.reset_fixture()
                 questions = iter((None, "Which sort order should the repair keep?"))
-                paused = self.walk(reviews=["changes"], ask=lambda: next(questions))
+                paused = self.walk(reviews=["changes"], ask=lambda *, questions=questions: next(questions))
                 self.assertEqual(paused["stop"], "needs_human")
                 parent = self.remote_head()
                 person = self.git("commit-tree", f"{parent}^{{tree}}", "-p", parent, "-m", "A person's fix")
@@ -674,7 +697,7 @@ class PublicationTest(PublicationFixture):
             with self.subTest(name):
                 self.reset_fixture()
                 edits, claims, repairs = iter((edit, self.edit)), iter((claim, None)), []
-                def build(model, state, instruction):
+                def build(model, state, instruction, *, claims=claims, edits=edits, repairs=repairs):
                     plan = state["dispatch_plan"]
                     repairs.append((plan.get("repair"), resume_id(plan)))
                     return self.answer(next(edits), next(claims))
@@ -694,7 +717,8 @@ class PublicationTest(PublicationFixture):
             (self.checkout / "draft.txt").write_text("draft\n")
         def revert():
             (self.checkout / "draft.txt").unlink()
-        nothing = lambda: None
+        def nothing():
+            return None
         repaired = "no_change: a repair cannot report no_change."
         for name, edits, claims, reviews, error, published in (
                 ("clean tree without evidence", (nothing, nothing), (None, None), None, "no_change: the tree has no edits.", 0),
@@ -705,7 +729,7 @@ class PublicationTest(PublicationFixture):
             with self.subTest(name):
                 self.reset_fixture()
                 steps, answers = iter(edits), iter(claims)
-                result = self.walk(reviews=reviews, model_edit=lambda model, state, instruction: self.answer(next(steps), next(answers)))
+                result = self.walk(reviews=reviews, model_edit=lambda model, state, instruction, *, answers=answers, steps=steps: self.answer(next(steps), next(answers)))
                 self.assertEqual((result["stop"], result.get("halt")), ("invalid_output", "invalid_output"))
                 self.assertIn(error, result["halt_detail"])
                 self.assertEqual([a["stage"] for a in result["attempts"]].count("implement"), len(edits))
@@ -739,7 +763,7 @@ class PublicationTest(PublicationFixture):
             with self.subTest(kind=kind):
                 self.reset_fixture()
 
-                def edit():
+                def edit(*, kind=kind):
                     if kind == "empty":
                         self.git("commit", "--allow-empty", "-m", "Out-of-band commit")
                     else:
@@ -783,7 +807,7 @@ class PublicationTest(PublicationFixture):
                     self.git("add", "-f", "evidence/README.md")
                     self.git("commit", "-m", "Old scratch")
                     self.git("push", "origin", "main")
-                def edit():
+                def edit(*, mode=mode):
                     self.edit()
                     for name in paths:
                         path = self.checkout / "evidence" / name
@@ -1036,7 +1060,7 @@ class PublicationTest(PublicationFixture):
                 real = LiveForge.pull_request_for
                 remaining = iter(readings)
 
-                def view(forge, repo, branch):
+                def view(forge, repo, branch, *, real=real, remaining=remaining):
                     if not self.created:
                         return real(forge, repo, branch)
                     reading = next(remaining, "confirmed")
@@ -1062,7 +1086,7 @@ class PublicationTest(PublicationFixture):
                 self.reset_fixture()
                 remaining = iter(failures)
 
-                def run(command, **kwargs):
+                def run(command, *, remaining=remaining, **kwargs):
                     if command[:2] == ["git", "ls-remote"] and "--get-url" not in command and (status := next(remaining, None)):
                         return subprocess.CompletedProcess(command, 128, b"", f"fatal: HTTP {status}".encode())
                     return self.subprocess(command, **kwargs)
@@ -1085,7 +1109,7 @@ class PublicationTest(PublicationFixture):
             with self.subTest(window=label):
                 self.reset_fixture()
                 original = getattr(owner, operation)
-                def crash(*args, **kwargs):
+                def crash(*args, completed=completed, label=label, original=original, **kwargs):
                     if completed:
                         original(*args, **kwargs)
                     raise SystemExit(label)
@@ -1093,7 +1117,7 @@ class PublicationTest(PublicationFixture):
                     self.walk(self.edit if worker_done else self.no_worker)
                 head = self.git("rev-parse", "HEAD")
                 original_git = LiveWorkspace._git
-                def resume_git(workspace, *args, **kwargs):
+                def resume_git(workspace, *args, completed=completed, operation=operation, original_git=original_git, **kwargs):
                     if operation == "commit" and completed:
                         self.assertNotEqual(args[0], "commit", "duplicate commit")
                     if operation in ("push", "open_pull_request"):
@@ -1127,7 +1151,7 @@ class PublicationTest(PublicationFixture):
             with self.subTest(case=case):
                 self.reset_fixture(check=check)
                 rounds = []
-                def edit():
+                def edit(*, rounds=rounds):
                     rounds.append(1)
                     (self.checkout / "draft.txt").write_text(f"draft {len(rounds)}\n")
                 result = self.walk(edit)
@@ -1202,6 +1226,7 @@ class PublicationTest(PublicationFixture):
 
     def test_im24_ready_checks_saved_publication_model_before_any_write(self):
         from langgraph.checkpoint.sqlite import SqliteSaver
+
         from foreman.delivery import shape, stage_update
         from foreman.state import checkpoint_serializer
 
@@ -1242,7 +1267,7 @@ class PublicationTest(PublicationFixture):
             with self.subTest(reply=reply):
                 self.reset_fixture()
                 questions = iter(("Should archived items be listed?", None))
-                paused = self.walk(ask=lambda: next(questions))
+                paused = self.walk(ask=lambda *, questions=questions: next(questions))
                 self.assertEqual(paused["stop"], "needs_human")
                 self.assertIn("Should archived items be listed?", paused["halt_detail"])
                 self.assertEqual((self.checkout / "items.txt").read_text(), "one\n")
@@ -1250,7 +1275,7 @@ class PublicationTest(PublicationFixture):
                 marker = re.search(r"foreman answer [0-9a-f-]{71}", paused["halt_detail"])
                 assert marker is not None
                 self.comments.append(f"{marker[0]}\n{reply}")
-                result = self.walk(self.edit, answer=reply, ask=lambda: next(questions))
+                result = self.walk(self.edit, answer=reply, ask=lambda *, questions=questions: next(questions))
                 implements = [a for a in result["attempts"] if a["stage"] == "implement"]
                 if reply == "cancel":
                     self.assertEqual(result["stop"], "cancelled")
@@ -1268,13 +1293,15 @@ class PublicationTest(PublicationFixture):
         from foreman.workspace import WorktreeInspectionFailed
         windows = (("commit", LiveWorkspace, "commit"), ("push", LiveWorkspace, "push"), ("create", LiveForge, "open_pull_request"))
         effects_by_window = {"commit": ["commit"], "push": ["commit", "push"], "create": ["commit", "push", "create"]}
-        for window, owner, operation in windows:
+        for window, _, _ in windows:
             for observation in ("matching", "mismatched", "unreadable"):
                 with self.subTest(window=window, observation=observation):
                     self.reset_fixture()
                     effects, crash = [], [window]
                     for name, cls, method in windows:
-                        def record(*args, _name=name, _original=getattr(cls, method), **kwargs):
+                        original = getattr(cls, method)
+
+                        def record(*args, _name=name, _original=original, crash=crash, effects=effects, **kwargs):
                             result = _original(*args, **kwargs)
                             effects.append(_name)
                             if _name in crash:
@@ -1329,7 +1356,7 @@ class PublicationTest(PublicationFixture):
             with self.subTest(phase=phase):
                 self.reset_fixture()
                 lock = self.checkout / ".git/index.lock"
-                def edit_with_lock():
+                def edit_with_lock(*, lock=lock):
                     self.edit()
                     lock.touch()
                 if before_worker:
@@ -1386,7 +1413,7 @@ class PublicationTest(PublicationFixture):
                 # rechecks branch and parent. The resumed process builds a container again, and edit builds it before
                 # the builder's call, so a setup that now fails stops env_unavailable there.
                 accepted = change in {"unchanged", "cleared"}
-                def finish():
+                def finish(*, change=change):
                     if change == "unchanged":
                         self.assertEqual((self.checkout / "items.txt").read_text(), "partial\n")
                     self.edit()
@@ -1514,7 +1541,7 @@ class PublicationTest(PublicationFixture):
                 self.reset_fixture()
                 calls = []
 
-                def edit():
+                def edit(*, calls=calls):
                     calls.append(LiveWorkspace(self.checkout).inspect().branch)
                     self.edit()
                 with self.moving_check(move, exit_code=1):
@@ -1584,7 +1611,7 @@ class PublicationTest(PublicationFixture):
                 hook.write_text("#!/bin/sh\necho 'synthetic rejection' >&2\nexit 1\n")
                 hook.chmod(0o755)
                 original = self.subprocess
-                def remote(command, **kwargs):
+                def remote(command, *, case=case, original=original, **kwargs):
                     if case == "missing remote" and command[:3] == ["git", "remote", "get-url"]:
                         return subprocess.CompletedProcess(command, 128, b"", b"origin is missing")
                     if case == "wrong push URL" and command[:3] == ["git", "remote", "get-url"] and "--push" in command:
@@ -1706,13 +1733,14 @@ class PublicationTest(PublicationFixture):
             thread.join()
 
     def test_synthetic_token_never_reaches_publication_writes(self):
+        import re
         from contextlib import redirect_stdout
         from io import StringIO
+
         from foreman.cli import _print_run
-        from foreman.runner import RunPresentation
         from foreman.delivery import run_delivery
         from foreman.github import pull_request_payload
-        import re
+        from foreman.runner import RunPresentation
         synthetic = "ghp_SECRETtoken123"
         for mode in ("dry", "live"):
             with self.subTest(mode=mode):
@@ -1845,7 +1873,7 @@ class BaseMergeRecoveryTest(BaseMergeFixture):
                 edit, seen = self.builder({"items.txt": "main\n", "notes.txt": "main\n"}, self.resolve)
                 original = LiveWorkspace.commit
 
-                def landed(workspace, message):
+                def landed(workspace, message, *, original=original):
                     merging = self.merging()
                     original(workspace, message)
                     if merging:
@@ -1860,7 +1888,7 @@ class BaseMergeRecoveryTest(BaseMergeFixture):
                 commits = []
                 original_git = LiveWorkspace._git
 
-                def resume_git(workspace, *args, **kwargs):
+                def resume_git(workspace, *args, commits=commits, original_git=original_git, **kwargs):
                     if args[0] == "commit":
                         commits.append(args)
                     return original_git(workspace, *args, **kwargs)

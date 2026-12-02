@@ -1,10 +1,5 @@
-import tests
-
-from foreman.state import ReviewState, PlanState, ChecksState, RunState, StartSettings, SCHEMA_VERSION
-from foreman.dry_run import DryRun, ScriptHandler, SCRIPTED_USAGE
 
 import json
-import unittest
 from dataclasses import replace
 from functools import partial
 from itertools import product
@@ -14,14 +9,30 @@ from pydantic import ValidationError
 
 from foreman.adapters import Outcome
 from foreman.config import ModelSpec, NodeConfig, load_config
-from foreman.delivery import LiveRun, DEFAULT_TOKEN_CAP, compile_delivery, run_delivery
+from foreman.delivery import DEFAULT_TOKEN_CAP, LiveRun, compile_delivery, run_delivery
+from foreman.dry_run import SCRIPTED_USAGE, DryRun, ScriptHandler
 from foreman.github import ForgeError, render_slice_body
 from foreman.runner import checkpoint_state, run_live_delivery
-from foreman.stage_output import load_stored_slice as _load_slice
-from foreman.stage_output import CandidateSlice, SliceProvenance, SpecAuthor, SpecCandidate, StoredSlice, SpecOutput
-from skill_fixture import skill_fixture
 from foreman.skill_rules import git
-
+from foreman.stage_output import (
+    CandidateSlice,
+    SliceProvenance,
+    SpecAuthor,
+    SpecCandidate,
+    SpecOutput,
+    StoredSlice,
+)
+from foreman.stage_output import load_stored_slice as _load_slice
+from foreman.state import (
+    SCHEMA_VERSION,
+    ChecksState,
+    PlanState,
+    ReviewState,
+    RunState,
+    StartSettings,
+)
+from skill_fixture import skill_fixture
+from tests import unittest
 
 SLICE = {
     "title": "Save", "kind": "feature", "criteria": [{"text": "Reject duplicate IDs", "proof": {"kind": "test"}}], "non_goals": [], "removed_tests": [], "stateful": True,
@@ -154,11 +165,12 @@ class CandidateTests(unittest.TestCase):
                     self.assertTrue(comments[0].startswith(f"{chart}\n\n"))
 
     def test_grounded_question_contract_and_checkpoint(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
         from foreman.dispatch import InvalidOutput
         from foreman.stages import Acceptance, accept_spec
         from foreman.workspace import LiveWorkspace
-        from tempfile import TemporaryDirectory
-        from pathlib import Path
 
         question = {"question": "Which policy?", "why_code_unanswered": "Code describes mechanics only.",
                     "checked_paths": ["policy.py"]}
@@ -269,7 +281,7 @@ class CandidateTests(unittest.TestCase):
                 nodes = {**config.nodes, stage: NodeConfig("coordinator", tuple(map(ModelSpec.parse, ("gpt-test", "claude-test"))))}
                 script = ScriptHandler(triage="plan", slices=[WORKER_SLICE])
 
-                def handler(node, model, state, instruction):
+                def handler(node, model, state, instruction, *, script=script, stage=stage):
                     if node == stage and model.name == "gpt-test":
                         return Outcome("quota", usage=SCRIPTED_USAGE)
                     return script(node, model, state, instruction)
@@ -303,7 +315,7 @@ class CandidateTests(unittest.TestCase):
                 script = ScriptHandler(triage="plan", slices=[{**WORKER_SLICE, field: []}])
                 nodes, rejections = [], []
 
-                def handler(node, model, state, instruction):
+                def handler(node, model, state, instruction, *, nodes=nodes, rejections=rejections, script=script):
                     nodes.append(node)
                     if node == "spec" and (rejection := state["plan"].spec_rejection):
                         rejections.append(rejection)
@@ -359,9 +371,10 @@ class CandidateTests(unittest.TestCase):
     def cited_run(self, assumptions, criteria):
         """A synthetic app run whose plan relies on a route of its related engine, pinned in a real checkout. It returns the
         nodes called, the rejections validate sent back and the result after a clean redraft."""
-        from tempfile import TemporaryDirectory
         from pathlib import Path
+        from tempfile import TemporaryDirectory
         from unittest.mock import patch
+
         from foreman.dry_run import DRY_CONTRACT
         from foreman.workspace import RelatedCheckout
 
@@ -404,9 +417,10 @@ class CandidateTests(unittest.TestCase):
 
     def test_a_child_carries_its_parent_plans_assumptions_and_validate_checks_them(self):
         """A child issue's slice carries the plan's assumptions. Its own run checks them and hands them on."""
-        from tempfile import TemporaryDirectory
         from pathlib import Path
+        from tempfile import TemporaryDirectory
         from unittest.mock import patch
+
         from foreman.dry_run import DRY_CONTRACT
         from foreman.workspace import RelatedCheckout
 

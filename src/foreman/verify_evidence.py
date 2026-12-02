@@ -1,17 +1,30 @@
 """Bind, publish and hand off exact-head Verify evidence."""
 
-from dataclasses import replace
 import json
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from foreman.container import ContainerUnavailable
 from foreman.contracts import InvalidOutput
-from foreman.github import CommandTimedOut, ForgeError, PublishedPullRequest, owned_comments
+from foreman.github import (
+    CommandTimedOut,
+    ForgeError,
+    PublishedPullRequest,
+    owned_comments,
+)
 from foreman.outcomes import Halt, stopped
 from foreman.redaction import redact
 from foreman.replay_rig import ReplayRig
 from foreman.review_round import history
-from foreman.stage_output import LARGE_PLAN_TRACE, DispatchStage, ReviewOutput, ReviewPass, VerifyState, parse_output, spec_digest
+from foreman.stage_output import (
+    LARGE_PLAN_TRACE,
+    DispatchStage,
+    ReviewOutput,
+    ReviewPass,
+    VerifyState,
+    parse_output,
+    spec_digest,
+)
 from foreman.synthetic_replay import Mode, ReplayReport, SealedReplay
 from foreman.synthetic_trace import CheckedTrace, TraceCheck
 from foreman.workspace import LargePlan, Workspace, WorkspaceError

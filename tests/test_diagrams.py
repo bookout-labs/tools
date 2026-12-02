@@ -1,13 +1,12 @@
+import unittest
 from contextlib import redirect_stderr
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import patch
 
 from foreman.cli import main
 from foreman.delivery import diagram
-
 
 ROOT = Path(__file__).resolve().parents[1]
 

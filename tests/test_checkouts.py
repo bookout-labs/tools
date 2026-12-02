@@ -1,11 +1,11 @@
 """Managed checkouts: one shared clone per repository and one worktree per admitted run, against real Git."""
 
 import os
-from pathlib import Path
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from foreman.stage_output import spec_digest

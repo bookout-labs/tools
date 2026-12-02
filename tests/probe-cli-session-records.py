@@ -9,19 +9,19 @@
 Captures go to tests/fixtures/<cli>/session-record/. A real session's record yields only file names and field names.
 A probe's own session, made from a synthetic prompt, also yields byte counts and token counts. No text is recorded.
 """
-from collections.abc import Generator, Iterator
-from contextlib import contextmanager
-from decimal import Decimal
 import fcntl
 import json
 import os
-from pathlib import Path
 import re
 import signal
 import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
+from decimal import Decimal
+from pathlib import Path
 from uuid import uuid4
 
 from foreman._raw import is_dict, is_list

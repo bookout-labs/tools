@@ -1,10 +1,10 @@
 """Compare a checked trace with observations from a disposable replay rig."""
 
+import os
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Literal, Protocol
-import os
 
 from pydantic import BaseModel, JsonValue, TypeAdapter
 
@@ -147,7 +147,7 @@ def matches(expected: JsonValue, actual: JsonValue) -> bool:
     if isinstance(expected, dict) and isinstance(actual, dict):
         return expected.keys() == actual.keys() and all(matches(value, actual[key]) for key, value in expected.items())
     if isinstance(expected, list) and isinstance(actual, list):
-        return len(expected) == len(actual) and all(matches(left, right) for left, right in zip(expected, actual))
+        return len(expected) == len(actual) and all(matches(left, right) for left, right in zip(expected, actual, strict=True))
     return type(expected) is type(actual) and expected == actual
 
 

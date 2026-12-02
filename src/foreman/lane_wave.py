@@ -1,31 +1,60 @@
 """Select, execute and settle one checkpointed Implement batch."""
 
+import os
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass, replace
 from decimal import Decimal
-import os
 from typing import TypeVar
 
 from langgraph.types import interrupt
 
 from foreman.budget import budget_stop, claude_spend, work_tokens
 from foreman.config import ModelSpec
-from foreman.dispatch import DispatchQuote, DispatchResult, DispatchRun, DispatchState, DispatchUpdate
+from foreman.dispatch import (
+    DispatchQuote,
+    DispatchResult,
+    DispatchRun,
+    DispatchState,
+    DispatchUpdate,
+)
 from foreman.dispatch_outcome import settle
-from foreman.lane_questions import lane_questions, latest_replies, revisions, save_replies
+from foreman.lane_questions import (
+    lane_questions,
+    latest_replies,
+    revisions,
+    save_replies,
+)
 from foreman.lanes import BuildLane, LanePlan
 from foreman.outcomes import RESUMABLE_HALTS, Halt, stopped
-from foreman.stage_output import AttemptRecord, DispatchContinuation, DispatchStage, GateReply, HumanPrompt, spec_digest
-from foreman.state import DeliveryState, DeliveryUpdate, LaneBuild, LaneCall, LaneCursor, LaneHalt, LaneTurn, StartSettings, TraceCursor, TraceTurn
 from foreman.report import no_rewrite
 from foreman.slices import only
+from foreman.stage_output import (
+    AttemptRecord,
+    DispatchContinuation,
+    DispatchStage,
+    GateReply,
+    HumanPrompt,
+    spec_digest,
+)
+from foreman.state import (
+    DeliveryState,
+    DeliveryUpdate,
+    LaneBuild,
+    LaneCall,
+    LaneCursor,
+    LaneHalt,
+    LaneTurn,
+    StartSettings,
+    TraceCursor,
+    TraceTurn,
+)
 from foreman.steps import StageRun, cancel, human_stop
 from foreman.synthetic_trace import trace_dispatch
-from foreman.workspace import ContainerUnavailable, WorkspaceError
 from foreman.usd import BudgetUsd, usd_text
 from foreman.worker import WorkerResult
+from foreman.workspace import ContainerUnavailable, WorkspaceError
 
 
 @dataclass(frozen=True)

@@ -1,17 +1,21 @@
-import tests
 
-from contextlib import redirect_stderr, redirect_stdout
-from io import StringIO
 import os
-from pathlib import Path
-import subprocess
 import socket
+import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
 from unittest.mock import patch
 
-from foreman.credentials import CredentialFailure, command_environment, GIT_AUTH, validate_remote
-from foreman.worker_auth import environment, git_command, main, REPO, validate_config
+from foreman.credentials import (
+    GIT_AUTH,
+    CredentialFailure,
+    command_environment,
+    validate_remote,
+)
+from foreman.worker_auth import REPO, environment, git_command, main, validate_config
 from tests.test_credentials import CredentialFixture
 
 
@@ -139,7 +143,7 @@ class WorkerTest(unittest.TestCase):
                     root = Path(directory).resolve()
                     real_run = subprocess.run
 
-                    def git(*args):
+                    def git(*args, real_run=real_run, root=root):
                         return real_run(['git', *args], cwd=root, check=True, capture_output=True, text=True)
 
                     git('init')
@@ -156,7 +160,7 @@ class WorkerTest(unittest.TestCase):
                         rejected = 'extensions.worktreeconfig'
                         config = root / '.git' / 'config.worktree'
 
-                    def run(command, **kwargs):
+                    def run(command, *, real_run=real_run, root=root, **kwargs):
                         self.assertEqual(command[:2], ['git', 'config'])
                         self.assertNotIn('GH_TOKEN', kwargs['env'])
                         return real_run(command, cwd=root, **kwargs)
@@ -201,7 +205,7 @@ class WorkerTest(unittest.TestCase):
                 git('remote', 'set-url', 'origin', good + suffix, cwd=root / 'clone')
                 for checkout in [root / 'clone', root / 'linked']:
                     with self.subTest(checkout=checkout, suffix=suffix):
-                        def run(command, **kwargs):
+                        def run(command, *, checkout=checkout, **kwargs):
                             kwargs.setdefault('cwd', checkout)
                             return real_run(command, **kwargs)
 
@@ -295,7 +299,7 @@ class WorkerTest(unittest.TestCase):
                     git('config', '--file', str(config), 'http.https://github.com/.proxy',
                         f'http://127.0.0.1:{listener.getsockname()[1]}')
 
-                def run(command, **kwargs):
+                def run(command, *, worker=worker, **kwargs):
                     return real_run(command, cwd=worker, **kwargs)
 
                 with patch('foreman.worker_auth.validate_config'), \
@@ -331,10 +335,10 @@ class WorkerTest(unittest.TestCase):
                     with self.assertRaises(CredentialFailure):
                         validate_remote(REPO, Path(directory))
             git('remote', 'set-url', 'origin', good)
-            git('config', f'url.https://example.invalid/.pushInsteadOf', 'https://github.com/')
+            git('config', 'url.https://example.invalid/.pushInsteadOf', 'https://github.com/')
             with self.assertRaises(CredentialFailure):
                 validate_remote(REPO, Path(directory))
-            git('config', '--unset-all', f'url.https://example.invalid/.pushInsteadOf')
+            git('config', '--unset-all', 'url.https://example.invalid/.pushInsteadOf')
             git('remote', 'set-url', '--add', '--push', 'origin', good)
             git('remote', 'set-url', '--add', '--push', 'origin', good + '-other')
             with self.assertRaises(CredentialFailure):

@@ -1,17 +1,14 @@
 """Drive the registered graph with a local repository and a scripted worker."""
 
-import tests  # noqa: F401
-
-from collections.abc import Mapping
 import json
 import os
-from pathlib import Path
 import shlex
 import subprocess
 import sys
+from collections.abc import Mapping
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from textwrap import dedent
-import unittest
 from unittest.mock import patch
 
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -23,7 +20,7 @@ from foreman.graphs.bug_repro import command
 from foreman.graphs.runtime import Invocation, SharedResult
 from foreman.stage_output import load_stored_slice
 from foreman.workspace import LiveWorkspace
-
+from tests import unittest
 
 REPORT = "The cart shows the same item twice."
 TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"

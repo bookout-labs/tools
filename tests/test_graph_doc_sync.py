@@ -1,12 +1,12 @@
+import json
+import unittest
 from base64 import b64encode
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime
 from io import StringIO
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from textwrap import wrap
-import unittest
 from unittest.mock import patch
 
 import httpx
@@ -19,7 +19,6 @@ from foreman.graphs import load_graph
 from foreman.graphs.doc_sync import DocSyncCommand, LiveDocSyncForge, Snapshot, command
 from foreman.graphs.runtime import Invocation, SharedResult
 from foreman.worker import run_worker_command
-
 
 REPO = "Example/Engine"
 SYSTEM = "docs/system.md"

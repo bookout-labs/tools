@@ -2,10 +2,9 @@
 
 import json
 import os
-from pathlib import Path
 import subprocess
+from pathlib import Path
 from tempfile import TemporaryDirectory
-
 
 fixtures = Path(__file__).with_name("fixtures") / "git"
 os.environ.update({

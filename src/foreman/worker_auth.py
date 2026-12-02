@@ -6,8 +6,16 @@ import re
 import subprocess
 import sys
 
-from foreman.credentials import (COMMAND_TIMEOUT, CredentialFailure, UNAVAILABLE, command_environment,
-                                 credentials, git_auth, normalize_remote_url, validate_remote)
+from foreman.credentials import (
+    COMMAND_TIMEOUT,
+    UNAVAILABLE,
+    CredentialFailure,
+    command_environment,
+    credentials,
+    git_auth,
+    normalize_remote_url,
+    validate_remote,
+)
 from foreman.redaction import redact
 
 REPO = "bookout-labs/tools"
@@ -41,7 +49,7 @@ def validate_config(url: str) -> None:
     if config.returncode:
         raise CredentialFailure("Cannot inspect repository Git config.")
     entries = config.stdout.split("\0")
-    for scope, entry in zip(entries[::2], entries[1::2]):
+    for scope, entry in zip(entries[::2], entries[1::2], strict=False):
         key, _, value = entry.partition("\n")
         if scope in {"local", "worktree"} and not (
                 re.fullmatch(r"core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode)"

@@ -4,12 +4,12 @@ A real attempt container mounts the checkout at the same path, so a command sees
 what Workspace asked of it, so a test can read which containers were built, where setup ran and what was stopped.
 """
 
+import os
+import subprocess
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future
 from dataclasses import dataclass, field
-import os
 from pathlib import Path
-import subprocess
 
 from foreman.container import CheckLog, ContainerSpec, TimedOut
 

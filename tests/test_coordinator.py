@@ -1,25 +1,24 @@
 """Coordinator startup delivers the installed role to an interactive session."""
 
-import tests
 
-from configparser import ConfigParser
-from contextlib import redirect_stderr, redirect_stdout
-from importlib.resources import files
-from io import StringIO
 import json
 import os
-from pathlib import Path
 import select
 import shutil
 import signal
 import subprocess
 import sys
+from configparser import ConfigParser
+from contextlib import redirect_stderr, redirect_stdout
+from importlib.resources import files
+from io import StringIO
+from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
 from foreman.cli import main
+from tests import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 

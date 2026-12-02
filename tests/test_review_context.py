@@ -1,19 +1,22 @@
-import tests
 
-from dataclasses import FrozenInstanceError, replace
-from pathlib import Path
 import shlex
 import subprocess
+from dataclasses import FrozenInstanceError, replace
+from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
-
 from unittest.mock import patch
 
 from foreman.dry_run import DryRun, ScriptHandler
 from foreman.github import LinkedIssue
-from foreman.review_context import ReviewContext, ReviewSide, SCRIPTED_REVIEW_CONTEXT
+from foreman.review_context import SCRIPTED_REVIEW_CONTEXT, ReviewContext, ReviewSide
 from foreman.review_round import PASS_LABELS, history
-from foreman.workspace import LiveWorkspace, WorktreeInspectionFailed, changed_paths, line_counts
+from foreman.workspace import (
+    LiveWorkspace,
+    WorktreeInspectionFailed,
+    changed_paths,
+    line_counts,
+)
+from tests import unittest
 
 
 class ChangedPathsTest(unittest.TestCase):
@@ -266,7 +269,7 @@ class WorkspaceReviewContextTest(unittest.TestCase):
         large = self.commit()
         self.git("push", "origin", "main", "large")
         scopes = [self.workspace.review_scope(base, small), self.workspace.review_scope(large_base, large)]
-        for scope, (old, new) in zip(scopes, ((base, small), (large_base, large))):
+        for scope, (old, new) in zip(scopes, ((base, small), (large_base, large)), strict=True):
             diff, = scope.commands
             executable, path = shlex.split(diff)
             self.assertEqual(executable, "cat")

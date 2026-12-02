@@ -1,20 +1,24 @@
-import tests
-
-from github_transport_fixture import patch_github
 
 import json
-from pathlib import Path
 import subprocess
-import unittest
-from unittest.mock import call, patch
+from pathlib import Path
+from unittest.mock import patch
 
+from foreman.github import (
+    CommandFailed,
+    ForgeError,
+    LinkedIssue,
+    LiveForge,
+    MergeNotArmed,
+    ReviewComment,
+    ReviewMoved,
+    VariablesUnreadable,
+)
 from foreman.redaction import redact
 from foreman.stage_output import spec_digest
-from foreman.github import (
-    CommandFailed, CommandTimedOut, ForgeError, LinkedIssue, LiveForge, VariablesUnreadable, MergeNotArmed, ReviewComment, ReviewMoved,
-)
+from github_transport_fixture import patch_github
 from test_runner import FakeGitHub
-
+from tests import unittest
 
 HEAD = "a" * 40
 BASE = "b" * 40

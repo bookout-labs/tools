@@ -5,8 +5,15 @@ from typing import get_args
 from pydantic import Field
 
 from foreman.contracts import InvalidOutput
-from foreman.stage_output import (Contract, Finding, ReviewOutput, ReviewPass, ReviewSelection, SettledRuling,
-                                  parse_output)
+from foreman.stage_output import (
+    Contract,
+    Finding,
+    ReviewOutput,
+    ReviewPass,
+    ReviewSelection,
+    SettledRuling,
+    parse_output,
+)
 
 PASSES: tuple[ReviewPass, ...] = get_args(ReviewPass)
 PASS_LABELS = {review_pass: f"Answer pass ({review_pass}) only." for review_pass in PASSES}

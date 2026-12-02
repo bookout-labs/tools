@@ -1,28 +1,44 @@
 """Compare recent merges with repository docs and publish a bounded documentation patch."""
 
+import json
 from base64 import b64decode, b64encode
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from difflib import unified_diff
 from functools import partial
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from textwrap import wrap
-from typing import Annotated, NotRequired, Protocol, TypeVar, TypedDict
+from typing import Annotated, NotRequired, Protocol, TypedDict, TypeVar
 from urllib.parse import quote, urlencode
 
+import typing_extensions
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
-from pydantic import AliasPath, AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, PositiveInt, RootModel, ValidationError, with_config
-import typing_extensions
+from pydantic import (
+    AliasPath,
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    PositiveInt,
+    RootModel,
+    ValidationError,
+    with_config,
+)
 
 from foreman.adapters import Outcome
 from foreman.config import load_config
 from foreman.github import ForgeError, GraphQLResponse, LiveForge
 from foreman.github_http import observe_write
-from foreman.graphs.runtime import Invocation, SharedResult, SharedState, open_checkpoint
+from foreman.graphs.runtime import (
+    Invocation,
+    SharedResult,
+    SharedState,
+    open_checkpoint,
+)
 from foreman.redaction import redact
 from foreman.state import state_home
 from foreman.worker import CliWorker
@@ -134,7 +150,7 @@ class LiveDocSyncForge(LiveForge):
         branch = self.default_branch(repo)
         query = urlencode({"base": branch, "state": "closed", "sort": "updated", "direction": "desc", "per_page": 100})
         closed = self._rest(repo, RootModel[list[_Pull]], f"repos/{repo}/pulls?{query}").root
-        since = datetime.now(timezone.utc) - timedelta(days=14)
+        since = datetime.now(UTC) - timedelta(days=14)
         merged = sorted(
             ((pull.merged_at, pull.number, pull) for pull in closed if pull.merged_at and pull.merged_at >= since),
             reverse=True,

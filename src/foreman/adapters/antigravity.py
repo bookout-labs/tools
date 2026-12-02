@@ -1,16 +1,16 @@
 """Run one Antigravity CLI turn inside a Seatbelt sandbox and read its stream-json result."""
 
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field, replace
-from hashlib import sha256
 import json
 import os
-from pathlib import Path
 import platform
 import re
 import shutil
-from subprocess import CompletedProcess
 import sys
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field, replace
+from hashlib import sha256
+from pathlib import Path
+from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 from typing import ClassVar
 
@@ -19,13 +19,13 @@ from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 import foreman
 from foreman._raw import is_dict
 from foreman.adapters import (
+    SESSION_ID_PATTERN,
     Call,
     CapabilityUnavailable,
     NativeUsage,
     NativeUsageTokens,
     Outcome,
     OutcomeKind,
-    SESSION_ID_PATTERN,
     Usage,
     build_outcome,
     less,

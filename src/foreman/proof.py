@@ -1,19 +1,38 @@
 """Plain code for the acceptance test proof and the mutation sample, so implement.py stays a router (target.yaml implement invariants)."""
 
+import json
+import shlex
 from collections.abc import Collection, Mapping, Sequence
 from hashlib import sha256
-import json
 from pathlib import Path
-import shlex
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from typing_extensions import TypedDict
 
-from foreman.check_output import CheckEvidence, CheckOutput, ReportUnreadable, TestCases, TestReport, TestResult, canonical_test_id
+from foreman._raw import is_dict
+from foreman.check_output import (
+    CheckEvidence,
+    CheckOutput,
+    ReportUnreadable,
+    TestCases,
+    TestReport,
+    TestResult,
+    canonical_test_id,
+)
 from foreman.container import ContainerUnavailable, TimedOut, ended
-from foreman.contract import FOREMAN_DIRECTORY, WORKFLOWS_PATH, protected, under_directory
+from foreman.contract import (
+    FOREMAN_DIRECTORY,
+    WORKFLOWS_PATH,
+    protected,
+    under_directory,
+)
 from foreman.slices import batch, through
-from foreman.stage_output import AcceptanceTestsOutput, FindingRecord, SliceRecord, names_mutation
+from foreman.stage_output import (
+    AcceptanceTestsOutput,
+    FindingRecord,
+    SliceRecord,
+    names_mutation,
+)
 from foreman.workspace import InvalidVerifySkill
 
 if TYPE_CHECKING:
@@ -260,12 +279,9 @@ def survived(workspace: "Workspace", state: "DeliveryState", *, output: CheckOut
 def _mutation(text: str) -> MutationRecord | None:
     """One mutation the command printed, or None for any other output line."""
     try:
-        mutation: object = json.loads(text)
+        fields: object = json.loads(text)
     except json.JSONDecodeError:
         return None
-    if not isinstance(mutation, dict):
-        return None
-    fields = cast(dict[object, object], mutation)
-    if not all(key in fields for key in ("line", "id", "result")):
+    if not is_dict(fields) or not all(key in fields for key in ("line", "id", "result")):
         return None
     return {"line": str(fields["line"]), "id": str(fields["id"]), "result": str(fields["result"])}

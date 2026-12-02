@@ -1,26 +1,31 @@
-import tests
 
+import json
 from dataclasses import replace
 from hashlib import sha256
 from itertools import count
-import json
 from pathlib import Path
 from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import get_type_hints
-import unittest
 from unittest.mock import patch
 
 from foreman.delivery import MODEL_STAGES, run_delivery, stage_text
-from foreman.stages import STAGES, Acceptance
-from foreman.state import DeliveryState, PlanState
-from foreman.stage_output import ResearchOutput
-from foreman.skill_rules import SkillMethod, SkillRule, SkillMissing, export_skills, stage_methods
-from skill_fixture import skill_fixture, verify_checkout
 from foreman.dry_run import DryRun, ScriptHandler
+from foreman.skill_rules import (
+    SkillMethod,
+    SkillMissing,
+    SkillRule,
+    export_skills,
+    stage_methods,
+)
+from foreman.stage_output import ResearchOutput
+from foreman.stages import STAGES
+from foreman.state import DeliveryState, PlanState
 from foreman.worker import CliWorker
+from skill_fixture import skill_fixture, verify_checkout
 from test_delivery import EMPTY_SLICE
+from tests import unittest
 
 
 def capture():
@@ -34,7 +39,7 @@ def capture():
             # Keep audit hashes independent of the checkout and scratch paths.
             paths = {str(checkout): "/CHECKOUT", str(Path(scratch_root).resolve()): "/SCRATCH"}
 
-            def stable(text):
+            def stable(text, *, paths=paths):
                 for path, name in paths.items():
                     text = text.replace(path, name)
                 return text.encode()
@@ -43,7 +48,7 @@ def capture():
             script = ScriptHandler(triage=route,
                                    work_kind=kind, reviews=["changes", "approve"])
 
-            def dispatch(node, model, state, instruction):
+            def dispatch(node, model, state, instruction, *, records=records, script=script):
                 response = script(node, model, state, instruction)
 
                 class Adapter:
@@ -110,16 +115,16 @@ class StageDeclarationsTest(unittest.TestCase):
                 seen = []
                 script = ScriptHandler(triage="question" if name == "research" else "plan", slices=[EMPTY_SLICE, {**EMPTY_SLICE, "title": "Second slice", "kind": "protected", "files": [".foreman/contract.yaml"]}])
 
-                def dispatch(stage, model, state, instruction):
+                def dispatch(stage, model, state, instruction, *, name=name, script=script, seen=seen):
                     if stage == name:
                         self.assertTrue(instruction.endswith("\nRow instruction"))
                         seen.append(stage)
                     return script(stage, model, state, instruction)
 
-                def accept(output, context):
+                def accept(output, context, *, row=row):
                     return {**row.accept(output, context), "research": "Row accepted"}
 
-                def prepare(state, workspace, forge):
+                def prepare(state, workspace, forge, *, row=row):
                     return replace(row.prepare(state, workspace, forge), instruction="\nRow instruction")
 
                 with patch.dict(STAGES, {name: replace(row, prepare=prepare, accept=accept)}):
@@ -131,8 +136,6 @@ class StageDeclarationsTest(unittest.TestCase):
                 self.assertEqual(result["attempts"][-1]["stage"], {"research": "research", "spec": "spec_check"}.get(name, "review"))
 
     def test_review_projection_and_citation_context_come_from_row(self):
-        from foreman.adapters import Outcome
-        from foreman.dry_run import SCRIPTED_USAGE
         from foreman.review_context import SCRIPTED_REVIEW_CONTEXT
         from test_delivery import walk
 
@@ -164,8 +167,8 @@ class StageDeclarationsTest(unittest.TestCase):
 
     def test_implement_acceptance_keeps_model_history(self):
         from foreman.delivery import stage_update
-        from foreman.stage_output import ImplementOutput
         from foreman.dry_run import DryRun
+        from foreman.stage_output import ImplementOutput
         from foreman.state import ChecksState, ReviewState, RunState
         from foreman.workspace import WorkState
 
@@ -205,6 +208,7 @@ class StageDeclarationsTest(unittest.TestCase):
 
     def test_implement_output_reports_no_change_or_asks_not_both(self):
         from pydantic import ValidationError
+
         from foreman.stage_output import ImplementOutput
 
         with self.assertRaisesRegex(ValidationError, "at most one of human_question and no_change"):

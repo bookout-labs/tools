@@ -1,19 +1,19 @@
 """Verifier diagnostics and JUnit evidence from a repository check."""
 
-from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
 import json
 import os
-from pathlib import Path
 import re
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
-from typing_extensions import TypedDict
 from xml.etree import ElementTree
 
+from typing_extensions import TypedDict
+
+from foreman.container import CheckLog, TimedOut
 from foreman.credentials import credentials
 from foreman.redaction import PrivateKeyBlock, redact
-from foreman.container import CheckLog, TimedOut
-
 
 _ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]*[@-~])")
 _MARKER = "[... output omitted ...]\n"

@@ -1,9 +1,14 @@
-import tests
 
-import unittest
 from unittest.mock import patch
 
-from foreman.config import DEFAULT_PATH, ConfigError, load_config, order_for, parse_config
+from foreman.config import (
+    DEFAULT_PATH,
+    ConfigError,
+    load_config,
+    order_for,
+    parse_config,
+)
+from tests import unittest
 
 
 def policy():

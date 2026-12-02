@@ -1,13 +1,12 @@
-from dataclasses import replace
 import json
 import os
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
 import httpx
 
 from foreman.otel import AttemptSpan, ExportResult, export_attempt_span
-
 
 ENDPOINT = "https://collector.example"
 SECRET = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"

@@ -1,19 +1,27 @@
+import json
+import os
+import pwd
 from collections.abc import Mapping
 from dataclasses import replace
 from math import isclose
 from pathlib import Path
-import json
-import os
-import pwd
 from subprocess import CompletedProcess
 from typing import ClassVar, Literal
 
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from typing_extensions import override
 
-from foreman.adapters import Call, CapabilityUnavailable, NativeAdapter, NativeEnvelope, NativeUsageTokens, Outcome, OutcomeKind, build_outcome
+from foreman.adapters import (
+    Call,
+    CapabilityUnavailable,
+    NativeAdapter,
+    NativeEnvelope,
+    NativeUsageTokens,
+    Outcome,
+    OutcomeKind,
+    build_outcome,
+)
 from foreman.usd import CostUsd, usd_text
-
 
 QUOTA_ERRORS = {"usage_limit_reached", "model_requires_usage_credits"}
 # Foreman's exec tool as Claude Code names it: the MCP server "foreman" and its one tool.

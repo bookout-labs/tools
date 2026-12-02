@@ -1,12 +1,11 @@
-import tests
 
-from pathlib import Path
 import subprocess
+from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 
 from foreman.workspace import LiveWorkspace
 from test_runner import BRANCH
+from tests import unittest
 
 
 class InspectionAttributesTest(unittest.TestCase):

@@ -1,23 +1,21 @@
-import tests
 
-from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import socket
 import socketserver
 import struct
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Thread
 from types import SimpleNamespace
-import unittest
 from unittest.mock import patch
 
 import httpx
 
 from foreman.github import BOT_LOGIN, LiveForge
-from foreman.github_http import CommandFailed, CommandTimedOut
+from foreman.github_http import CommandFailed
 from foreman.state import RunState
 from foreman.steps.research import post
-
+from tests import unittest
 
 REPO = "Example/Engine"
 

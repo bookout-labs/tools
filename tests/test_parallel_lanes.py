@@ -1,17 +1,16 @@
 """Checkpointed lane execution and its exact parent publication."""
 
-import tests
 
-from dataclasses import replace
-from contextlib import contextmanager
 import hmac
 import json
 import os
-from pathlib import Path
 import re
 import sqlite3
 import subprocess
 import sys
+from contextlib import contextmanager
+from dataclasses import replace
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier, Event, get_ident
 from unittest import TestCase
@@ -24,9 +23,10 @@ import test_lane_workspace
 from foreman.accept import Accepted
 from foreman.adapters import Outcome
 from foreman.budget import budget_stop, reservation_with_known_charges
+from foreman.config import load_config
 from foreman.delivery import LiveRun, compile_delivery
 from foreman.dispatch import DispatchRun
-from foreman.dry_run import DryRun, SCRIPTED_USAGE, ScriptHandler
+from foreman.dry_run import SCRIPTED_USAGE, DryRun, ScriptHandler
 from foreman.lane_steps import lane_steps
 from foreman.lane_wave import LaneSteps, prepare_wave, resume_lane_build, run_wave
 from foreman.lane_workspace import LaneWorkspace, NoChangeProof
@@ -35,19 +35,39 @@ from foreman.outcomes import Halt
 from foreman.receiver import receive
 from foreman.replay_rig import ReplayRig
 from foreman.report import run_report
-from foreman.runner import CheckpointRuns, IssueLocked, _reported_heads, calls_under_way, issue_lock, run_live_delivery, saved_run
+from foreman.runner import (
+    CheckpointRuns,
+    IssueLocked,
+    _reported_heads,
+    calls_under_way,
+    issue_lock,
+    run_live_delivery,
+    saved_run,
+)
 from foreman.skill_rules import SkillMissing
-from foreman.config import load_config
-from foreman.stage_output import ImplementOutput, LARGE_PLAN_TRACE, spec_digest
-from foreman.state import (SCHEMA_VERSION, ChecksState, DeliveryState, LaneBuild, LaneCursor, LaneHalt, LaneNext, PlanState, ReviewState, RunState,
-                           StartSettings, TraceCursor, WorkState, checkpoint_serializer)
+from foreman.stage_output import LARGE_PLAN_TRACE, ImplementOutput, spec_digest
+from foreman.state import (
+    SCHEMA_VERSION,
+    ChecksState,
+    DeliveryState,
+    LaneBuild,
+    LaneCursor,
+    LaneHalt,
+    LaneNext,
+    PlanState,
+    ReviewState,
+    RunState,
+    StartSettings,
+    TraceCursor,
+    WorkState,
+    checkpoint_serializer,
+)
 from foreman.steps import StageRun
 from foreman.worker import AttemptJournal, WorkerResult, worker_lock
 from foreman.workspace import ContainerUnavailable, LiveWorkspace, WorkspaceError
 from publication_fixture import VERIFY_SKILL_PATH
 from test_runner import FakeGitHub, comment
 from tests.skill_fixture import skill_fixture
-
 
 PLAN = LanePlan(tuple(BuildLane(name, (LaneSlice(name, (f"{name}.txt",), number),), ())
                       for number, name in enumerate(("alpha", "beta", "gamma"), 11)),
@@ -233,7 +253,7 @@ class WaveTest(TestCase):
             with self.subTest(renewable=renewable):
                 self.start = self.start.model_copy(update={"max_tokens": 4})
                 self.run = replace(self.run, start=self.start)
-                self.worker = lambda lane, caller: Outcome("ran", {"lane": lane}, usage=used)
+                self.worker = lambda lane, caller, *, used=used: Outcome("ran", {"lane": lane}, usage=used)
                 ready = self.prepare(self.state(beta="commit"))
                 settled = self.execute(ready)
                 [row] = settled["attempts"]

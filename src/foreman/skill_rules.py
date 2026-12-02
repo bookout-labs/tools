@@ -1,11 +1,11 @@
 """Worker methods selected by delivery state."""
 
-from collections.abc import Callable, Sequence
-from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import tarfile
-from typing import Literal, TYPE_CHECKING
+from collections.abc import Callable, Sequence
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict
 

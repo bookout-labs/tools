@@ -1,9 +1,9 @@
 """Open or adopt the parent pull request at the checked head."""
 
+import textwrap
 from collections.abc import Callable
 from html import escape
 from subprocess import TimeoutExpired
-import textwrap
 from typing import TYPE_CHECKING
 
 from foreman.config import family

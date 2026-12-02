@@ -1,12 +1,7 @@
 """Offline command proofs through provisioning, the host's receiver, the saved run and GitHub receipts."""
-import tests
 
-from contextlib import closing, contextmanager, redirect_stdout, redirect_stderr
-from copy import deepcopy
-from fcntl import LOCK_EX, LOCK_UN, flock
 import io
 import os
-from pathlib import Path
 import select
 import signal
 import socket
@@ -17,7 +12,11 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch, Mock
+from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout
+from copy import deepcopy
+from fcntl import LOCK_EX, LOCK_UN, flock
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from watchfiles._rust_notify import RustNotify
@@ -25,13 +24,21 @@ from watchfiles._rust_notify import RustNotify
 from foreman.cli import main
 from foreman.github import BOT_LOGIN, ForgeError, IssueComment, LiveForge
 from foreman.runner import SavedRun, saved_run
+from foreman.smoke_command import (
+    SMOKE_REPO,
+    published_file,
+    receiving,
+    run_end,
+    run_smoke,
+    smoke_command,
+)
+from foreman.smoke_ownership import add_ready as real_add_ready
+from foreman.smoke_ownership import human_session as real_human_session
+from foreman.smoke_ownership import studio_smoke_lock
 from foreman.state import SCHEMA_VERSION
-from foreman.smoke_command import SMOKE_REPO, published_file, receiving, run_end, run_smoke, smoke_command
 from foreman.status import STATUS_MARKER
 from foreman.workspace import lock_file
 from smoke_host import COMMIT, GH_TOKENS, HUMAN, FakeHost, fake_gh, gh_calls
-from foreman.smoke_ownership import add_ready as real_add_ready, human_session as real_human_session
-from foreman.smoke_ownership import studio_smoke_lock
 from tests.test_smoke import passing
 
 REAL_RUN = subprocess.run
@@ -296,7 +303,7 @@ class SmokeCommandTest(unittest.TestCase):
     def test_the_published_pull_request_rejects_an_unexpected_addition_or_wrong_content(self):
         with self.provision() as (root, forge, process, (session, ready, end), credentials, errors):
             for delta, content in ((b'A\0smoke_17.txt\0A\0other\0', b'smoke 17\n'), (b'A\0smoke_17.txt\0', b'wrong\n')):
-                def output(args, **kwargs):
+                def output(args, *, content=content, delta=delta, **kwargs):
                     return delta if args[1:3] == ['diff', '--name-status'] else content if args[1] == 'show' else 'abc'
                 with self.subTest(delta=delta, content=content), \
                         patch('foreman.smoke_command.subprocess.check_output', side_effect=output), redirect_stdout(io.StringIO()) as out:
@@ -371,7 +378,7 @@ class SmokeCommandTest(unittest.TestCase):
         for data, expected in variants:
             with self.subTest(data=data):
                 forge = LiveForge()
-                def read(repo, model, path):
+                def read(repo, model, path, *, data=data):
                     return model.model_validate(data[1 if "/commits/" in path else 2 if "/reviews/" in path else 0])
 
                 with patch.object(forge, "_rest", side_effect=read), patch.object(forge, "bot_identity", return_value={"GIT_AUTHOR_EMAIL": email}):
@@ -569,13 +576,13 @@ class SmokeDeliveryTest(unittest.TestCase):
                     pull_request_attempted = threading.Event()
                     deliver = host.deliver
 
-                    def signal_delivery(event, payload):
+                    def signal_delivery(event, payload, *, deliver=deliver, pull_request_attempted=pull_request_attempted):
                         deliver(event, payload)
                         if event == 'pull_request':
                             pull_request_attempted.set()
 
                     # The fixture attempts the dropped delivery after saving armed.
-                    def watch_after_arm(notify, store, thread, _deadline, commit):
+                    def watch_after_arm(notify, store, thread, _deadline, commit, *, pull_request_attempted=pull_request_attempted):
                         nonlocal started
                         self.assertTrue(pull_request_attempted.wait(60), 'fixture did not attempt the pull_request delivery')
                         started = time.monotonic()
@@ -601,7 +608,7 @@ class SmokeDeliveryTest(unittest.TestCase):
                     # A save between the read's statements leaves the read at the save it began on.
                     listed = SqliteSaver.list
 
-                    def list_then_save(saver, *args, **kwargs):
+                    def list_then_save(saver, *args, host=host, listed=listed, **kwargs):
                         yield from listed(saver, *args, **kwargs)
                         with closing(sqlite3.connect(host.store)) as writer, writer:
                             writer.executescript('DELETE FROM writes; DELETE FROM checkpoints;')

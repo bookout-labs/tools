@@ -1,5 +1,7 @@
 """Run a pinned replay adapter with read-only exports and loopback-only networking."""
 
+import subprocess
+import tarfile
 from collections.abc import Generator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -9,8 +11,6 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from typing import Annotated
 from uuid import uuid4
-import subprocess
-import tarfile
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -19,8 +19,19 @@ from foreman.contract import RelativePath, under_directory, verify_directory
 from foreman.contracts import InvalidOutput, Text
 from foreman.stage_output import spec_digest
 from foreman.synthetic_replay import (
-    Exchange, ExpectedTrace, Mode, Operation, Replacement, ReplayIdentity, ReplayModel, SealedReplay, Values,
-    compare, drawn_replacement, recover, seal,
+    Exchange,
+    ExpectedTrace,
+    Mode,
+    Operation,
+    Replacement,
+    ReplayIdentity,
+    ReplayModel,
+    SealedReplay,
+    Values,
+    compare,
+    drawn_replacement,
+    recover,
+    seal,
 )
 from foreman.workspace import Workspace, WorkspaceError, commit_sha
 

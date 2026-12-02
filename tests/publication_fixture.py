@@ -1,37 +1,37 @@
 """The publication fixture: a real checkout and bare origin with GitHub faked, and the target repository's contract file."""
 
-import tests
 
-from github_transport_fixture import patch_github
-from tests import RUN_ID
-
-from contextlib import ExitStack, closing
-from dataclasses import replace
 import hashlib
 import json
-from pathlib import Path
 import shlex
 import sqlite3
 import subprocess
-from tempfile import TemporaryDirectory
 import unittest
+from contextlib import ExitStack, closing
+from dataclasses import replace
+from itertools import pairwise
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
+
 import yaml
 
+from container_double import HostContainers
 from foreman.adapters import NativeUsage, NativeUsageTokens, Outcome
 from foreman.config import load_config
 from foreman.contract import CONTRACT_PATH
 from foreman.credentials import Subscription
 from foreman.delivery import LiveRun
 from foreman.doctor import EVENTS, GreenChecks
-from foreman.review_round import PASS_LABELS
 from foreman.dry_run import ScriptHandler
 from foreman.github import BOT_LOGIN, RUN_LABELS, LiveForge
 from foreman.redaction import redact
+from foreman.review_round import PASS_LABELS
 from foreman.runner import issue_thread, ready_resumes, run_live_delivery
 from foreman.workspace import LiveWorkspace
-from container_double import HostContainers
+from github_transport_fixture import patch_github
 from skill_fixture import fixture_pin
+from tests import RUN_ID
 
 # What a scripted answer's CLI reported for its conversation, so a later call can resume it (#446 K2).
 TOTALS = NativeUsage(family="claude", aggregation="cli_model_totals", entries={"claude-opus-5-5": NativeUsageTokens(
@@ -40,7 +40,7 @@ TOTALS = NativeUsage(family="claude", aggregation="cli_model_totals", entries={"
 
 def resume_id(plan: object) -> str | None:
     """The id of the session a dispatch plan, saved or validated, resumes."""
-    resume = plan.get("resume") if isinstance(plan, dict) else getattr(plan, "resume")
+    resume = plan.get("resume") if isinstance(plan, dict) else plan.resume
     return resume["id"] if resume else None
 
 
@@ -96,7 +96,7 @@ def contract_text(check="exit 0", *, setup=(), secrets=(), mutation=MUTATION, sa
             f"setup: {json.dumps(list(setup))}\n"
             f"secrets: {json.dumps(list(secrets))}\nstart: {{command: 'true', health: 'true', timeout_seconds: 60}}\n"
             f"production_check: {json.dumps(terms)}\n"
-            f"mutation: {json.dumps({"command": mutation, "sample_cap": sample_cap})}\n{extra}").encode()
+            f"mutation: {json.dumps({'command': mutation, 'sample_cap': sample_cap})}\n{extra}").encode()
 
 
 def slice_body(item):
@@ -225,7 +225,7 @@ class PublicationFixture(unittest.TestCase):
             case ["api", url] if url.startswith("repos/Example/Engine/labels"):
                 response = {}
             case ["issue", "edit"]:
-                for flag, names in zip(command, command[1:]):
+                for flag, names in pairwise(command):
                     if flag == "--remove-label":
                         self.labels = [label for label in self.labels if label not in names.split(",")]
                     elif flag == "--add-label":
