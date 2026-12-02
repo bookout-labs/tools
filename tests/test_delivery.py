@@ -104,11 +104,12 @@ def walk(
     slice=EMPTY_SLICE,
     commands=None,
     checkout=None,
+    repo="DoctorCRE/doctorcre-engine",
 ):
     with skill_fixture(config) as (fixture_config, scratch):
         return run_delivery(
             handler,
-            repo="DoctorCRE/doctorcre-engine",
+            repo=repo,
             request="Add a field",
             contract=contract_text(check, wrapped=False),
             slice=slice,

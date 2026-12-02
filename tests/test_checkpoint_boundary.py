@@ -178,15 +178,31 @@ class CheckpointBoundaryTests(unittest.TestCase):
                     expected.add("human_answers")
                 self.assertEqual(set(state), expected)
                 if node not in {"spec_check", "verify", "review"}:
+                    excluded_fields = {"run": {"model_orders"}}
+                    if node == "implement":
+                        excluded_fields["verify"] = {"evidence_url"}
+                        self.assertNotIn("evidence_url", state["verify"])
                     for name in state:
                         self.assertEqual(
                             state[name],
                             values[name].model_dump(
-                                mode="json",
-                                exclude={"model_orders"} if name == "run" else None,
+                                mode="json", exclude=excluded_fields.get(name)
                             ),
                             name,
                         )
+                elif node == "review":
+                    self.assertEqual(
+                        state["verify"],
+                        values["verify"].model_dump(
+                            mode="json",
+                            include={
+                                "tested_head",
+                                "criteria",
+                                "evidence_url",
+                                "stale",
+                            },
+                        ),
+                    )
 
             model = ModelSpec.parse("gpt-6.1-sol-high")
             for node in STAGES:

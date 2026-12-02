@@ -194,7 +194,9 @@ def prompt_inputs(node: str, state: Mapping[str, object]) -> object:
     include: dict[str, PromptFields | set[str] | bool] | None = None
     exclude: dict[str, PromptFields | set[str] | bool] = {"run": {"model_orders"}}
     run = {"repo", "issue", "request", "workspace", "base_sha"}
-    if node == "spec_check":
+    if node == "implement":
+        exclude["verify"] = {"evidence_url"}
+    elif node == "spec_check":
         # The structured answers retain their question and candidate binding.
         plan = PlanState.model_validate(inputs.get("plan", {}))
         if plan.human_qa:
