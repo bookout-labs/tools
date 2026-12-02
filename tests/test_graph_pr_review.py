@@ -105,7 +105,7 @@ class PrReviewTest(unittest.TestCase):
         for changes in ({"pr": "7"}, {"pr": True}, {"pr": 0}, {"head_sha": "short"},
                         {"base_sha": "g" * 40}, {"checkout": ""}, {"checkout": "root\0dir"},
                         {"author_model": "unrecognized-model"}, {"author_family": "gpt"},
-                        {"author_model": None}, {"author_model": None, "author_family": "gpt-6.2"},
+                        {"author_model": None, "author_family": "gpt-6.2"},
                         {"scanners": "gitleaks"}, {"scanners": ["gitleaks", "gitleaks"]},
                         {"scanners": [True]}, {"scanners": ["osv-scanner"]}, {"scanners": []}, {"publish": True}):
             with self.subTest(changes=changes), self.assertRaises(ValidationError):
@@ -217,6 +217,18 @@ class PrReviewTest(unittest.TestCase):
         self.scanner.assert_called_with(self.checkout, [ScannerName.semgrep, ScannerName.knip])
         self.reviewer.assert_not_called()
         self.forge.post_review.assert_not_called()
+
+    def test_unspecified_author_uses_configured_review_order(self):
+        self.raw.pop("author_model")
+        self.reviewer.side_effect = [Outcome("quota"), Outcome("ran", response())]
+
+        result = self.run_graph()
+
+        self.assertEqual(result.status, "ok")
+        self.assertEqual([call.args[2].name for call in self.reviewer.call_args_list], [CODEX, CLAUDE])
+        evidence = SharedResult.model_validate_json(result.model_dump_json()).evidence
+        self.assertEqual(evidence["reviewer"], CLAUDE)
+        self.assertIsNone(evidence["cross_family"])
 
     def test_other_family_has_priority_and_unavailable_models_can_fall_back(self):
         self.raw.pop("author_model")

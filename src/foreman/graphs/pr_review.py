@@ -60,24 +60,22 @@ class ReviewInput(Contract):
 
     @model_validator(mode="after")
     def validate_review_input(self) -> Self:
-        if (self.author_model is None) == (self.author_family is None):
-            raise ValueError("provide exactly one of author_model or author_family")
-        author = self.author
-        try:
-            provider = family(author)
-        except ConfigError:
-            raise ValueError("unknown author model family") from None
-        if self.author_family is not None and self.author_family != provider:
-            raise ValueError("author_family must be a family name")
+        if self.author_model is not None and self.author_family is not None:
+            raise ValueError("provide at most one of author_model or author_family")
+        if (author := self.author) is not None:
+            try:
+                provider = family(author)
+            except ConfigError:
+                raise ValueError("unknown author model family") from None
+            if self.author_family is not None and self.author_family != provider:
+                raise ValueError("author_family must be a family name")
         if len(set(self.scanners)) != len(self.scanners):
             raise ValueError("scanner names must be unique")
         return self
 
     @property
-    def author(self) -> str:
-        author = self.author_model if self.author_model is not None else self.author_family
-        assert author is not None
-        return author
+    def author(self) -> str | None:
+        return self.author_model if self.author_model is not None else self.author_family
 
     @property
     def revisions(self) -> tuple[str, str]:
@@ -245,8 +243,9 @@ def review(state: _State, runtime: Runtime[_Services]) -> dict[str, object]:
                 "detail": "The full diff and scanner report exceed the 96 KiB reviewer input limit."}
     schema = json.dumps(ReviewReport.model_json_schema())
     attempts: list[SharedAttempt] = []
+    author = services.request.author
     try:
-        models = order_for("review", services.command.config(), {"implement": services.request.author})
+        models = order_for("review", services.command.config(), {"implement": author} if author is not None else {})
         for model in models:
             outcome = services.command.reviewer(services.invocation, services.directory, model, prompt, schema)
             attempts.append({"node": "review", "model": redact(model.name), "outcome": outcome.kind,
@@ -263,7 +262,8 @@ def review(state: _State, runtime: Runtime[_Services]) -> dict[str, object]:
                 for finding in report.findings
             ]
             evidence = {**state["evidence"], "reviewer": redact(model.name),
-                        "cross_family": model.family != family(services.request.author), "findings": findings,
+                        "cross_family": model.family != family(author) if author is not None else None,
+                        "findings": findings,
                         "merge_risk": _scrub(_JSON.validate_python(report.merge_risk.model_dump(mode="json")))}
             return {"evidence": evidence, "attempts": attempts}
     except ValidationError:
