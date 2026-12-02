@@ -1,14 +1,14 @@
+import json
+import os
+import subprocess
+import unittest
 from collections.abc import Mapping
 from contextlib import chdir, redirect_stdout
 from dataclasses import replace
 from difflib import unified_diff
 from io import StringIO
-import json
-import os
 from pathlib import Path
-import subprocess
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import patch
 from uuid import UUID
 
@@ -27,7 +27,6 @@ from foreman.graphs.dep_upgrade import (
 from foreman.graphs.runtime import Invocation, SharedResult
 from foreman.redaction import redact
 from foreman.workspace import LiveWorkspace, push_command
-
 
 REPO = "example/engine"
 URL = "https://example.com/major-release.md"

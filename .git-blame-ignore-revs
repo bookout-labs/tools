@@ -1,1 +1,4 @@
 # Formatting revisions ignored by git blame. Record squash-merged commits from main.
+
+# PR #600: Ruff 0.17.6 repository format (#63 PR 1)
+383d4de1d12ac118c89082d2a5aefb6fb7291921

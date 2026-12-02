@@ -5,10 +5,10 @@ A stdio MCP server the worker's CLI starts: `python -m foreman.exec_tool CONTAIN
 commands are the only ones it runs, as for a reviewer granted its diff command and the contract's check.
 """
 
+import sys
 from collections.abc import Sequence
 from concurrent.futures import Future
 from pathlib import Path
-import sys
 from threading import Condition, Thread
 
 from pydantic import BaseModel, TypeAdapter, ValidationError

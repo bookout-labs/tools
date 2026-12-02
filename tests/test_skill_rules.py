@@ -1,18 +1,16 @@
-import tests
-
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 
 from pydantic import ValidationError
 
-from foreman.stages import STAGES
 from foreman.config import MATT_SKILLS_PIN, PSTACK_PIN
 from foreman.dry_run import DryRun
 from foreman.skill_rules import PACKAGE_SKILLS, SkillRule, export_skills, stage_methods
+from foreman.stages import STAGES
 from foreman.state import PlanState
 from skill_fixture import skill_fixture
+from tests import unittest
 
 
 class SkillRulesTest(unittest.TestCase):

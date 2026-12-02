@@ -1,22 +1,20 @@
-import tests
-from foreman.state import PlanState, ChecksState, RunState
-
-from functools import partial
 import json
 import os
-from pathlib import Path
-from queue import Queue
-import unittest
 import re
 import shlex
-import sys
-from threading import Event
-import tomllib
-from tempfile import TemporaryDirectory
 import subprocess
+import sys
+import tomllib
+from functools import partial
+from pathlib import Path
+from queue import Queue
 from subprocess import CompletedProcess
+from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import Mock, patch
 
+from container_double import HostContainers
+from foreman import exec_tool
 from foreman.adapters import Call, CapabilityUnavailable, ExecRoute, Outcome, Session
 from foreman.adapters.claude import EXEC_TOOL, ClaudeAdapter
 from foreman.adapters.codex import CodexAdapter
@@ -25,18 +23,17 @@ from foreman.config import ModelSpec, NodeConfig, load_config
 from foreman.container import ContainerSpec, Mount, create_arguments
 from foreman.contract import CONTRACT_PATH
 from foreman.delivery import LiveRun, compile_delivery, run_delivery
-from foreman.dry_run import ScriptHandler, SCRIPTED_USAGE
-from foreman import exec_tool
+from foreman.dry_run import SCRIPTED_USAGE, ScriptHandler
 from foreman.skill_rules import PACKAGE_SKILLS, export_skills, git, stage_methods
 from foreman.stages import STAGES
+from foreman.state import ChecksState, PlanState, RunState
 from foreman.worker import CliWorker, git_dirs, git_reads
 from foreman.workspace import LiveWorkspace
-from container_double import HostContainers
+from publication_fixture import TOTALS, contract_text
 from skill_fixture import skill_fixture, verify_checkout
 from test_adapters import codex_events, codex_process, fixture_process
-from publication_fixture import TOTALS, contract_text
 from test_runner import EMPTY_SLICE, FakeGitHub
-
+from tests import unittest
 
 DIFF = "git --no-replace-objects diff --no-color a...b --"
 ROUTE = ExecRoute("container-1", Path("/checkout"), 1800)
@@ -212,7 +209,7 @@ class PermissionsTest(unittest.TestCase):
                         else None,
                     }
 
-                    def run(args, cwd, env):
+                    def run(args, cwd, env, *, expected=expected, stage=stage):
                         entry = next(
                             arg
                             for arg in args
@@ -281,7 +278,7 @@ class PermissionsTest(unittest.TestCase):
                         continue
                     claude = ModelSpec.parse("claude-opus-5-5-high")
 
-                    def run_claude(args, cwd, env):
+                    def run_claude(args, cwd, env, *, roots=roots):
                         self.assertEqual(
                             [
                                 args[i + 1]
@@ -314,7 +311,7 @@ class PermissionsTest(unittest.TestCase):
             (ScriptHandler(), EMPTY_SLICE),
         ):
 
-            def handler(node, model, state, instruction):
+            def handler(node, model, state, instruction, *, script=script):
                 roots[node] = state["dispatch_plan"]["read_roots"]
                 return script(node, model, state, instruction)
 
@@ -384,7 +381,7 @@ class PermissionsTest(unittest.TestCase):
                 calls = []
                 script = ScriptHandler(reviews=["changes", "approve"])
 
-                def runner(args, cwd, env):
+                def runner(args, cwd, env, *, calls=calls):
                     calls.append(
                         (
                             [
@@ -407,7 +404,16 @@ class PermissionsTest(unittest.TestCase):
                     containers=containers,
                 )
 
-                def handler(node, model, state, instruction):
+                def handler(
+                    node,
+                    model,
+                    state,
+                    instruction,
+                    *,
+                    calls=calls,
+                    script=script,
+                    worker=worker,
+                ):
                     if node != "implement":
                         return script(node, model, state, instruction)
                     if model.family == "gpt":
@@ -1053,7 +1059,7 @@ class PermissionsTest(unittest.TestCase):
             for stage in ("implement", "verify", "review", "triage"):
                 for roots in ((), (root / "methods-🦊",)):
 
-                    def run(args, cwd, env):
+                    def run(args, cwd, env, *, roots=roots, stage=stage):
                         options = (
                             args[3:-2]
                             if args[:3] == ["codex", "exec", "resume"]

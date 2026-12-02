@@ -5,30 +5,32 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
+import test_runner
+from foreman.adapters import Outcome
+from foreman.delivery import run_delivery, stage_text
 from foreman.dispatch import InvalidOutput
+from foreman.dry_run import (
+    DRY_CONTRACT,
+    SCRIPTED_SESSION_ID,
+    SCRIPTED_TOTALS,
+    SCRIPTED_USAGE,
+    DryRun,
+    ScriptHandler,
+    scripted_weights,
+)
 from foreman.github import IssueComment
+from foreman.skill_rules import git
 from foreman.spec_check import AcceptedSpecCheck, SpecHistory, SpecRound, accept
 from foreman.stage_output import (
+    InvalidSlicePlan,
     PlanState,
+    Slice,
     SpecAuthor,
     SpecCandidate,
     SpecCheckOutput,
     load_stored_slice,
     parse_output,
 )
-from foreman.delivery import run_delivery, stage_text
-from foreman.adapters import Outcome
-from foreman.dry_run import (
-    DRY_CONTRACT,
-    DryRun,
-    ScriptHandler,
-    SCRIPTED_SESSION_ID,
-    SCRIPTED_TOTALS,
-    SCRIPTED_USAGE,
-    scripted_weights,
-)
-from foreman.skill_rules import git
-from foreman.stage_output import InvalidSlicePlan, Slice
 from foreman.stages import STAGES, clean_slices
 from foreman.state import RunState, StartSettings
 from foreman.steps import StageRun, spec
@@ -42,7 +44,6 @@ from test_spec_candidate import (
     WORKER_SLICE,
     prerequisite_run,
 )
-
 
 FINDING = dict(
     weight={
@@ -299,7 +300,9 @@ class SpecCheckTests(unittest.TestCase):
                 script = ScriptHandler(triage="plan", slices=slices)
                 nodes = []
 
-                def handler(node, model, state, instruction):
+                def handler(
+                    node, model, state, instruction, *, nodes=nodes, script=script
+                ):
                     nodes.append(node)
                     script.spec = f"Draft {nodes.count('spec')}"
                     return script(node, model, state, instruction)
@@ -353,7 +356,16 @@ class SpecCheckTests(unittest.TestCase):
                 script = ScriptHandler(triage="plan", slices=[drafted])
                 nodes = []
 
-                def handler(node, model, state, instruction):
+                def handler(
+                    node,
+                    model,
+                    state,
+                    instruction,
+                    *,
+                    citation=citation,
+                    nodes=nodes,
+                    script=script,
+                ):
                     nodes.append(node)
                     script.spec = f"Draft {nodes.count('spec')}"
                     if node == "spec_check" and nodes.count("spec_check") == 1:
@@ -456,7 +468,17 @@ class SpecCheckTests(unittest.TestCase):
                 pinned_tree(root)
                 script = ScriptHandler(triage="plan")
 
-                def handler(node, model, state, instruction):
+                def handler(
+                    node,
+                    model,
+                    state,
+                    instruction,
+                    *,
+                    exact=exact,
+                    issue=issue,
+                    script=script,
+                    wrong=wrong,
+                ):
                     if node == "spec":
                         self.assertIn("state exactly what it must observe", instruction)
                         plan = PlanState.model_validate(state["plan"])
@@ -554,7 +576,9 @@ class SpecCheckTests(unittest.TestCase):
                 commands = []
                 seen = {}
 
-                def handler(node, model, state, instruction):
+                def handler(
+                    node, model, state, instruction, *, script=script, seen=seen
+                ):
                     if node == "spec":
                         self.assertEqual(state["run"].request, request)
                         self.assertIn(
@@ -1542,12 +1566,10 @@ class LargePlanAdmissionTests(unittest.TestCase):
         self.assertIsNone(newer.answer_in(f"{prompt.answer_marker}\n{expected}"))
 
 
-from test_runner import WakeTest
-
-
-class SpecReadyTest(WakeTest):
+class SpecReadyTest(test_runner.WakeTest):
     def test_ready_after_a_repeated_checker_rejection_returns_to_draft(self):
         from dataclasses import replace
+
         from foreman.config import load_config
         from foreman.contract import CONTRACT_PATH
         from foreman.delivery import LiveRun
@@ -1644,6 +1666,7 @@ class SpecReadyTest(WakeTest):
 
     def test_sc12_ready_at_a_supplied_slice_cap_drafts_with_a_fresh_allowance(self):
         from dataclasses import replace
+
         from foreman.config import load_config
         from foreman.contract import CONTRACT_PATH
         from foreman.delivery import LiveRun

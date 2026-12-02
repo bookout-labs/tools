@@ -6,23 +6,22 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from foreman.review_round import PASS_LABELS
-from foreman.stages import STAGES
 from foreman.config import Config, SkillPin, load_config
 from foreman.delivery import stage_text
 from foreman.dry_run import CLEAR, scripted_weights
+from foreman.review_round import PASS_LABELS
 from foreman.scorers import SCORERS
+from foreman.skill_rules import export_skills, git
 from foreman.spec_check import SpecHistory, accept
 from foreman.stage_output import (
-    PlanState,
     CandidateSlice,
+    PlanState,
     SliceProvenanceRecord,
-    SpecCandidate,
     SpecAuthor,
+    SpecCandidate,
     SpecTarget,
 )
-from foreman.skill_rules import export_skills, git
-
+from foreman.stages import STAGES
 
 AUTHOR = SpecAuthor(stage="spec", model="gpt-author", family="gpt")
 PROVENANCE: SliceProvenanceRecord = {"author": AUTHOR.record(), "revision": "0" * 64}

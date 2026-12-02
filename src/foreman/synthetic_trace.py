@@ -1,8 +1,8 @@
 """Worker contracts for the expected trace derived from an approved drawing."""
 
-from dataclasses import replace
 import json
-from typing import Annotated, Self, TYPE_CHECKING
+from dataclasses import replace
+from typing import TYPE_CHECKING, Annotated, Self
 
 from pydantic import (
     Field,
@@ -15,6 +15,7 @@ from pydantic import (
 from typing_extensions import override
 
 from foreman.contracts import Contract, InvalidOutput, Text
+from foreman.lane_questions import trace_revisions
 from foreman.stage_output import (
     DispatchPlanRecord,
     StageOutput,
@@ -23,7 +24,6 @@ from foreman.stage_output import (
     parse_output,
     spec_digest,
 )
-from foreman.lane_questions import trace_revisions
 from foreman.workspace import LargePlan
 
 if TYPE_CHECKING:

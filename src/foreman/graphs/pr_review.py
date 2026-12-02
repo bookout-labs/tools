@@ -1,8 +1,8 @@
 """Review a pull request at a pinned revision and optionally post an advisory review."""
 
+import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from textwrap import indent

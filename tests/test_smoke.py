@@ -1,13 +1,10 @@
 """Recorded checkpoint fixtures for the smoke exit contract."""
 
-import tests
-
+import tempfile
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from subprocess import CompletedProcess
-import tempfile
-import unittest
 
 from foreman.adapters import Call, Outcome
 from foreman.adapters.claude import ClaudeAdapter
@@ -15,15 +12,16 @@ from foreman.adapters.codex import CodexAdapter
 from foreman.adapters.grok import GrokAdapter
 from foreman.config import ModelSpec
 from foreman.delivery import run_delivery
-from foreman.dry_run import ScriptHandler, SCRIPTED_USAGE
-from publication_fixture import TOTALS
-from skill_fixture import skill_fixture
+from foreman.dry_run import SCRIPTED_USAGE, ScriptHandler
 from foreman.outcomes import Halt
 from foreman.readiness import MergeState
 from foreman.smoke import SmokeVerdict, smoke_verdict
 from foreman.stage_output import Attempt, AttemptUsage, PlanState
-from foreman.state import ChecksState, DeliveryResult, RunState, ReviewState
+from foreman.state import ChecksState, DeliveryResult, ReviewState, RunState
 from foreman.workspace import WorkState
+from publication_fixture import TOTALS
+from skill_fixture import skill_fixture
+from tests import unittest
 
 
 def passing() -> DeliveryResult:
@@ -328,7 +326,16 @@ class SmokeTest(unittest.TestCase):
         ):
             handler = ScriptHandler()
 
-            def dispatch(node, model, state, instruction):
+            def dispatch(
+                node,
+                model,
+                state,
+                instruction,
+                *,
+                handler=handler,
+                kind=kind,
+                stage=stage,
+            ):
                 return (
                     Outcome(kind, usage=SCRIPTED_USAGE if kind == "quota" else None)
                     if node == stage
@@ -395,10 +402,10 @@ class SmokeTest(unittest.TestCase):
         self.assertEqual(
             [a["outcome"] for a in repaired["attempts"][:2]], ["ran", "ran"]
         )
-        verdict = lambda state: (
-            smoke_verdict(state).exit_code,
-            smoke_verdict(state).condition,
-        )
+
+        def verdict(state):
+            return (smoke_verdict(state).exit_code, smoke_verdict(state).condition)
+
         self.assertEqual(verdict(repaired), verdict(clean))
         self.assertEqual(verdict(stopped), (1, "halt=invalid_output"))
 
@@ -515,6 +522,7 @@ class LocalServerCheckTest(unittest.TestCase):
         import io
         import json
         from unittest.mock import patch
+
         from foreman import exec_tool
 
         requests = [
@@ -593,6 +601,7 @@ class LocalServerCheckTest(unittest.TestCase):
     def test_in_the_real_container_with_loopback_only(self):
         import os
         import subprocess
+
         from foreman.container import DockerHost
         from foreman.contract import CONTRACT_PATH
         from foreman.workspace import LiveWorkspace
@@ -668,11 +677,12 @@ class RelatedServiceTest(unittest.TestCase):
         import os
         import subprocess
         from unittest.mock import patch
+
         from container_double import HostContainers
         from foreman.container import Mount
+        from foreman.contract import CONTRACT_PATH
         from foreman.workspace import LiveWorkspace
         from publication_fixture import contract_text, write_proof_launcher
-        from foreman.contract import CONTRACT_PATH
 
         def git(cwd: Path, *args: str) -> str:
             return subprocess.run(

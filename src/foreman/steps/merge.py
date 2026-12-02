@@ -1,55 +1,21 @@
 """Arm, observe and confirm the reviewed head, then release dependents or file the revert."""
 
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
-import time
 from typing import NoReturn
 
 from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import interrupt
 
+from foreman import github, readiness
+from foreman import state as delivery_state
+from foreman import steps as stage_steps
 from foreman.contract import CONTRACT_PATH, parse_contract, run_production_check
-from foreman.github import (
-    MERGE_HOLD_VARIABLE,
-    READY_LABEL,
-    SLICE_LABEL,
-    ForgeError,
-    HandoffChanged,
-    VariablesUnreadable,
-    MergeNotArmed,
-    QueueRejected,
-    find_or_create_issue,
-    merge_command,
-    open_dependents,
-)
 from foreman.outcomes import Halt, stopped
-from foreman.readiness import (
-    Escape,
-    MergeReceipt,
-    MergeState,
-    MergeWait,
-    Observation,
-    ProductionCheckRun,
-)
 from foreman.review_round import ReviewRound, history
 from foreman.stage_output import HumanPrompt, StoredSlice, merge_marker, spec_digest
-from foreman.state import (
-    DeliveryState,
-    DeliveryUpdate,
-    ReviewState,
-    WorkState,
-    pull_request_number,
-)
-from foreman.steps import (
-    StageInput,
-    StageRun,
-    cancel,
-    hand_fixes,
-    human_stop,
-    merge_authorization,
-    merge_authorized,
-)
 from foreman.studio.production import pending_release
 from foreman.workspace import LargePlan
 
@@ -73,8 +39,8 @@ EVIDENCE_CHARACTERS = (
 class Reviewed:
     """The reviewed pull request that each merge step decides on, and the updates the steps share."""
 
-    state: DeliveryState
-    run: StageRun
+    state: delivery_state.DeliveryState
+    run: stage_steps.StageRun
 
     @property
     def target(self) -> tuple[str, int | None, str, str]:
@@ -82,14 +48,16 @@ class Reviewed:
         return (
             run.repo,
             run.issue,
-            state.get("work", WorkState()).branch,
+            state.get("work", delivery_state.WorkState()).branch,
             state["checks"].verified_head,
         )
 
     @property
     def report(self) -> tuple[ReviewRound | None, int | None]:
         rounds = history({"rounds": self.state["review"].review_findings}).rounds
-        return (rounds[-1] if rounds else None), pull_request_number(self.state)
+        return (rounds[-1] if rounds else None), delivery_state.pull_request_number(
+            self.state
+        )
 
     @property
     def answers(
@@ -107,14 +75,17 @@ class Reviewed:
     def large_plan(self) -> bool:
         return LargePlan.from_request(self.state["run"].request) is not None
 
-    def observe(self, merge: MergeState) -> tuple[Observation, MergeState]:
+    def observe(
+        self, merge: readiness.MergeState
+    ) -> tuple[readiness.Observation, readiness.MergeState]:
         repo, issue, branch, head = self.target
         assert issue is not None
         deadline = time.monotonic() + MERGEABILITY_SECONDS
         forge, number = self.run.forge, self.run.merged_pr
         observation = (
             forge.readiness(repo, issue, branch, head, merged_pr=number)
-            if number is not None and number == pull_request_number(self.state)
+            if number is not None
+            and number == delivery_state.pull_request_number(self.state)
             else forge.readiness(repo, issue, branch, head)
         )
         while (
@@ -128,24 +99,26 @@ class Reviewed:
         )
 
     @staticmethod
-    def wait(pause: MergeWait | HumanPrompt) -> NoReturn:
+    def wait(pause: readiness.MergeWait | HumanPrompt) -> NoReturn:
         """Pause for a GitHub event or the human's answer. The runner restarts the stage with the answer saved, so a wake reads GitHub once."""
         interrupt(pause.model_dump())
         raise AssertionError("A paused merge stage restarts instead of resuming.")
 
     @staticmethod
-    def halt(merge: MergeState, code: Halt, detail: str) -> DeliveryUpdate:
+    def halt(
+        merge: readiness.MergeState, code: Halt, detail: str
+    ) -> delivery_state.DeliveryUpdate:
         return {**stopped(code, detail), "merge": merge}
 
     def repair(
         self,
-        merge: MergeState,
+        merge: readiness.MergeState,
         detail: str,
         moved: str | None = None,
         *,
         conflict: bool = False,
         fresh_base: bool = False,
-    ) -> DeliveryUpdate:
+    ) -> delivery_state.DeliveryUpdate:
         """Route GitHub's evidence to implementation, which fetches a moved head or merges a conflicting base."""
         if self.large_plan and (conflict or fresh_base):
             return self.halt(
@@ -153,7 +126,10 @@ class Reviewed:
                 Halt.merge_not_armed,
                 f"{detail} Cancel and reconcile a fresh base before admitting the plan again.",
             )
-        work, review = self.state.get("work", WorkState()), self.state["review"]
+        work, review = (
+            self.state.get("work", delivery_state.WorkState()),
+            self.state["review"],
+        )
         checks = (
             self.state["checks"]
             .for_attempt()
@@ -166,7 +142,7 @@ class Reviewed:
             "merge": merge.model_copy(update={"status": "not_armed", "receipt": None}),
             "checks": checks,
             "work": work.moved_to(moved, conflict=conflict),
-            "review": ReviewState(
+            "review": delivery_state.ReviewState(
                 review_findings=review.review_findings,
                 settled_rulings=review.settled_rulings,
                 review_run_id=review.review_run_id,
@@ -174,24 +150,28 @@ class Reviewed:
         }
 
 
-def arm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
-    if late := human_stop(state, run, Halt.readiness_unavailable, merging=True):
+def arm(
+    state: delivery_state.DeliveryState, run: stage_steps.StageRun
+) -> delivery_state.DeliveryUpdate:
+    if late := stage_steps.human_stop(
+        state, run, Halt.readiness_unavailable, merging=True
+    ):
         return {
             "stop": "closed_or_merged",
             **late,
-            "merge": state.get("merge", MergeState()),
+            "merge": state.get("merge", readiness.MergeState()),
         }
     pull, receipt, forge, saved_merge = (
         Reviewed(state, run),
         state["review"].review_receipt,
         run.forge,
-        state.get("merge", MergeState()),
+        state.get("merge", readiness.MergeState()),
     )
     (repo, issue, branch, head), (report, number) = pull.target, pull.report
-    merge = MergeState(
+    merge = readiness.MergeState(
         status="not_armed",
         receipt=saved_merge.receipt,
-        command=merge_command("<node-id>", head or "<sha>"),
+        command=github.merge_command("<node-id>", head or "<sha>"),
         escapes=saved_merge.escapes,
     )
     if (
@@ -217,18 +197,19 @@ def arm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return {"stop": "head_unverified", "merge": merge}
     if (
         merge.receipt
-        and (saved := MergeReceipt.model_validate(merge.receipt)).source_head == head
+        and (saved := readiness.MergeReceipt.model_validate(merge.receipt)).source_head
+        == head
         and (saved.repo, saved.pr) == (repo, number)
     ):
         if saved_merge.status == "armed":
             return {"stop": "already_armed", "merge": saved_merge}
         try:
             confirmed = forge.reconcile_merge(saved)
-        except QueueRejected as exc:
+        except github.QueueRejected as exc:
             return pull.repair(merge, str(exc), fresh_base=True)
-        except HandoffChanged:
+        except github.HandoffChanged:
             merge = merge.model_copy(update={"receipt": None})
-        except MergeNotArmed as exc:
+        except github.MergeNotArmed as exc:
             return pull.halt(merge, Halt.merge_not_armed, str(exc))
         else:
             return {
@@ -241,20 +222,23 @@ def arm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                 ),
             }
     try:
-        hold = forge.variables(repo).get(MERGE_HOLD_VARIABLE)
-    except VariablesUnreadable as exc:
+        hold = forge.variables(repo).get(github.MERGE_HOLD_VARIABLE)
+    except github.VariablesUnreadable as exc:
         return pull.halt(
-            merge, Halt.merge_held, f"could not read {MERGE_HOLD_VARIABLE}: {exc}"
+            merge,
+            Halt.merge_held,
+            f"could not read {github.MERGE_HOLD_VARIABLE}: {exc}",
         )
     if hold:
         return pull.halt(
             merge,
             Halt.merge_held,
-            f"{MERGE_HOLD_VARIABLE} is set" + (f": {hold}" if hold.strip() else "."),
+            f"{github.MERGE_HOLD_VARIABLE} is set"
+            + (f": {hold}" if hold.strip() else "."),
         )
     try:
         observation, merge = pull.observe(merge)
-    except ForgeError as exc:
+    except github.ForgeError as exc:
         return pull.halt(
             merge,
             Halt.readiness_unavailable,
@@ -281,11 +265,11 @@ def arm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     if pr.base.sha != report.base:
         return {"stop": "reviewable_head", "merge": merge}
     if observation.outcome == "pending":
-        pull.wait(MergeWait(step="arm", detail=observation.detail()))
+        pull.wait(readiness.MergeWait(step="arm", detail=observation.detail()))
     if pull.large_plan:
         try:
-            gate = merge_authorization(state, run, observation, report)
-        except ForgeError as exc:
+            gate = stage_steps.merge_authorization(state, run, observation, report)
+        except github.ForgeError as exc:
             return pull.halt(
                 merge,
                 Halt.readiness_unavailable,
@@ -297,9 +281,9 @@ def arm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             pull.wait(gate)
     try:
         armed = forge.arm_auto_merge(repo, issue, branch, head, observation)
-    except QueueRejected as exc:
+    except github.QueueRejected as exc:
         return pull.repair(merge, str(exc), fresh_base=True)
-    except MergeNotArmed as exc:
+    except github.MergeNotArmed as exc:
         return pull.halt(merge, Halt.merge_not_armed, str(exc))
     update = (
         {"status": "skipped"}
@@ -309,15 +293,17 @@ def arm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     return {"stop": "armed", "merge": merge.model_copy(update=update)}
 
 
-def observe(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
+def observe(
+    state: delivery_state.DeliveryState, run: stage_steps.StageRun
+) -> delivery_state.DeliveryUpdate:
     pull, forge, merge = (
         Reviewed(state, run),
         run.forge,
-        state.get("merge", MergeState()),
+        state.get("merge", readiness.MergeState()),
     )
     (repo, _, _, head), (report, number) = pull.target, pull.report
-    late: DeliveryUpdate = (
-        cancel(state, run, Halt.readiness_unavailable, merging=True)
+    late: delivery_state.DeliveryUpdate = (
+        stage_steps.cancel(state, run, Halt.readiness_unavailable, merging=True)
         if pull.answers[-1:] == ["cancel"]
         else {}
     )
@@ -325,7 +311,7 @@ def observe(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return {**late, "merge": merge}
     try:
         observation, merge = pull.observe(merge)
-    except ForgeError as exc:
+    except github.ForgeError as exc:
         return pull.halt(
             merge,
             Halt.readiness_unavailable,
@@ -344,7 +330,7 @@ def observe(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             or not report.complete
             or report.blockers
             or report.reviewed_head != head
-            or not merge_authorized(state, pr.number, head, report.base)
+            or not stage_steps.merge_authorized(state, pr.number, head, report.base)
         ):
             return pull.halt(
                 merge.model_copy(update={"observed_head": pr.head.sha}),
@@ -354,7 +340,7 @@ def observe(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         sha = pr.merge_commit_sha or ""
         if pending_release(state["run"], run.workspace, sha):
             pull.wait(
-                MergeWait(
+                readiness.MergeWait(
                     step="observe",
                     detail=f"PR #{pr.number} merged at {sha}. Waiting for the Studio release.",
                 )
@@ -376,8 +362,8 @@ def observe(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     if observation.outcome == "head_changed":
         try:
             if owned := forge.descends(repo, head, pr.head.sha):
-                merge = hand_fixes(merge, forge, repo, head, pr.head.sha)
-        except ForgeError as exc:
+                merge = stage_steps.hand_fixes(merge, forge, repo, head, pr.head.sha)
+        except github.ForgeError as exc:
             return pull.halt(
                 merge,
                 Halt.readiness_unavailable,
@@ -414,33 +400,35 @@ def observe(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     else:
         # The queue tests the head on top of the latest base, so the head and queue entry bind the receipt now.
         try:
-            receipt = MergeReceipt.model_validate(merge.receipt).model_copy(
+            receipt = readiness.MergeReceipt.model_validate(merge.receipt).model_copy(
                 update={"base": pr.base.sha}
             )
             status = forge.reconcile_merge(receipt).status
-        except QueueRejected as exc:
+        except github.QueueRejected as exc:
             return pull.repair(merge, str(exc), fresh_base=True)
-        except HandoffChanged as exc:
+        except github.HandoffChanged as exc:
             status = str(exc)
-        except MergeNotArmed as exc:
+        except github.MergeNotArmed as exc:
             return pull.halt(merge, Halt.readiness_unavailable, str(exc))
     pull.wait(
-        MergeWait(
+        readiness.MergeWait(
             step="observe",
             detail=f"PR #{pr.number} at {head}: {status}. Waiting for GitHub to report the merge.",
         )
     )
 
 
-def confirm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
-    merge, target = state.get("merge", MergeState()), state["run"]
+def confirm(
+    state: delivery_state.DeliveryState, run: stage_steps.StageRun
+) -> delivery_state.DeliveryUpdate:
+    merge, target = state.get("merge", readiness.MergeState()), state["run"]
     text = run.workspace.tracked_file(target.base_sha, CONTRACT_PATH)
     assert text is not None, "Admission validated the contract at the pinned base."
     check, sha = parse_contract(text).production_check, merge.merge_commit_sha
     code, output = run_production_check(check, sha, run.workspace.root)
     merge = merge.model_copy(
         update={
-            "production_check": ProductionCheckRun(
+            "production_check": readiness.ProductionCheckRun(
                 command=check.command,
                 exit_code=code,
                 at=datetime.now(UTC).isoformat(timespec="seconds"),
@@ -467,7 +455,7 @@ def confirm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                     for escape in merge.escapes
                     if (escape.kind, escape.key) != ("production_check", sha)
                 ),
-                Escape(kind="production_check", key=sha, evidence=evidence),
+                readiness.Escape(kind="production_check", key=sha, evidence=evidence),
             ],
         }
     )
@@ -480,11 +468,13 @@ def confirm(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     return {"stop": "production_failed", "merge": failed}
 
 
-def revert(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
+def revert(
+    state: delivery_state.DeliveryState, run: stage_steps.StageRun
+) -> delivery_state.DeliveryUpdate:
     """File a regression issue with the failed check's evidence and a Ready revert issue for the merge commit, which admission
     starts as release starts a dependent. No dependent is released."""
     merge, (repo, issue), forge = (
-        state.get("merge", MergeState()),
+        state.get("merge", readiness.MergeState()),
         (state["run"].repo, state["run"].issue),
         run.forge,
     )
@@ -510,7 +500,7 @@ def revert(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         }
     )
     try:
-        regressions = find_or_create_issue(
+        regressions = github.find_or_create_issue(
             forge,
             repo,
             f"Regression from merge commit {sha} of #{issue}",
@@ -519,19 +509,19 @@ def revert(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             marker=regression_marker,
         )
         reverts = (
-            find_or_create_issue(
+            github.find_or_create_issue(
                 forge,
                 repo,
                 item.title,
                 f"The production check failed for Foreman's merge of #{issue}. Regression: #{regressions[0]}.",
-                [SLICE_LABEL, READY_LABEL],
+                [github.SLICE_LABEL, github.READY_LABEL],
                 marker=revert_marker,
                 child=item,
             )
             if len(regressions) == 1
             else []
         )
-    except ForgeError as exc:
+    except github.ForgeError as exc:
         return Reviewed.halt(
             merge,
             Halt.readiness_unavailable,
@@ -544,7 +534,7 @@ def revert(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             f"GitHub shows no single regression and revert issue for merge commit {sha}. Adding Ready reads them again.",
         )
     reverted, regression = reverts[0], regressions[0]
-    escape = Escape(
+    escape = readiness.Escape(
         kind="revert",
         key=sha,
         evidence=f"Revert issue #{reverted} and regression issue #{regression} for merge commit {sha}.",
@@ -562,7 +552,9 @@ def revert(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     }
 
 
-def release(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
+def release(
+    state: delivery_state.DeliveryState, run: stage_steps.StageRun
+) -> delivery_state.DeliveryUpdate:
     repo, issue = state["run"].repo, state["run"].issue
     assert issue is not None
     batch = state["plan"].batch_issues
@@ -572,27 +564,34 @@ def release(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             dict.fromkeys(
                 dependent
                 for number in [issue, *batch]
-                for dependent in open_dependents(run.forge, repo, number)
+                for dependent in github.open_dependents(run.forge, repo, number)
                 if dependent.casefold() not in children
             )
         )
-    except ForgeError as exc:
+    except github.ForgeError as exc:
         return Reviewed.halt(
-            state.get("merge", MergeState()),
+            state.get("merge", readiness.MergeState()),
             Halt.readiness_unavailable,
             f"Dependent release could not read GitHub: {exc}",
         )
     return {"released": released, "stop": "released"}
 
 
-def report(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
+def report(
+    state: delivery_state.DeliveryState, run: stage_steps.StageRun
+) -> delivery_state.DeliveryUpdate:
     return {"stop": "merged"} if state.get("stop") == "released" else {}
 
 
 def compile_stage(
-    run: StageRun,
-) -> CompiledStateGraph[DeliveryState, None, StageInput, DeliveryState]:
-    def route(state: DeliveryState) -> str:
+    run: stage_steps.StageRun,
+) -> CompiledStateGraph[
+    delivery_state.DeliveryState,
+    None,
+    stage_steps.StageInput,
+    delivery_state.DeliveryState,
+]:
+    def route(state: delivery_state.DeliveryState) -> str:
         return "halted" if state.get("halt") else state.get("stop", "")
 
     declarations: dict[str, object] = {
@@ -600,8 +599,15 @@ def compile_stage(
         "retries": {},
     }
     graph = (
-        StateGraph[DeliveryState, None, StageInput, DeliveryState](
-            DeliveryState, input_schema=StageInput, output_schema=DeliveryState
+        StateGraph[
+            delivery_state.DeliveryState,
+            None,
+            stage_steps.StageInput,
+            delivery_state.DeliveryState,
+        ](
+            delivery_state.DeliveryState,
+            input_schema=stage_steps.StageInput,
+            output_schema=delivery_state.DeliveryState,
         )
         .add_node("arm", run.bind(arm))
         .add_node("observe", run.bind(observe))

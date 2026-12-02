@@ -1,7 +1,7 @@
 """The Studio release publisher, scoped to the tools repository and App installation."""
 
-from datetime import UTC, datetime
 import re
+from datetime import UTC, datetime
 from typing import Literal
 
 from httpx import Response
