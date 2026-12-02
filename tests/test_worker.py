@@ -413,3 +413,67 @@ class WorkerPromptTest(unittest.TestCase):
                 self.assertIn("Run each command with Foreman's exec tool, which runs it in the run's attempt container.", prompt)
                 self.assertEqual("Start the app and any server" in prompt, node != "review")
         self.assertNotIn("exec tool", assignment("triage", state, "Read.", None))
+
+
+class JUnitPromptTest(unittest.TestCase):
+    def test_builder_prompts_keep_junit_exceptions_changed_tests_and_full_totals(self):
+        import json
+        from foreman.check_output import check_reports
+        from foreman.state import ChecksState, PlanState
+        from foreman.worker import prompt_inputs
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        report = root / "junit.xml"
+        passing = '<testcase file="tests/test_unchanged.py" name="test_unchanged_{}"/>'
+        cases = "".join(passing.format(index) for index in range(48))
+        cases += (
+            '<testcase name="failed"><failure message="wrong result"/></testcase>'
+            '<testcase name="error"><error message="setup crashed"/></testcase>'
+            '<testcase name="skipped"><skipped/></testcase>'
+            '<testcase name="removed"/>'
+            '<testcase file="tests/test_changed.py" name="changed"/>'
+            '<testcase classname="tests.test_writer.TestWriter" name="acceptance_file"/>'
+            '<testcase name="newly_missing"/><testcase name="newly_missing"/>'
+        )
+
+        def check():
+            report.write_text(f'<testsuite name="suite">{cases}</testsuite>')
+            return 1
+
+        evidence = check_reports(root, ["junit.xml"], check)
+        self.assertTrue(evidence.has_errors)
+        baseline = evidence.report()
+        ids = {json.loads(test)[-1]: test for test in baseline}
+        removed = {"test": json.dumps(json.loads(ids["removed"]), separators=(",", ":")), "reason": "Renamed."}
+        plan = PlanState(slice={"title": "Replace a test", "stateful": False,
+                                "criteria": [{"text": "The new result is visible.", "proof": {"kind": "test"}}],
+                                "non_goals": [], "removed_tests": [removed], "files": ["tests/test_changed.py"]})
+        failure = f'{ids["newly_missing"]} is missing in the candidate report. Setup crashed.'
+        checks = ChecksState(base_tests=baseline, check="make check", test_report=["junit.xml"], check_exit_code=1,
+                             failure_output=failure, acceptance_tests=["tests/test_writer.py"], verified_head="b" * 40)
+        expected = {ids[name]: baseline[ids[name]] for name in (
+            "failed", "error", "skipped", "removed", "changed", "acceptance_file", "newly_missing",
+        )}
+
+        for stage in ("implement_tests", "implement", "review"):
+            with self.subTest(stage=stage):
+                delivered = prompt_inputs(stage, {"checks": checks, "plan": plan})["checks"]
+                self.assertEqual(delivered["base_tests"], expected)
+                self.assertEqual(delivered["base_test_totals"], {"passed": 53, "failed": 2, "skipped": 1})
+                self.assertEqual(delivered["failure_output"], failure)
+                self.assertEqual(delivered["check_exit_code"], 1)
+                self.assertEqual(delivered["verified_head"], "b" * 40)
+                self.assertEqual(delivered["test_report"], ["junit.xml"])
+                self.assertLess(len(json.dumps(delivered["base_tests"])), len(json.dumps(baseline)) // 4)
+        self.assertEqual(len(checks.base_tests), 55)
+
+    def test_missing_junit_report_differs_from_a_present_empty_report(self):
+        from foreman.state import ChecksState
+        from foreman.worker import prompt_inputs
+
+        absent = prompt_inputs("implement", {"checks": ChecksState()})["checks"]
+        empty = prompt_inputs("implement", {"checks": ChecksState(base_tests={})})["checks"]
+        self.assertIsNone(absent["base_tests"])
+        self.assertNotIn("base_test_totals", absent)
+        self.assertEqual(empty["base_tests"], {})
+        self.assertEqual(empty["base_test_totals"], {"passed": 0, "failed": 0, "skipped": 0})

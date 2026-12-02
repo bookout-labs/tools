@@ -16,13 +16,14 @@ from tempfile import TemporaryDirectory
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
-from foreman.worker import CliWorker, assignment, run_worker_command
+from foreman.worker import CliWorker, assignment, project_worker_state, run_worker_command
 from unittest.mock import Mock, patch
 from foreman.workspace import LiveWorkspace, RelatedCheckout, ReviewScope, WorkState, WorktreeState
 from foreman.delivery import LiveRun, compile_delivery, read_delivery_state, stage_text
 from foreman.runner import snapshot_result
 from foreman.stage_output import DispatchPlan, Finding, GateReply
 from foreman.stages import STAGES
+from foreman.review_context import ReviewContext, ReviewSide
 from foreman.review_round import PASS_LABELS, history
 from foreman.smoke import smoke_verdict
 from foreman.github import LiveForge, PublishedPullRequest, ReviewMoved
@@ -122,7 +123,10 @@ class ReviewRoundsTest(unittest.TestCase):
         ruling = {"id": "spec:1", "text": "Keep the old client compatible."}
         assumption = {"fact": "The engine sorts the rows.", "citation": {"repository": "a/engine", "path": "rows.py"}}
         related = RelatedCheckout(repository="a/engine", commit="d" * 40, checkout="/pinned/engine")
-        changed = {**EMPTY_SLICE, "files": ["items.txt"]}
+        removed = json.dumps(["", ["JUnit"], "Legacy", "test_removed"])
+        changed_test = json.dumps(["tests/test_changed.py", ["JUnit"], "", "test_changed"])
+        changed = {**EMPTY_SLICE, "files": ["items.txt"],
+                   "removed_tests": [{"test": removed, "reason": "Moved to the supported interface."}]}
         prior = Finding.model_validate({**FINDING, "review_pass": "a"}).model_dump(mode="json")
         proof = {"criterion": "The old client still works.", "result": "passed",
                  "observation": "The old client listed two items.", "evidence": "/captures/items.json"}
@@ -135,15 +139,19 @@ class ReviewRoundsTest(unittest.TestCase):
         workspace = Mock(demonstrations=Path("/scratch/demonstrations"))
         workspace.inspect.return_value = WorktreeState(HEAD, True, branch)
         workspace.review_scope.return_value = ReviewScope("cat /scratch/review.patch", None)
-        workspace.review_context.return_value.base.changed = {"items.txt"}
+        workspace.review_context.return_value = ReviewContext(
+            ReviewSide(BASE, frozenset(), {}, frozenset({"items.txt", "tests/test_changed.py"})),
+            ReviewSide(HEAD, frozenset(), {}, frozenset({"items.txt"})),
+        )
         forge = Mock()
         forge.review_target.return_value = pull
         forge.parent_issue.return_value = None
         claimed = {"line": "items.txt:1", "id": "mut-1", "result": "survived"}
         unrelated = {"line": "items.txt:2", "id": "mut-2", "result": "killed"}
+        passed = {"passed": 1, "failed": 0, "skipped": 0}
         check = ChecksState(check="make check", verified_head=HEAD, equivalent_mutations={"mut-1": "Identical at the boundary."},
                             mutations=[unrelated, claimed],
-                            base_tests={"unrelated-baseline-id": {"passed": 1, "failed": 0, "skipped": 0}})
+                            base_tests={removed: passed, changed_test: passed, "unrelated-baseline-id": passed})
         for completed, current in (([], "a"), (["a"], "b"), (["a", "b"], "c")):
             with self.subTest(review_pass=current):
                 rounds = [{"reviewed_head": HEAD, "base": BASE, "passes": completed, "findings": [prior]}] if completed else []
@@ -158,7 +166,7 @@ class ReviewRoundsTest(unittest.TestCase):
                 prepared = stage.prepare(state, workspace, forge)
                 state["dispatch_plan"] = DispatchPlan(models=[], methods=[], instruction="", scope=prepared.scope.record(),
                                                      target=prepared.target).record()
-                projected, _ = stage.project(state, workspace)
+                projected = project_worker_state("review", state, workspace)
                 prompt = assignment("review", projected, stage_text("review") + prepared.instruction, None)
                 delivered = json.loads(prompt.split("Delivery state:\n")[1])
                 for fact in (request, PASS_LABELS[current], "Pull request: a/items#12", f"Diff base: {BASE}", f"Head: {HEAD}",
@@ -168,6 +176,9 @@ class ReviewRoundsTest(unittest.TestCase):
                     self.assertIn(fact, prompt)
                 self.assertEqual(delivered["checks"]["check"], "make check")
                 self.assertEqual(delivered["checks"]["verified_head"], HEAD)
+                self.assertEqual(delivered["checks"]["base_tests"], {removed: passed, changed_test: passed})
+                self.assertEqual(delivered["checks"]["base_test_totals"], {"passed": 3, "failed": 0, "skipped": 0})
+                self.assertNotIn("review_test_selection", delivered)
                 self.assertEqual(delivered["verify"]["tested_head"], HEAD)
                 self.assertEqual(delivered["verify"]["criteria"], [proof])
                 self.assertEqual(delivered["verify"]["evidence_url"], report.evidence_url)

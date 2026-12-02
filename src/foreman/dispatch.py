@@ -26,9 +26,8 @@ from foreman.skill_rules import SkillMissing
 from foreman.stage_output import (Attempt, AttemptRecord, AttemptUsage, DispatchContinuation, DispatchPlanRecord, DispatchResume,
                                   Reservation, spec_digest)
 from foreman.state import DeliveryState, StartSettings
-from foreman.stages import STAGES
 from foreman.usd import BudgetUsd, usd_text
-from foreman.worker import AttemptJournal, WorkerResult
+from foreman.worker import AttemptJournal, WorkerResult, project_worker_state
 from foreman.workspace import UnrecognizedCheckout, WorkState, Workspace, WorkspaceError, WorktreeState, dirty_report
 
 
@@ -132,7 +131,7 @@ class DispatchRun:
                 raise ReviewMoved()
             allowance = reservation["dollar_allowance"]
             worker_plan: DispatchPlanRecord = {**self.resume(state, reservation, model), "budget_usd": allowance if allowance != "0" else None}
-            worker_state, _ = STAGES[stage].project({**state["caller"], "dispatch_plan": worker_plan}, self.workspace)
+            worker_state = project_worker_state(stage, {**state["caller"], "dispatch_plan": worker_plan}, self.workspace)
             if reservation["fingerprint"] != self.fingerprint():
                 return {"halt": Halt.dirty_worktree, "detail": dirty_report(self.workspace.root, "The checkout differs from the tree saved on the reservation of a call never sent. Restore it to that tree, then add Ready.", ())}
         except InvalidOutput as exc:
