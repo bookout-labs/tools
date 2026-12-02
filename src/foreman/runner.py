@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 import fcntl
-from typing import NamedTuple
+from typing import NamedTuple, cast
 import sqlite3
 from tempfile import TemporaryDirectory
 
@@ -127,7 +127,6 @@ from foreman.worker import AttemptJournal, CliWorker, worker_lock
 
 _CHECKPOINT_STATE = TypeAdapter(DeliveryGraphState)
 _DELIVERY_UPDATE = TypeAdapter(DeliveryGraphUpdate)
-_STAGE_STATE = TypeAdapter(DeliveryState)
 _DISPATCH_RESUME = TypeAdapter(DispatchResume)
 Graph = CompiledStateGraph[DeliveryState, LiveRun, DeliveryGraphState, DeliveryResult]
 
@@ -237,7 +236,7 @@ def _saved_wave(snapshot: StateSnapshot) -> DeliveryState | None:
         ):
             return found
     if isinstance(build := snapshot.values.get("lane_build"), LaneBuild) and build.wave:
-        return _STAGE_STATE.validate_python(snapshot.values, strict=True)
+        return cast(DeliveryState, snapshot.values)
     return None
 
 
