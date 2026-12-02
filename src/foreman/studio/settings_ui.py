@@ -12,8 +12,18 @@ from urllib.parse import parse_qs
 from foreman.github import Forge
 from foreman.release import release
 from foreman.settings import (
-    MAX_SETTINGS_BYTES, MODEL_STAGES, BudgetCaps, EffectiveSettings, InvalidSettings, SettingsCaps,
-    SettingsError, SettingsStore, StaleSettings, StoredSettings, settings_caps, resolve_settings,
+    MAX_SETTINGS_BYTES,
+    MODEL_STAGES,
+    BudgetCaps,
+    EffectiveSettings,
+    InvalidSettings,
+    SettingsCaps,
+    SettingsError,
+    SettingsStore,
+    StaleSettings,
+    StoredSettings,
+    settings_caps,
+    resolve_settings,
 )
 from foreman.studio.host import LOCAL
 
@@ -33,8 +43,10 @@ def snapshot(stored: StoredSettings, effective: EffectiveSettings) -> dict[str, 
         "effective": {
             "source": effective.source,
             "release": release(),
-            "model_orders": {stage: [model.name for model in effective.config.nodes[stage].models]
-                             for stage in sorted(MODEL_STAGES)},
+            "model_orders": {
+                stage: [model.name for model in effective.config.nodes[stage].models]
+                for stage in sorted(MODEL_STAGES)
+            },
             "review_family": effective.config.review_family,
         },
     }
@@ -46,8 +58,14 @@ class RequestError(Exception):
         self.status = status
 
 
-def respond(request: BaseHTTPRequestHandler, status: int, body: str | dict[str, object],
-            content_type: str = "application/json", *, revision: str | None = None) -> None:
+def respond(
+    request: BaseHTTPRequestHandler,
+    status: int,
+    body: str | dict[str, object],
+    content_type: str = "application/json",
+    *,
+    revision: str | None = None,
+) -> None:
     content = (body if isinstance(body, str) else json.dumps(body)).encode()
     request.send_response(status)
     request.send_header("Content-Type", f"{content_type}; charset=utf-8")
@@ -71,15 +89,21 @@ class SettingsUI:
     def serve(self, request: BaseHTTPRequestHandler) -> None:
         path, query_marker, query = request.path.partition("?")
         try:
-            if not IPv4Address(request.client_address[0]).is_loopback or request.headers.get_all("Host") != [self.authority]:
-                raise RequestError(403, "Settings require the loopback address and exact Host header.")
+            if not IPv4Address(
+                request.client_address[0]
+            ).is_loopback or request.headers.get_all("Host") != [self.authority]:
+                raise RequestError(
+                    403, "Settings require the loopback address and exact Host header."
+                )
             if request.command == "GET":
                 if path == "/settings/data":
                     self.read(request, query)
                     return
                 if not query_marker and path in ASSETS:
                     content_type, body = ASSETS[path]
-                    respond(request, 200, body.replace("__CSRF__", self.token), content_type)
+                    respond(
+                        request, 200, body.replace("__CSRF__", self.token), content_type
+                    )
                     return
                 raise RequestError(404, "Settings route not found.")
             if request.command != "PUT" or path != "/settings/data" or query_marker:
@@ -100,7 +124,9 @@ class SettingsUI:
 
     def read(self, request: BaseHTTPRequestHandler, query: str) -> None:
         try:
-            params = parse_qs(query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
+            params = parse_qs(
+                query, keep_blank_values=True, strict_parsing=True, max_num_fields=1
+            )
         except ValueError as exc:
             raise RequestError(400, "Use one repo query parameter.") from exc
         if params.keys() - {"repo"}:
@@ -111,25 +137,47 @@ class SettingsUI:
         try:
             caps = settings_caps(effective.config, repo=repo, forge=self.forge)
         except ValueError:
-            caps = SettingsCaps(effective.config.max_review_rounds, BudgetCaps("unavailable", None, None))
-        respond(request, 200, {**snapshot(stored, effective), "caps": asdict(caps)}, revision=stored.revision)
+            caps = SettingsCaps(
+                effective.config.max_review_rounds,
+                BudgetCaps("unavailable", None, None),
+            )
+        respond(
+            request,
+            200,
+            {**snapshot(stored, effective), "caps": asdict(caps)},
+            revision=stored.revision,
+        )
 
     def save(self, request: BaseHTTPRequestHandler, *, origin: str) -> None:
         headers = request.headers
         tokens = headers.get_all(CSRF, [])
-        if (headers.get_all("Origin") != [origin] or len(tokens) != 1
-                or not hmac.compare_digest(tokens[0].encode(), self.token.encode())):
-            raise RequestError(403, "Settings save requires this page's Origin and CSRF token.")
+        if (
+            headers.get_all("Origin") != [origin]
+            or len(tokens) != 1
+            or not hmac.compare_digest(tokens[0].encode(), self.token.encode())
+        ):
+            raise RequestError(
+                403, "Settings save requires this page's Origin and CSRF token."
+            )
         types = headers.get_all("Content-Type", [])
-        if len(types) != 1 or types[0].partition(";")[0].strip().lower() != "application/json":
+        if (
+            len(types) != 1
+            or types[0].partition(";")[0].strip().lower() != "application/json"
+        ):
             raise RequestError(415, "Send one application/json Content-Type.")
         revisions = headers.get_all(REVISION, [])
         if not revisions:
-            raise RequestError(428, "Load settings before saving to get the current revision.")
+            raise RequestError(
+                428, "Load settings before saving to get the current revision."
+            )
         if len(revisions) != 1 or not revisions[0]:
             raise RequestError(400, "Send one settings revision.")
         lengths = headers.get_all("Content-Length", [])
-        if headers.get_all("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,10}", lengths[0]):
+        if (
+            headers.get_all("Transfer-Encoding")
+            or len(lengths) != 1
+            or not re.fullmatch(r"[0-9]{1,10}", lengths[0])
+        ):
             raise RequestError(411, "Send one valid Content-Length for the JSON body.")
         length = int(lengths[0])
         if length > MAX_SETTINGS_BYTES:

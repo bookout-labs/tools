@@ -21,7 +21,17 @@ EFFORTS = {
     # Grok Build 1.0.89 binary, "invalid reasoning effort" diagnostic.
     "grok": {"none", "minimal", "low", "medium", "high", "xhigh", "max"},
     # Codex 0.171.0, protocol/src/openai_models.rs, ReasoningEffort.
-    "gpt": {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"},
+    "gpt": {
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra",
+        "persistent",
+    },
     # Antigravity CLI 1.5.13, Gemini 4 Neon model suffixes.
     "gemini": {"low", "medium", "high", "xhigh"},
 }
@@ -124,39 +134,62 @@ def parse_config(data: object) -> Config:
         if other is not None and not isinstance(other, str):
             raise ConfigError(f"{name} other_family_from must be a node name")
         nodes[name] = NodeConfig(
-            role=role, models=tuple(ModelSpec.parse(model) for model in models), other_family_from=other,
+            role=role,
+            models=tuple(ModelSpec.parse(model) for model in models),
+            other_family_from=other,
         )
     for name, node in nodes.items():
         if node.other_family_from and node.other_family_from not in nodes:
-            raise ConfigError(f"{name} refers to a missing node {node.other_family_from}")
+            raise ConfigError(
+                f"{name} refers to a missing node {node.other_family_from}"
+            )
     pin = SkillPin.model_validate(data["pstack"]) if "pstack" in data else PSTACK_PIN
     return Config(max_review_rounds=rounds, nodes=nodes, pstack=pin)
 
 
 def load_config(
-    path: Path | None = None, *,
+    path: Path | None = None,
+    *,
     model_orders: Mapping[str, tuple[str, ...]] | None = None,
     review_family: ReviewFamily = "prefer_different",
     fresh_delivery: bool = False,
 ) -> Config:
-    if path is None and model_orders is None and fresh_delivery and os.environ.get("FOREMAN_USE_SETTINGS") == "1":
+    if (
+        path is None
+        and model_orders is None
+        and fresh_delivery
+        and os.environ.get("FOREMAN_USE_SETTINGS") == "1"
+    ):
         from foreman.settings import SettingsStore, resolve_settings
 
         return resolve_settings(SettingsStore().load().settings).config
     with (path or DEFAULT_PATH).open("rb") as handle:
-        config = replace(parse_config(tomllib.load(handle)), review_family=review_family)
+        config = replace(
+            parse_config(tomllib.load(handle)), review_family=review_family
+        )
     if model_orders is None:
         if path is not None or (order := os.environ.get("FOREMAN_MODELS")) is None:
             return config
-        model_orders = dict.fromkeys(config.nodes, tuple(name.strip() for name in order.split(",")))
-    return replace(config, nodes={
-        name: replace(node, models=tuple(ModelSpec.parse(model) for model in model_orders[name]))
-        for name, node in config.nodes.items()
-    })
+        model_orders = dict.fromkeys(
+            config.nodes, tuple(name.strip() for name in order.split(","))
+        )
+    return replace(
+        config,
+        nodes={
+            name: replace(
+                node,
+                models=tuple(ModelSpec.parse(model) for model in model_orders[name]),
+            )
+            for name, node in config.nodes.items()
+        },
+    )
 
 
 def contributors_for(
-    node: str, config: Config, models_used: dict[str, str], implement_models: list[str] | None = None,
+    node: str,
+    config: Config,
+    models_used: dict[str, str],
+    implement_models: list[str] | None = None,
 ) -> tuple[list[str], set[str]]:
     # Review and Verify count every builder of the PR, not only the latest.
     every_builder = node in ("review", "verify")
@@ -171,9 +204,14 @@ def contributors_for(
 
 
 def order_for(
-    node: str, config: Config, models_used: dict[str, str], implement_models: list[str] | None = None,
+    node: str,
+    config: Config,
+    models_used: dict[str, str],
+    implement_models: list[str] | None = None,
 ) -> list[ModelSpec]:
     if node == "review" and config.review_family == "configured_order":
         return list(config.nodes[node].models)
     _, contributing = contributors_for(node, config, models_used, implement_models)
-    return sorted(config.nodes[node].models, key=lambda model: model.family in contributing)
+    return sorted(
+        config.nodes[node].models, key=lambda model: model.family in contributing
+    )

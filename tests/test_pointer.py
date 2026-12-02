@@ -24,7 +24,9 @@ class PointerTest(unittest.TestCase):
             self.assertIn("check", pointer)
 
     def test_schema_matches_the_loader(self):
-        schema = json.loads((ROOT / "schemas" / "tools-pointer.schema.json").read_text())
+        schema = json.loads(
+            (ROOT / "schemas" / "tools-pointer.schema.json").read_text()
+        )
         self.assertEqual(tuple(schema["required"]), REQUIRED)
         self.assertEqual(set(schema["properties"]), set(REQUIRED) | set(OPTIONAL))
         self.assertEqual(tuple(schema["properties"]["graph"]["enum"]), KNOWN_GRAPHS)
@@ -34,9 +36,15 @@ class PointerTest(unittest.TestCase):
             path = Path(root) / "pointer.yaml"
             path.write_text("1: x\n")
             result = subprocess.run(
-                [sys.executable, "-c", "from foreman.cli import main; raise SystemExit(main())",
-                 "check-pointer", str(path)],
-                capture_output=True, text=True,
+                [
+                    sys.executable,
+                    "-c",
+                    "from foreman.cli import main; raise SystemExit(main())",
+                    "check-pointer",
+                    str(path),
+                ],
+                capture_output=True,
+                text=True,
             )
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr.strip(), "pointer keys must be strings, got int")

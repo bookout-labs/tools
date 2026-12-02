@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum, auto
-from typing import Final, Literal, TYPE_CHECKING
+from typing import Final, Literal, TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from foreman.state import DeliveryUpdate
@@ -12,7 +12,17 @@ if TYPE_CHECKING:
 # A paused run waits for GitHub to merge its pull request. A later run restarts the waiting merge stage.
 PAUSES = frozenset({"merge_pending"})
 # The drawing's terminal outcomes other than halted.
-RELEASED_STOPS = frozenset({"answered", "children_filed", "merged", "reverted", "closed", "cancelled", "no_change"})
+RELEASED_STOPS = frozenset(
+    {
+        "answered",
+        "children_filed",
+        "merged",
+        "reverted",
+        "closed",
+        "cancelled",
+        "no_change",
+    }
+)
 
 
 class Halt(StrEnum):
@@ -47,7 +57,8 @@ class Halt(StrEnum):
 def halted(reason: Halt, detail: str) -> "DeliveryUpdate":
     if not detail.strip():
         raise ValueError(f"{reason} requires a nonempty halt detail")
-    return {"halt": reason, "halt_detail": detail}
+    # Checkpoint codes remain strings after validation as Halt members.
+    return {"halt": cast(Halt, reason.value), "halt_detail": detail}
 
 
 def stopped(reason: Halt, detail: str) -> "DeliveryUpdate":
@@ -65,32 +76,49 @@ HALTS: Final[Mapping[Halt, Policy]] = {
     Halt.failed_check_cap: Policy("The checks still fail at the failed-check cap."),
     Halt.review_cap: Policy("Review still blocks at the attempt cap."),
     Halt.spec_cap: Policy("The slice plan still fails at the attempt cap."),
-    Halt.dirty_worktree: Policy("The workspace does not match the expected clean tree."),
+    Halt.dirty_worktree: Policy(
+        "The workspace does not match the expected clean tree."
+    ),
     Halt.missing_slice: Policy("The issue has no loadable slice."),
     Halt.review_not_posted: Policy("The accepted review could not be posted."),
     Halt.git_failed: Policy("A Git or GitHub operation failed."),
-    Halt.skill_missing: Policy("A required instruction file is unavailable at the selected version."),
+    Halt.skill_missing: Policy(
+        "A required instruction file is unavailable at the selected version."
+    ),
     Halt.merge_held: Policy("Repository policy holds merge arming."),
-    Halt.merge_not_armed: Policy("Auto-merge is not switched on for the reviewed version."),
+    Halt.merge_not_armed: Policy(
+        "Auto-merge is not switched on for the reviewed version."
+    ),
     Halt.readiness_unavailable: Policy("Merge readiness cannot be established."),
-    Halt.merged_unreviewed: Policy("GitHub merged the pull request without the required review or authorization."),
-    Halt.budget_exceeded: Policy(
-        "The run reached its token or dollar budget."),
-    Halt.worker_unavailable: Policy("No qualified model for this call has quota or an installed CLI."),
+    Halt.merged_unreviewed: Policy(
+        "GitHub merged the pull request without the required review or authorization."
+    ),
+    Halt.budget_exceeded: Policy("The run reached its token or dollar budget."),
+    Halt.worker_unavailable: Policy(
+        "No qualified model for this call has quota or an installed CLI."
+    ),
     Halt.env_unavailable: Policy("The attempt container is unavailable."),
     Halt.publish_failed: Policy("The branch or pull request could not be published."),
-    Halt.implementation_rejected: Policy("The code changes did not match what the step reported."),
-    Halt.publication_unreconciled: Policy("A push or pull request write may have landed and GitHub could not confirm it."),
+    Halt.implementation_rejected: Policy(
+        "The code changes did not match what the step reported."
+    ),
+    Halt.publication_unreconciled: Policy(
+        "A push or pull request write may have landed and GitHub could not confirm it."
+    ),
     Halt.model_dependency_missing: Policy(
-        "The model policy cannot select a model for this call."),
+        "The model policy cannot select a model for this call."
+    ),
     Halt.publication_model_missing: Policy(
-        "The accepted build has no recorded model for publication."),
+        "The accepted build has no recorded model for publication."
+    ),
     Halt.not_ready: Policy("The target repository is not ready for Foreman."),
     Halt.base_check_failed: Policy(
-        "The repository's check fails at the base, so the candidate has nothing passing to be compared with."),
+        "The repository's check fails at the base, so the candidate has nothing passing to be compared with."
+    ),
     Halt.base_protected_changed: Policy("Prepare could not merge the base head."),
     Halt.production_unconfirmed: Policy(
-        "The production check did not confirm the merge commit. Foreman filed no revert."),
+        "The production check did not confirm the merge commit. Foreman filed no revert."
+    ),
     Halt.criterion_unverified: Policy("Verify could not prove a drivable criterion."),
 }
 
@@ -99,12 +127,16 @@ ReadyAction = Literal["fresh", "resume", "readback"]
 REPEATED_SPEC_REVISION = "Revision repeats a rejected plan."
 
 
-def ready_step(reason: Halt, halted_step: str, *, lane: bool = False, detail: str = "") -> str:
+def ready_step(
+    reason: Halt, halted_step: str, *, lane: bool = False, detail: str = ""
+) -> str:
     """The graph entry for Ready, including the reconciliation of a saved halt."""
     if lane:
         return "implement.prepare"
     if reason == Halt.spec_cap or (
-        reason == Halt.invalid_output and halted_step == "spec.validate" and detail.startswith(REPEATED_SPEC_REVISION)
+        reason == Halt.invalid_output
+        and halted_step == "spec.validate"
+        and detail.startswith(REPEATED_SPEC_REVISION)
     ):
         return "spec.draft"
     if reason == Halt.failed_check_cap and halted_step == "implement.mutate":

@@ -57,9 +57,13 @@ def signature_for(body: bytes, secret: bytes) -> str:
     return "sha256=" + hmac.new(secret, body, hashlib.sha256).hexdigest()
 
 
-def verified_payload(event: str | None, signature: str | None, body: bytes, secret: bytes) -> object:
+def verified_payload(
+    event: str | None, signature: str | None, body: bytes, secret: bytes
+) -> object:
     expected = signature_for(body, secret)
-    if signature is None or not hmac.compare_digest(expected.encode(), signature.encode()):
+    if signature is None or not hmac.compare_digest(
+        expected.encode(), signature.encode()
+    ):
         raise Refused(401, "bad signature")
     if not event:
         raise Refused(400, "no X-GitHub-Event")
@@ -69,8 +73,14 @@ def verified_payload(event: str | None, signature: str | None, body: bytes, secr
         raise Refused(400, "body is not JSON") from None
 
 
-def receive(event: str | None, signature: str | None, body: bytes, secret: bytes, runs: SavedRuns,
-            merge_repository: Callable[[str], None]) -> list[Accepted]:
+def receive(
+    event: str | None,
+    signature: str | None,
+    body: bytes,
+    secret: bytes,
+    runs: SavedRuns,
+    merge_repository: Callable[[str], None],
+) -> list[Accepted]:
     payload = verified_payload(event, signature, body, secret)
     assert event is not None
     try:
@@ -81,10 +91,15 @@ def receive(event: str | None, signature: str | None, body: bytes, secret: bytes
 
 def answered(answers: list[Accepted]) -> str:
     """The line that reports accept's answers: ignored, or each start or wake."""
-    return ", ".join(f"{answer.action} {answer.repo}#{answer.issue}" for answer in answers) or "ignored"
+    return (
+        ", ".join(f"{answer.action} {answer.repo}#{answer.issue}" for answer in answers)
+        or "ignored"
+    )
 
 
-def run_answer(answer: Accepted, command: Command, released: Released, dependent_command: Command) -> None:
+def run_answer(
+    answer: Accepted, command: Command, released: Released, dependent_command: Command
+) -> None:
     """Run start or wake, then start each issue the run's checkpoint saves as released, as an accepted delivery starts. A
     recheck runs no command: it starts each open dependent of the closed issue. The run's output carries the target
     repository's check output, so it is never read."""
@@ -96,7 +111,9 @@ def run_answer(answer: Accepted, command: Command, released: Released, dependent
     dependents: list[Future[None]] = []
     for issue in released(answer):
         repo, _, number = issue.rpartition("#")
-        dependents.append(start(Accepted("start", repo, int(number)), dependent_command, released))
+        dependents.append(
+            start(Accepted("start", repo, int(number)), dependent_command, released)
+        )
     wait(dependents)
     for dependent in dependents:
         dependent.result()
@@ -118,9 +135,16 @@ def background(name: str, work: Callable[[], None]) -> Future[None]:
     return completion
 
 
-def start(answer: Accepted, command: Command, released: Released, dependent_command: Command | None = None) -> Future[None]:
-    return background(f"foreman {answer.action} {answer.repo}#{answer.issue}",
-                      partial(run_answer, answer, command, released, dependent_command or command))
+def start(
+    answer: Accepted,
+    command: Command,
+    released: Released,
+    dependent_command: Command | None = None,
+) -> Future[None]:
+    return background(
+        f"foreman {answer.action} {answer.repo}#{answer.issue}",
+        partial(run_answer, answer, command, released, dependent_command or command),
+    )
 
 
 def run_foreman(args: list[str], *, cli: list[str] | None = None) -> int:
@@ -133,7 +157,9 @@ def run_foreman(args: list[str], *, cli: list[str] | None = None) -> int:
         except CredentialFailure as exc:
             # The delivery is already acknowledged, so the wake still runs and mints its own token.
             print(exc, file=sys.stderr, flush=True)
-    return subprocess.run([*(cli or [sys.executable, "-m", "foreman"]), *args], env=env, check=False).returncode
+    return subprocess.run(
+        [*(cli or [sys.executable, "-m", "foreman"]), *args], env=env, check=False
+    ).returncode
 
 
 def release_answers(line: str) -> list[Accepted]:
@@ -145,7 +171,12 @@ def release_answers(line: str) -> list[Accepted]:
         match item.split():
             case ("start" | "wake" | "escape" | "recheck" as action, target):
                 repo, _, issue = target.rpartition("#")
-                if REPOSITORY.fullmatch(repo) and issue.isascii() and issue.isdecimal() and int(issue) > 0:
+                if (
+                    REPOSITORY.fullmatch(repo)
+                    and issue.isascii()
+                    and issue.isdecimal()
+                    and int(issue) > 0
+                ):
                     answers.append(Accepted(action, repo, int(issue)))
                     continue
             case _:
@@ -154,18 +185,31 @@ def release_answers(line: str) -> list[Accepted]:
     return answers
 
 
-def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: Command, released: Released,
-             forge: Forge, *, managed: bool = False, settings: SettingsStore | None = None) -> ThreadingHTTPServer:
+def listener(
+    address: tuple[str, int],
+    secret: bytes,
+    runs: SavedRuns,
+    command: Command,
+    released: Released,
+    forge: Forge,
+    *,
+    managed: bool = False,
+    settings: SettingsStore | None = None,
+) -> ThreadingHTTPServer:
     """Read each delivery on its own connection, so a stalled one delays no other, and decide them one at a time. Each answer
     runs in its own thread once GitHub has its reply, so a long run delays no later delivery, and a wake for a running run
     waits for its lock there. The issue's lock serializes the runs of one issue."""
     if settings is not None and (not managed or address[0] != LOCAL):
-        raise ValueError("Settings require a managed receiver bound to literal 127.0.0.1")
+        raise ValueError(
+            "Settings require a managed receiver bound to literal 127.0.0.1"
+        )
     deciding = threading.Lock()
     writing_notice = threading.Lock()
     waking: dict[tuple[str, int, str | None, str | None], Future[None]] = {}
 
-    def wake(answer: Accepted, event: str | None, signature: str | None) -> Future[None]:
+    def wake(
+        answer: Accepted, event: str | None, signature: str | None
+    ) -> Future[None]:
         key = answer.repo.casefold(), answer.issue, event, signature
 
         def handle() -> None:
@@ -177,46 +221,86 @@ def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: 
 
         with deciding:
             if key not in waking:
-                waking[key] = background(f"foreman wake {answer.repo}#{answer.issue}", handle)
+                waking[key] = background(
+                    f"foreman wake {answer.repo}#{answer.issue}", handle
+                )
             return waking[key]
 
     def forward(repo: str, issue: int, delivery: tuple[str, bytes] | None) -> None:
         saved = runs.saving_commit(repo, issue)
-        cli = ["uvx", "--from", f"git+https://github.com/bookout-labs/tools@{saved}", "foreman"]
+        cli = [
+            "uvx",
+            "--from",
+            f"git+https://github.com/bookout-labs/tools@{saved}",
+            "foreman",
+        ]
         try:
-            startable = saved is not None and subprocess.run(
-                [*cli, "--help"], stdout=subprocess.DEVNULL, timeout=FORWARD_TIMEOUT, check=False,
-            ).returncode == 0
+            startable = (
+                saved is not None
+                and subprocess.run(
+                    [*cli, "--help"],
+                    stdout=subprocess.DEVNULL,
+                    timeout=FORWARD_TIMEOUT,
+                    check=False,
+                ).returncode
+                == 0
+            )
         except (OSError, subprocess.TimeoutExpired) as exc:
             if managed and isinstance(exc, subprocess.TimeoutExpired):
                 raise
             startable = False
         if not startable:
             notice = f"Foreman could not continue {repo}#{issue} on its saving release."
-            facts = [f"Saving commit: `{saved}`." if saved else "Saving commit: no saving commit recorded.",
-                     f"Receiver commit: `{release() or 'no receiver commit recorded'}`."]
+            facts = [
+                f"Saving commit: `{saved}`."
+                if saved
+                else "Saving commit: no saving commit recorded.",
+                f"Receiver commit: `{release() or 'no receiver commit recorded'}`.",
+            ]
             if delivery is None:
                 print(notice, *facts, flush=True)
             else:
                 try:
                     with writing_notice:
-                        forge.upsert_comment(repo, issue, notice + " Pin the receiver to the saving commit until the run ends, "
-                                             "or open a new issue for the work.", facts, marker="<!-- foreman saving release refused -->")
+                        forge.upsert_comment(
+                            repo,
+                            issue,
+                            notice
+                            + " Pin the receiver to the saving commit until the run ends, "
+                            "or open a new issue for the work.",
+                            facts,
+                            marker="<!-- foreman saving release refused -->",
+                        )
                 except ForgeError as exc:
-                    print(notice, *facts, f"Could not write the issue comment: {exc}", flush=True)
+                    print(
+                        notice,
+                        *facts,
+                        f"Could not write the issue comment: {exc}",
+                        flush=True,
+                    )
             return
         if delivery is None:
             answers = [Accepted("wake", repo, issue)]
         else:
             event, body = delivery
             try:
-                with NamedTemporaryFile(prefix="foreman-delivery-", suffix=".json") as payload:
+                with NamedTemporaryFile(
+                    prefix="foreman-delivery-", suffix=".json"
+                ) as payload:
                     payload.write(body)
                     payload.flush()
-                    accepted = subprocess.run([*cli, "accept", "--event", event, payload.name],
-                                              stdout=subprocess.PIPE, text=True, timeout=FORWARD_TIMEOUT, check=False)
+                    accepted = subprocess.run(
+                        [*cli, "accept", "--event", event, payload.name],
+                        stdout=subprocess.PIPE,
+                        text=True,
+                        timeout=FORWARD_TIMEOUT,
+                        check=False,
+                    )
                 if accepted.returncode:
-                    print(f"accept {repo}#{issue} exited {accepted.returncode}", flush=True)
+                    print(
+                        f"accept {repo}#{issue} exited {accepted.returncode}",
+                        flush=True,
+                    )
                     return
                 answers = release_answers(accepted.stdout)
             except (OSError, subprocess.TimeoutExpired, AcceptError) as exc:
@@ -225,7 +309,10 @@ def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: 
                 print(f"accept {repo}#{issue}: {exc}", flush=True)
                 return
 
-        children = [start(answer, partial(run_foreman, cli=cli), released, command) for answer in answers]
+        children = [
+            start(answer, partial(run_foreman, cli=cli), released, command)
+            for answer in answers
+        ]
         if managed:
             wait(children)
             for child in children:
@@ -238,7 +325,11 @@ def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: 
             if ui is not None and is_settings_path(self.path):
                 ui.serve(self)
             elif managed and self.path == "/health":
-                self.reply(200, "-", json.dumps({"sha": release(), "schema_version": SCHEMA_VERSION}))
+                self.reply(
+                    200,
+                    "-",
+                    json.dumps({"sha": release(), "schema_version": SCHEMA_VERSION}),
+                )
             else:
                 self.send_error(501)
 
@@ -270,7 +361,9 @@ def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: 
 
             try:
                 with deciding:
-                    answers = receive(event, signature, body, secret, runs, merge_repository)
+                    answers = receive(
+                        event, signature, body, secret, runs, merge_repository
+                    )
             except Refused as exc:
                 return self.reply(exc.status, delivery, f"refused {exc}")
             except CheckpointVersionError as exc:
@@ -278,15 +371,34 @@ def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: 
                 repo, _, issue = exc.thread.rpartition("#")
                 routes.append((repo, int(issue), (event, body)))
                 answers = []
-            line = ", ".join(filter(None, (answered(answers) if answers else "",
-                                           f"forwarding {len(routes)}" if routes else ""))) or "ignored"
+            line = (
+                ", ".join(
+                    filter(
+                        None,
+                        (
+                            answered(answers) if answers else "",
+                            f"forwarding {len(routes)}" if routes else "",
+                        ),
+                    )
+                )
+                or "ignored"
+            )
             self.begin_reply(200 if managed else 202)
             if not managed:
                 self.finish_reply(delivery, line)
-            work = [wake(answer, event, signature) if answer.action == "wake" else start(answer, command, released)
-                    for answer in answers]
+            work = [
+                wake(answer, event, signature)
+                if answer.action == "wake"
+                else start(answer, command, released)
+                for answer in answers
+            ]
             for repo, issue, request in routes:
-                work.append(background(f"foreman forward {repo}#{issue}", partial(forward, repo, issue, request)))
+                work.append(
+                    background(
+                        f"foreman forward {repo}#{issue}",
+                        partial(forward, repo, issue, request),
+                    )
+                )
             if managed:
                 wait(work)
                 if all(future.exception() is None for future in work):
@@ -310,5 +422,9 @@ def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: 
             pass
 
     server = ThreadingHTTPServer(address, Delivery)
-    ui = SettingsUI(settings, forge, port=server.server_port) if settings is not None else None
+    ui = (
+        SettingsUI(settings, forge, port=server.server_port)
+        if settings is not None
+        else None
+    )
     return server

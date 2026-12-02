@@ -17,8 +17,15 @@ from foreman.proof import MutationRecord
 from foreman.readiness import MergeState
 from foreman.skill_rules import SkillFailureReason
 from foreman.stage_output import (
-    AttemptRecord, DispatchContinuation, DispatchPlanRecord, DispatchStage, Reservation, SpecTarget,
-    PlanState as PlanState, ReviewState as ReviewState, VerifyState as VerifyState,
+    AttemptRecord,
+    DispatchContinuation,
+    DispatchPlanRecord,
+    DispatchStage,
+    Reservation,
+    SpecTarget,
+    PlanState as PlanState,
+    ReviewState as ReviewState,
+    VerifyState as VerifyState,
 )
 from foreman.workspace import BaseMerge, RelatedCheckout, WorkState as WorkState
 
@@ -91,20 +98,44 @@ class ChecksState(BaseModel, frozen=True, extra="forbid"):
         return self.merged_base or pinned
 
     def for_attempt(self) -> "ChecksState":
-        return ChecksState(check=self.check, verify_skill=self.verify_skill, test_report=self.test_report,
-                           merged_base=self.merged_base, base_tests=self.base_tests,
-                           acceptance_tests=self.acceptance_tests, accepted_digest=self.accepted_digest, verify_failures=self.verify_failures,
-                           mutation=self.mutation, sample_cap=self.sample_cap, equivalent_mutations=self.equivalent_mutations,
-                           verify=self.verify if self.verify in FAILED else "",
-                           check_exit_code=self.check_exit_code if self.verify in FAILED else None,
-                           failure_output=self.failure_output if self.verify in FAILED else "")
+        return ChecksState(
+            check=self.check,
+            verify_skill=self.verify_skill,
+            test_report=self.test_report,
+            merged_base=self.merged_base,
+            base_tests=self.base_tests,
+            acceptance_tests=self.acceptance_tests,
+            accepted_digest=self.accepted_digest,
+            verify_failures=self.verify_failures,
+            mutation=self.mutation,
+            sample_cap=self.sample_cap,
+            equivalent_mutations=self.equivalent_mutations,
+            verify=self.verify if self.verify in FAILED else "",
+            check_exit_code=self.check_exit_code if self.verify in FAILED else None,
+            failure_output=self.failure_output if self.verify in FAILED else "",
+        )
 
 
 SCHEMA_VERSION = 53
 
 
 def checkpoint_serializer() -> JsonPlusSerializer:
-    return JsonPlusSerializer(allowed_msgpack_modules=[Halt, MergeState, WorkState, BaseMerge, RelatedCheckout, RunState, StartSettings, ChecksState, PlanState, ReviewState, VerifyState, LaneBuild])
+    return JsonPlusSerializer(
+        allowed_msgpack_modules=[
+            Halt,
+            MergeState,
+            WorkState,
+            BaseMerge,
+            RelatedCheckout,
+            RunState,
+            StartSettings,
+            ChecksState,
+            PlanState,
+            ReviewState,
+            VerifyState,
+            LaneBuild,
+        ]
+    )
 
 
 class CheckpointVersionError(ValueError):
@@ -113,7 +144,11 @@ class CheckpointVersionError(ValueError):
     def __init__(self, version: object, thread: str):
         self.thread = thread
         found = "missing" if version is None else repr(version)
-        release = "an older" if version is None or (type(version) is int and version < SCHEMA_VERSION) else "another"
+        release = (
+            "an older"
+            if version is None or (type(version) is int and version < SCHEMA_VERSION)
+            else "another"
+        )
         super().__init__(
             f"The run saved for {thread} was written by {release} Foreman release (schema_version {found}; "
             f"this release reads {SCHEMA_VERSION}). This release cannot read, wake or resume it, and it started nothing. "
@@ -144,15 +179,18 @@ def checkpoint_store() -> Path:
     return state_home() / "foreman" / "checkpoints.sqlite3"
 
 
-def extend_attempts(current: list[AttemptRecord], update: list[AttemptRecord]) -> list[AttemptRecord]:
+def extend_attempts(
+    current: list[AttemptRecord], update: list[AttemptRecord]
+) -> list[AttemptRecord]:
     """Append attempts. A nested stage returns the attempts it was given, then its own."""
-    if current and update[:len(current)] == current:
-        update = update[len(current):]
+    if current and update[: len(current)] == current:
+        update = update[len(current) :]
     return current + update
 
 
 class BuilderSession(TypedDict):
     """The builder's one conversation for the PR (D5): the session its latest accepted answer returned, and that checkout."""
+
     model: str
     session: Session
     fingerprint: str
@@ -226,6 +264,7 @@ class LaneBuild(BaseModel, frozen=True, extra="forbid"):
 class ScoreRecord(TypedDict):
     """One scorer's grade of the run's recorded work (target.yaml scorers): its label, None when no qualified model was
     available, the reason, the model, the dollars its calls reported outside the run's budget, and the escapes it saw."""
+
     scorer: Literal["task_compliance", "review_quality"]
     label: str | None
     reason: str
@@ -273,6 +312,7 @@ class DeliveryUpdate(DeliveryFields, total=False):
 
 class DeliveryState(DeliveryFields):
     """What a stage and its steps hold. The run's start is not among it: steps read the login and caps from the run context."""
+
     review: ReviewState
     plan: PlanState
     checks: ChecksState
@@ -292,6 +332,7 @@ class WorkerState(DeliveryFields):
 
 class CutOffCall(TypedDict):
     """The report facts of the call a stop cut off after it was sent, from its saved reservation. Only the report reads them."""
+
     stage: str
     model: str
     methods: list[str]
@@ -304,6 +345,7 @@ def latest(current: StartSettings, update: StartSettings) -> StartSettings:
 
 class DeliveryGraphState(DeliveryState):
     """The delivery graph's state. Its start is the one owner of the run's login and caps."""
+
     start: Annotated[StartSettings, latest]
     cut_off: NotRequired[CutOffCall]
 

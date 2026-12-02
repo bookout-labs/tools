@@ -9,7 +9,10 @@ import re
 from detect_secrets.plugins.base import BasePlugin, RegexBasedDetector
 from detect_secrets.plugins.high_entropy_strings import HighEntropyStringsPlugin
 from detect_secrets.plugins.jwt import JwtTokenDetector
-from detect_secrets.plugins.keyword import KeywordDetector, QUOTES_REQUIRED_DENYLIST_REGEX_TO_GROUP
+from detect_secrets.plugins.keyword import (
+    KeywordDetector,
+    QUOTES_REQUIRED_DENYLIST_REGEX_TO_GROUP,
+)
 from detect_secrets.plugins.private_key import PrivateKeyDetector
 from detect_secrets.settings import default_settings, get_plugins
 
@@ -48,7 +51,10 @@ def _spans(plugin: BasePlugin, line: str) -> Iterator[tuple[int, int]]:
     elif isinstance(plugin, HighEntropyStringsPlugin):
         with plugin.non_quoted_string_regex(is_exact_match=False):
             for match in plugin.regex.finditer(line):
-                if plugin.calculate_shannon_entropy(match.group()) > plugin.entropy_limit:
+                if (
+                    plugin.calculate_shannon_entropy(match.group())
+                    > plugin.entropy_limit
+                ):
                     yield match.span()
     elif isinstance(plugin, KeywordDetector):
         yield from _keyword_spans(plugin, line)
@@ -72,7 +78,9 @@ class PrivateKeyBlock:
             return ""
         for start, end in _spans(PrivateKeyDetector(), line):
             header = line[start:end]
-            if line[max(0, start - 5):start] == "-----" and line.startswith("-----", end):
+            if line[max(0, start - 5) : start] == "-----" and line.startswith(
+                "-----", end
+            ):
                 start -= 5
                 footer = "-----END " + header.removeprefix("BEGIN ") + "-----"
                 self.footer = None if footer in line[end:] else footer
@@ -80,13 +88,17 @@ class PrivateKeyBlock:
                 self.footer = ""
             else:
                 continue
-            return line[:start] + "[redacted:Private Key]" + ("\n" if line.endswith("\n") else "")
+            return (
+                line[:start]
+                + "[redacted:Private Key]"
+                + ("\n" if line.endswith("\n") else "")
+            )
         return line
 
 
 def _private_key_span(text: str, start: int, header: str) -> tuple[int, int]:
     block = PrivateKeyBlock()
-    first = max(0, start - 5) if text[max(0, start - 5):start] == "-----" else start
+    first = max(0, start - 5) if text[max(0, start - 5) : start] == "-----" else start
     end = first
     for line in text[first:].splitlines(keepends=True):
         clean = block(line)
@@ -105,7 +117,9 @@ def _private_key_span(text: str, start: int, header: str) -> tuple[int, int]:
 def register_test_values(values: Iterable[str]) -> None:
     """Redact each of these values, exactly, from every text this process writes from now on."""
     with _SETTINGS_LOCK:
-        _TEST_VALUES.update(line for value in values for line in value.splitlines() if line.strip())
+        _TEST_VALUES.update(
+            line for value in values for line in value.splitlines() if line.strip()
+        )
 
 
 def register_public_shas(values: Iterable[str]) -> None:
@@ -114,15 +128,21 @@ def register_public_shas(values: Iterable[str]) -> None:
         _PUBLIC_SHAS.update(value for value in values if _PUBLIC_SHA.fullmatch(value))
 
 
-def _matches(text: str, plugins: list[BasePlugin], allowed_shas: set[str]) -> Iterator[_Match]:
+def _matches(
+    text: str, plugins: list[BasePlugin], allowed_shas: set[str]
+) -> Iterator[_Match]:
     for value in _TEST_VALUES:
         start = text.find(value)
         while start != -1:
             yield _Match(start, start + len(value), "Test Value", 0)
             start = text.find(value, start + len(value))
-    for match in re.finditer(r"\b(?:ghs_\d+_[A-Za-z0-9_.-]+|gh[pousr]_[A-Za-z0-9]+)", text):
+    for match in re.finditer(
+        r"\b(?:ghs_\d+_[A-Za-z0-9_.-]+|gh[pousr]_[A-Za-z0-9]+)", text
+    ):
         yield _Match(*match.span(), "GitHub Token", 0)
-    for match in re.finditer(r"(?i)authorization\s*:\s*(?:bearer|basic)\s+[^\s\"']+", text):
+    for match in re.finditer(
+        r"(?i)authorization\s*:\s*(?:bearer|basic)\s+[^\s\"']+", text
+    ):
         yield _Match(*match.span(), "Credential", 1)
     offset = 0
     for raw_line in text.splitlines(keepends=True):
@@ -136,7 +156,9 @@ def _matches(text: str, plugins: list[BasePlugin], allowed_shas: set[str]) -> It
             for start, stop in _spans(plugin, line):
                 if plugin.secret_type == "Hex High Entropy String":
                     value = line[start:stop]
-                    if (value in allowed_shas or value in _PUBLIC_SHAS) and value not in _TEST_VALUES:
+                    if (
+                        value in allowed_shas or value in _PUBLIC_SHAS
+                    ) and value not in _TEST_VALUES:
                         continue
                 first, end = offset + start, offset + stop
                 if isinstance(plugin, PrivateKeyDetector):
@@ -151,15 +173,30 @@ def _matches(text: str, plugins: list[BasePlugin], allowed_shas: set[str]) -> It
         offset += len(raw_line)
 
 
-def redact(text: str, *, credentials_only: bool = False, allow_shas: Iterable[str] = ()) -> str:
+def redact(
+    text: str, *, credentials_only: bool = False, allow_shas: Iterable[str] = ()
+) -> str:
     """Replace overlapping detections with one marker, preferring provider-specific kinds."""
     allowed_shas = {value for value in allow_shas if _PUBLIC_SHA.fullmatch(value)}
     with _SETTINGS_LOCK, default_settings():
-        matches = sorted(_matches(text, get_plugins(), allowed_shas), key=lambda match: (match.start, match.end, match.kind))
+        matches = sorted(
+            _matches(text, get_plugins(), allowed_shas),
+            key=lambda match: (match.start, match.end, match.kind),
+        )
     if credentials_only:
-        matches = [match for match in matches if match.kind in {
-            "GitHub Token", "JSON Web Token", "Credential", "Private Key", "Basic Auth Credentials", "Test Value",
-        }]
+        matches = [
+            match
+            for match in matches
+            if match.kind
+            in {
+                "GitHub Token",
+                "JSON Web Token",
+                "Credential",
+                "Private Key",
+                "Basic Auth Credentials",
+                "Test Value",
+            }
+        ]
     parts: list[str] = []
     cursor = 0
     index = 0
@@ -170,7 +207,10 @@ def redact(text: str, *, credentials_only: bool = False, allow_shas: Iterable[st
         while index < len(matches) and matches[index].start < end:
             other = matches[index]
             end = max(end, other.end)
-            if (other.priority, other.start - other.end) < (match.priority, match.start - match.end):
+            if (other.priority, other.start - other.end) < (
+                match.priority,
+                match.start - match.end,
+            ):
                 match = other
             index += 1
         parts.extend((text[cursor:start], f"[redacted:{match.kind}]"))

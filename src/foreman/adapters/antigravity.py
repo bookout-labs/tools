@@ -41,7 +41,13 @@ TOKEN_RELATIVE_PATH = Path(".gemini") / "antigravity-cli" / "antigravity-oauth-t
 ISOLATED_HOME_NAME = "antigravity-home"
 SETTINGS_NAME = "antigravity-settings.json"
 PROFILE_NAME = "antigravity-sandbox.sb"
-DENIED_ROOTS = ("/Users", "/tmp", "/private/tmp", "/var/folders", "/private/var/folders")
+DENIED_ROOTS = (
+    "/Users",
+    "/tmp",
+    "/private/tmp",
+    "/var/folders",
+    "/private/var/folders",
+)
 MAX_SYMLINK_HOPS = 40
 
 
@@ -56,7 +62,11 @@ DENIED_ACTIONS = TypeAdapter(list[DeniedAction])
 
 def _both(paths: Iterable[Path]) -> list[str]:
     """Each path as given and as resolved, so allow and deny rules hold across symlinks."""
-    return list(dict.fromkeys(str(form) for path in paths for form in (path.absolute(), path.resolve())))
+    return list(
+        dict.fromkeys(
+            str(form) for path in paths for form in (path.absolute(), path.resolve())
+        )
+    )
 
 
 def _symlink_chain(paths: Iterable[Path]) -> list[str]:
@@ -102,7 +112,9 @@ def _symlink_chain(paths: Iterable[Path]) -> list[str]:
 
 def _sbpl_quote(path: str) -> str:
     if any(ch in path for ch in ("\x00", "\n", "\r")):
-        raise CapabilityUnavailable(f"Antigravity: unsupported control character in sandbox path: {path!r}")
+        raise CapabilityUnavailable(
+            f"Antigravity: unsupported control character in sandbox path: {path!r}"
+        )
     return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
@@ -113,7 +125,9 @@ def resolve_sandbox_exec() -> Path:
         )
     found = shutil.which("sandbox-exec")
     if found is None:
-        raise CapabilityUnavailable("Antigravity: sandbox-exec executable is unavailable")
+        raise CapabilityUnavailable(
+            "Antigravity: sandbox-exec executable is unavailable"
+        )
     return Path(found)
 
 
@@ -122,7 +136,9 @@ def resolve_binary() -> Path:
     if configured:
         resolved = shutil.which(configured)
         if resolved is None:
-            raise CapabilityUnavailable(f"Antigravity: FOREMAN_ANTIGRAVITY_BIN is not an executable: {configured}")
+            raise CapabilityUnavailable(
+                f"Antigravity: FOREMAN_ANTIGRAVITY_BIN is not an executable: {configured}"
+            )
         return Path(resolved)
     found = shutil.which("antigravity") or shutil.which("agy")
     if found is None:
@@ -134,7 +150,11 @@ def resolve_binary() -> Path:
 
 def resolve_token_file() -> Path:
     configured = os.environ.get("FOREMAN_ANTIGRAVITY_TOKEN_FILE")
-    path = Path(configured).expanduser() if configured else Path.home() / TOKEN_RELATIVE_PATH
+    path = (
+        Path(configured).expanduser()
+        if configured
+        else Path.home() / TOKEN_RELATIVE_PATH
+    )
     try:
         info = path.stat()
     except OSError as exc:
@@ -143,7 +163,9 @@ def resolve_token_file() -> Path:
             "(set FOREMAN_ANTIGRAVITY_TOKEN_FILE or log in to create ~/.gemini/antigravity-cli/antigravity-oauth-token)"
         ) from exc
     if not path.is_file() or info.st_size <= 0 or not os.access(path, os.R_OK):
-        raise CapabilityUnavailable("Antigravity OAuth token file is empty or unreadable")
+        raise CapabilityUnavailable(
+            "Antigravity OAuth token file is empty or unreadable"
+        )
     return path
 
 
@@ -151,7 +173,11 @@ def _docker_endpoint(real_home: Path) -> tuple[str | None, Path | None]:
     """Resolve the Docker daemon endpoint before switching HOME to the isolated temp dir."""
     env_host = os.environ.get("DOCKER_HOST")
     if env_host:
-        sock = Path(env_host.removeprefix("unix://")) if env_host.startswith("unix://") else None
+        sock = (
+            Path(env_host.removeprefix("unix://"))
+            if env_host.startswith("unix://")
+            else None
+        )
         return env_host, sock
     config_file = real_home / ".docker" / "config.json"
     try:
@@ -173,7 +199,11 @@ def _docker_endpoint(real_home: Path) -> tuple[str | None, Path | None]:
                 if is_dict(endpoints) and is_dict(docker := endpoints.get("docker")):
                     host = docker.get("Host")
                     if isinstance(host, str) and host:
-                        sock = Path(host.removeprefix("unix://")) if host.startswith("unix://") else None
+                        sock = (
+                            Path(host.removeprefix("unix://"))
+                            if host.startswith("unix://")
+                            else None
+                        )
                         return host, sock
     for candidate in (
         Path("/var/run/docker.sock"),
@@ -200,7 +230,11 @@ def _python_exec_roots() -> list[Path]:
 
 
 def _session_store(root: Path | None, session_id: str | None) -> Path | None:
-    if root is None or session_id is None or not re.fullmatch(SESSION_ID_PATTERN, session_id):
+    if (
+        root is None
+        or session_id is None
+        or not re.fullmatch(SESSION_ID_PATTERN, session_id)
+    ):
         return None
     store = root / session_id
     if root.is_symlink() or store.is_symlink():
@@ -221,7 +255,9 @@ def _resume_db(call: Call) -> Path | None:
 
 
 def _workdir(call: Call) -> Path:
-    return call.workdir or (call.route.workdir if call.route is not None else Path.cwd().absolute())
+    return call.workdir or (
+        call.route.workdir if call.route is not None else Path.cwd().absolute()
+    )
 
 
 def _turn_directory(call: Call) -> Path:
@@ -235,15 +271,21 @@ def _turn_directory(call: Call) -> Path:
         root = path.resolve()
         if parent.is_relative_to(root):
             parent = root.parent
-    return parent / f"foreman-antigravity-{sha256(os.fsencode(call.temp_dir.absolute())).hexdigest()}"
+    return (
+        parent
+        / f"foreman-antigravity-{sha256(os.fsencode(call.temp_dir.absolute())).hexdigest()}"
+    )
 
 
 def _ignore_brain_entries(folder: str, names: list[str]) -> list[str]:
     ignored: list[str] = []
     for name in names:
         path = Path(folder) / name
-        if (name in {TOKEN_RELATIVE_PATH.name, "builtin", "log", "presence"}
-                or path.is_symlink() or not (path.is_file() or path.is_dir())):
+        if (
+            name in {TOKEN_RELATIVE_PATH.name, "builtin", "log", "presence"}
+            or path.is_symlink()
+            or not (path.is_file() or path.is_dir())
+        ):
             ignored.append(name)
     return ignored
 
@@ -261,7 +303,9 @@ def _copy_conversation(db: Path, dest: Path) -> None:
         shutil.copytree(brain, dest / "brain" / db.stem, ignore=_ignore_brain_entries)
 
 
-def _save_conversation(home: Path, session_dir: Path | None, session_id: str | None) -> None:
+def _save_conversation(
+    home: Path, session_dir: Path | None, session_id: str | None
+) -> None:
     store = _session_store(session_dir, session_id)
     cli_dir = home / TOKEN_RELATIVE_PATH.parent
     if store is None or home.is_symlink() or cli_dir.parent.is_symlink():
@@ -277,7 +321,9 @@ def _save_conversation(home: Path, session_dir: Path | None, session_id: str | N
         snapshot.replace(store)
 
 
-def _stage_home(call: Call, isolated_home: Path, token_source: Path, docker_host: str | None) -> None:
+def _stage_home(
+    call: Call, isolated_home: Path, token_source: Path, docker_host: str | None
+) -> None:
     config_dir = isolated_home / ".gemini" / "config"
     cli_dir = isolated_home / ".gemini" / "antigravity-cli"
     config_dir.mkdir(parents=True, exist_ok=True)
@@ -285,7 +331,9 @@ def _stage_home(call: Call, isolated_home: Path, token_source: Path, docker_host
     try:
         token_bytes = token_source.read_bytes()
     except OSError as exc:
-        raise CapabilityUnavailable("Antigravity OAuth token file is unreadable") from exc
+        raise CapabilityUnavailable(
+            "Antigravity OAuth token file is unreadable"
+        ) from exc
     if not token_bytes:
         raise CapabilityUnavailable("Antigravity OAuth token file is empty")
     token_dest = cli_dir / "antigravity-oauth-token"
@@ -304,14 +352,24 @@ def _stage_home(call: Call, isolated_home: Path, token_source: Path, docker_host
         mcp_config: dict[str, object] = {"mcpServers": {"foreman": server}}
     else:
         mcp_config = {"mcpServers": {}}
-    (config_dir / "mcp_config.json").write_text(json.dumps(mcp_config), encoding="utf-8")
+    (config_dir / "mcp_config.json").write_text(
+        json.dumps(mcp_config), encoding="utf-8"
+    )
 
 
-def _build_settings(call: Call, workdir: Path, isolated_home: Path) -> dict[str, object]:
+def _build_settings(
+    call: Call, workdir: Path, isolated_home: Path
+) -> dict[str, object]:
     allow: list[str] = [
-        f"read_file({path})" for path in _both((workdir, call.scratch, *call.read_roots, *call.git_dirs))
+        f"read_file({path})"
+        for path in _both((workdir, call.scratch, *call.read_roots, *call.git_dirs))
     ]
-    isolated_state = _both((isolated_home / ".gemini" / "antigravity-cli", isolated_home / ".gemini" / "config"))
+    isolated_state = _both(
+        (
+            isolated_home / ".gemini" / "antigravity-cli",
+            isolated_home / ".gemini" / "config",
+        )
+    )
     deny: list[str] = [
         *(f"read_file({path})" for path in isolated_state),
         *(f"write_file({path})" for path in isolated_state),
@@ -321,7 +379,9 @@ def _build_settings(call: Call, workdir: Path, isolated_home: Path) -> dict[str,
     if call.edit:
         allow.extend(f"write_file({path})" for path in _both((workdir, call.scratch)))
         git_deny = (*call.git_dirs, workdir / ".git")
-        deny.extend(f"write_file({path})" for path in _both((*git_deny, *call.read_roots)))
+        deny.extend(
+            f"write_file({path})" for path in _both((*git_deny, *call.read_roots))
+        )
     else:
         deny.append("write_file(*)")
     deny.extend(DENY_BASE)
@@ -360,7 +420,11 @@ def _build_seatbelt_profile(
     settings_path: Path,
     docker_sock: Path | None,
 ) -> str:
-    rw_paths: list[Path] = [isolated_home, call.scratch, *((workdir,) if call.edit else ())]
+    rw_paths: list[Path] = [
+        isolated_home,
+        call.scratch,
+        *((workdir,) if call.edit else ()),
+    ]
     rw_subpaths = _both(rw_paths)
     ro_paths: list[Path] = [
         *([] if call.edit else [workdir]),
@@ -375,24 +439,42 @@ def _build_seatbelt_profile(
     literal_paths: list[Path] = [settings_path]
     if call.shell:
         literal_paths.extend((Path(sys.executable), Path(foreman.__file__)))
-    ro_literals = list(dict.fromkeys((
-        *_symlink_chain(literal_paths),
-        *docker_chain,
-        *(path for path in _symlink_chain((*rw_paths, *ro_paths)) if path not in subpaths),
-    )))
-    rw_literals = list(dict.fromkeys((docker_chain[0], docker_chain[-1]))) if docker_chain else []
+    ro_literals = list(
+        dict.fromkeys(
+            (
+                *_symlink_chain(literal_paths),
+                *docker_chain,
+                *(
+                    path
+                    for path in _symlink_chain((*rw_paths, *ro_paths))
+                    if path not in subpaths
+                ),
+            )
+        )
+    )
+    rw_literals = (
+        list(dict.fromkeys((docker_chain[0], docker_chain[-1]))) if docker_chain else []
+    )
     ancestors = _ancestors((*rw_subpaths, *ro_subpaths, *ro_literals))
     binary_literals = _symlink_chain((binary,))
     binary_ancestors = _ancestors(binary_literals)
 
-    denied_write_subpaths = _both((*call.git_dirs, workdir / ".git", *call.read_roots, settings_path))
+    denied_write_subpaths = _both(
+        (*call.git_dirs, workdir / ".git", *call.read_roots, settings_path)
+    )
     repo_roots = (workdir, *call.read_roots)
-    denied_both_subpaths = _both((
-        real_home / ".gemini",
-        real_home / ".t3" / "userdata",
-        *((call.session_dir,) if call.session_dir is not None else ()),
-        *(root / ".agents" / name for root in repo_roots for name in ("hooks.json", "mcp_config.json")),
-    ))
+    denied_both_subpaths = _both(
+        (
+            real_home / ".gemini",
+            real_home / ".t3" / "userdata",
+            *((call.session_dir,) if call.session_dir is not None else ()),
+            *(
+                root / ".agents" / name
+                for root in repo_roots
+                for name in ("hooks.json", "mcp_config.json")
+            ),
+        )
+    )
 
     def block(action: str, entries: list[str]) -> str:
         if not entries:
@@ -403,21 +485,47 @@ def _build_seatbelt_profile(
     sections = [
         "(version 1)",
         "(allow default)",
-        block("deny file-read* file-write*", [f"(subpath {_sbpl_quote(root)})" for root in DENIED_ROOTS]),
-        block("allow file-read-metadata", [f"(literal {_sbpl_quote(path)})" for path in ancestors]),
+        block(
+            "deny file-read* file-write*",
+            [f"(subpath {_sbpl_quote(root)})" for root in DENIED_ROOTS],
+        ),
+        block(
+            "allow file-read-metadata",
+            [f"(literal {_sbpl_quote(path)})" for path in ancestors],
+        ),
         block(
             "allow file-read*",
-            [*(f"(subpath {_sbpl_quote(path)})" for path in ro_subpaths),
-             *(f"(literal {_sbpl_quote(path)})" for path in ro_literals)],
+            [
+                *(f"(subpath {_sbpl_quote(path)})" for path in ro_subpaths),
+                *(f"(literal {_sbpl_quote(path)})" for path in ro_literals),
+            ],
         ),
-        block("allow file-read* file-write*", [f"(subpath {_sbpl_quote(path)})" for path in rw_subpaths]),
-        block("allow file-write-data", [f"(literal {_sbpl_quote(path)})" for path in rw_literals]),
+        block(
+            "allow file-read* file-write*",
+            [f"(subpath {_sbpl_quote(path)})" for path in rw_subpaths],
+        ),
+        block(
+            "allow file-write-data",
+            [f"(literal {_sbpl_quote(path)})" for path in rw_literals],
+        ),
         # Final denies always override earlier allows for git dirs, read roots, host state, and repo hook/MCP configs.
-        block("deny file-write*", [f"(subpath {_sbpl_quote(path)})" for path in denied_write_subpaths]),
-        block("deny file-read* file-write*", [f"(subpath {_sbpl_quote(path)})" for path in denied_both_subpaths]),
+        block(
+            "deny file-write*",
+            [f"(subpath {_sbpl_quote(path)})" for path in denied_write_subpaths],
+        ),
+        block(
+            "deny file-read* file-write*",
+            [f"(subpath {_sbpl_quote(path)})" for path in denied_both_subpaths],
+        ),
         # Re-allow only the literal CLI binary and ancestor metadata traversal when it lives under a denied host tree.
-        block("allow file-read-metadata", [f"(literal {_sbpl_quote(path)})" for path in binary_ancestors]),
-        block("allow file-read*", [f"(literal {_sbpl_quote(path)})" for path in binary_literals]),
+        block(
+            "allow file-read-metadata",
+            [f"(literal {_sbpl_quote(path)})" for path in binary_ancestors],
+        ),
+        block(
+            "allow file-read*",
+            [f"(literal {_sbpl_quote(path)})" for path in binary_literals],
+        ),
     ]
     return "\n".join(section for section in sections if section) + "\n"
 
@@ -428,12 +536,14 @@ def read_usage(report: object) -> Usage | None:
     cache_read = report.get("cache_read_tokens")
     cache_creation = report.get("cache_creation_tokens", 0)
     try:
-        usage = Usage.model_validate({
-            "input_tokens": report.get("input_tokens"),
-            "output_tokens": report.get("output_tokens"),
-            "cache_read_input_tokens": cache_read,
-            "cache_creation_input_tokens": cache_creation,
-        })
+        usage = Usage.model_validate(
+            {
+                "input_tokens": report.get("input_tokens"),
+                "output_tokens": report.get("output_tokens"),
+                "cache_read_input_tokens": cache_read,
+                "cache_creation_input_tokens": cache_creation,
+            }
+        )
     except ValidationError:
         return None
     if usage.cache_read_input_tokens is None:
@@ -456,7 +566,9 @@ def _extract_error(value: object) -> tuple[str, list[str]]:
 
 
 def _has_quota_code(text: str, codes: Iterable[str]) -> bool:
-    return any(code in QUOTA_CODES for code in codes) or any(code in text for code in QUOTA_CODES)
+    return any(code in QUOTA_CODES for code in codes) or any(
+        code in text for code in QUOTA_CODES
+    )
 
 
 def _is_exec_denial(denial: DeniedAction) -> bool:
@@ -513,12 +625,25 @@ class AntigravityTurn:
             self.has_result = True
             if isinstance(cid := result.get("conversation_id"), str) and cid:
                 self.session_id = cid
-            self.status = status if isinstance(status := result.get("status"), str) else None
-            self.finished_reason = reason if isinstance(reason := result.get("finished_reason"), str) and reason else None
-            self.response = response if isinstance(response := result.get("response"), str) else ""
-            self.has_structured_output = "structured_output" in result and result["structured_output"] is not None
+            self.status = (
+                status if isinstance(status := result.get("status"), str) else None
+            )
+            self.finished_reason = (
+                reason
+                if isinstance(reason := result.get("finished_reason"), str) and reason
+                else None
+            )
+            self.response = (
+                response if isinstance(response := result.get("response"), str) else ""
+            )
+            self.has_structured_output = (
+                "structured_output" in result
+                and result["structured_output"] is not None
+            )
             self.raw_structured_output = result.get("structured_output")
-            self.has_denied_actions = "denied_actions" in result and result["denied_actions"] is not None
+            self.has_denied_actions = (
+                "denied_actions" in result and result["denied_actions"] is not None
+            )
             self.raw_denied_actions = result.get("denied_actions")
             self.usage = read_usage(result.get("usage"))
             text, codes = _extract_error(result.get("error"))
@@ -549,10 +674,14 @@ class AntigravityAdapter:
         binary = resolve_binary()
         token_source = resolve_token_file()
         if call.shell and call.route is None:
-            raise CapabilityUnavailable("Antigravity: the call has no attempt container to run its commands in")
+            raise CapabilityUnavailable(
+                "Antigravity: the call has no attempt container to run its commands in"
+            )
         workdir = _workdir(call)
         real_home = Path.home()
-        docker_host, docker_sock = _docker_endpoint(real_home) if call.shell else (None, None)
+        docker_host, docker_sock = (
+            _docker_endpoint(real_home) if call.shell else (None, None)
+        )
         directory = _turn_directory(call)
         if call.host_temp_dir is None:
             directory.mkdir(mode=0o700)
@@ -565,7 +694,10 @@ class AntigravityAdapter:
                 _copy_conversation(db, isolated_home / TOKEN_RELATIVE_PATH.parent)
                 conversation = ("--conversation", db.stem)
             _stage_home(call, isolated_home, token_source, docker_host)
-            settings_path.write_text(json.dumps(_build_settings(call, workdir, isolated_home)), encoding="utf-8")
+            settings_path.write_text(
+                json.dumps(_build_settings(call, workdir, isolated_home)),
+                encoding="utf-8",
+            )
             profile_path.write_text(
                 _build_seatbelt_profile(
                     real_home=real_home,
@@ -619,13 +751,20 @@ class AntigravityAdapter:
                     turn.record(EVENT.validate_json(line))
         except ValidationError:
             stderr = process.stderr.strip()
-            detail = redact(stderr or "Antigravity emitted invalid stream-json", credentials_only=True)
+            detail = redact(
+                stderr or "Antigravity emitted invalid stream-json",
+                credentials_only=True,
+            )
             if process.returncode and _has_quota_code(stderr, ()):
                 return Outcome("quota", session_id=turn.session_id, detail=detail)
             return Outcome("failed", session_id=turn.session_id, detail=detail)
         finally:
             try:
-                if (resume := call.resume) and turn.session_id == resume["id"] and _resume_db(call) is not None:
+                if (
+                    (resume := call.resume)
+                    and turn.session_id == resume["id"]
+                    and _resume_db(call) is not None
+                ):
                     previous = resume["totals"]
                 _save_conversation(isolated_home, call.session_dir, turn.session_id)
             finally:
@@ -641,7 +780,12 @@ class AntigravityAdapter:
         )
         usage = outcome.usage
         if usage is None and kind == "quota" and not turn.worked:
-            usage = Usage(input_tokens=0, output_tokens=0, cache_read_input_tokens=0, cache_creation_input_tokens=0)
+            usage = Usage(
+                input_tokens=0,
+                output_tokens=0,
+                cache_read_input_tokens=0,
+                cache_creation_input_tokens=0,
+            )
         if usage is None:
             return outcome
         counts = NativeUsageTokens(
@@ -651,53 +795,116 @@ class AntigravityAdapter:
             cache_creation_input_tokens=usage.cache_creation_input_tokens,
             total_cost_usd=usage.total_cost_usd,
         )
-        report = NativeUsage(family=self.model.family, aggregation="turn_total", entries={"turn": counts})
+        report = NativeUsage(
+            family=self.model.family, aggregation="turn_total", entries={"turn": counts}
+        )
         if previous is None:
             return replace(outcome, usage=usage, native_usage=report, totals=report)
         if outcome.usage is None:
             return replace(outcome, usage=usage, native_usage=report, totals=previous)
         baseline = previous["entries"].get("turn")
         delta = less(counts, baseline) if baseline is not None else None
-        return replace(outcome, usage=Usage.model_validate(delta) if delta is not None else None,
-                       native_usage=report, totals=report)
+        return replace(
+            outcome,
+            usage=Usage.model_validate(delta) if delta is not None else None,
+            native_usage=report,
+            totals=report,
+        )
 
     def _result(
         self, process: CompletedProcess[str], turn: AntigravityTurn, call: Call
     ) -> tuple[OutcomeKind, dict[str, object] | None, str]:
         stderr = process.stderr.strip()
         structured_error = turn.result_error or turn.stream_error
-        failed_run = bool(process.returncode) or not turn.has_result or turn.status != "SUCCESS" or bool(turn.finished_reason)
+        failed_run = (
+            bool(process.returncode)
+            or not turn.has_result
+            or turn.status != "SUCCESS"
+            or bool(turn.finished_reason)
+        )
         if failed_run:
-            if _has_quota_code(structured_error, turn.error_codes) or _has_quota_code(stderr, ()):
-                return "quota", None, structured_error or stderr or "Antigravity quota exhausted"
+            if _has_quota_code(structured_error, turn.error_codes) or _has_quota_code(
+                stderr, ()
+            ):
+                return (
+                    "quota",
+                    None,
+                    structured_error or stderr or "Antigravity quota exhausted",
+                )
             if process.returncode:
-                return "failed", None, structured_error or stderr or f"Antigravity exited {process.returncode}"
+                return (
+                    "failed",
+                    None,
+                    structured_error
+                    or stderr
+                    or f"Antigravity exited {process.returncode}",
+                )
             if not turn.has_result:
-                return "failed", None, structured_error or stderr or "Antigravity did not emit a result event"
+                return (
+                    "failed",
+                    None,
+                    structured_error
+                    or stderr
+                    or "Antigravity did not emit a result event",
+                )
             if turn.status != "SUCCESS":
-                return "failed", None, structured_error or stderr or f"Antigravity status: {turn.status or 'missing'}"
-            return "failed", None, structured_error or stderr or f"Antigravity ended early: {turn.finished_reason}"
+                return (
+                    "failed",
+                    None,
+                    structured_error
+                    or stderr
+                    or f"Antigravity status: {turn.status or 'missing'}",
+                )
+            return (
+                "failed",
+                None,
+                structured_error
+                or stderr
+                or f"Antigravity ended early: {turn.finished_reason}",
+            )
 
         if turn.model is None:
-            return "failed", None, f"Antigravity init event missing model; cannot confirm {self.model.name}"
+            return (
+                "failed",
+                None,
+                f"Antigravity init event missing model; cannot confirm {self.model.name}",
+            )
         if turn.model != self.model.name:
-            return "failed", None, f"requested {self.model.name}, Antigravity reported {turn.model}"
+            return (
+                "failed",
+                None,
+                f"requested {self.model.name}, Antigravity reported {turn.model}",
+            )
 
         denied_list: list[DeniedAction] = []
         if turn.has_denied_actions:
             try:
                 denied_list = DENIED_ACTIONS.validate_python(turn.raw_denied_actions)
             except ValidationError:
-                return "failed", None, f"Antigravity denial evidence malformed: {turn.raw_denied_actions!r}"
+                return (
+                    "failed",
+                    None,
+                    f"Antigravity denial evidence malformed: {turn.raw_denied_actions!r}",
+                )
             if call.shell:
-                if exec_denials := [denial for denial in denied_list if _is_exec_denial(denial)]:
-                    return "failed", None, f"Antigravity denied Foreman's granted exec tool: {exec_denials[0].action!r}"
+                if exec_denials := [
+                    denial for denial in denied_list if _is_exec_denial(denial)
+                ]:
+                    return (
+                        "failed",
+                        None,
+                        f"Antigravity denied Foreman's granted exec tool: {exec_denials[0].action!r}",
+                    )
 
         if not turn.has_structured_output:
             if denied_list:
                 names = ", ".join(denial.action for denial in denied_list)
                 suffix = f": {stderr}" if stderr else ""
-                return "failed", None, f"missing structured output; denied actions: {names}{suffix}"
+                return (
+                    "failed",
+                    None,
+                    f"missing structured output; denied actions: {names}{suffix}",
+                )
             return "failed", None, stderr or "missing structured output"
 
         try:

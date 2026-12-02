@@ -14,20 +14,41 @@ from unittest.mock import Mock, patch
 from foreman.config import DEFAULT_PATH, load_config
 from foreman.github import ForgeError
 from foreman.settings import (
-    MAX_SETTINGS_BYTES, MODEL_STAGES, BudgetCaps, InvalidSettings, SettingsError, SettingsStore,
-    StaleSettings, UncertainSettingsSave, parse_settings, resolve_settings, settings_caps,
+    MAX_SETTINGS_BYTES,
+    MODEL_STAGES,
+    BudgetCaps,
+    InvalidSettings,
+    Settings,
+    SettingsError,
+    SettingsStore,
+    StaleSettings,
+    StoredSettings,
+    UncertainSettingsSave,
+    parse_settings,
+    resolve_settings,
+    settings_caps,
 )
 
 
 def document(active="Codex-first"):
-    orders = {stage: ["gpt-6.2-sol-high", "claude-opus-5-5-high"] for stage in sorted(MODEL_STAGES)}
+    orders = {
+        stage: ["gpt-6.2-sol-high", "claude-opus-5-5-high"]
+        for stage in sorted(MODEL_STAGES)
+    }
     orders["implement"] = ["gpt-implement"]
     neon = {stage: ["gemini-4-neon-high", "gpt-6.2-sol-high"] for stage in orders}
     neon["review"] = ["grok-review", "gemini-4-neon-high"]
-    return {"version": 1, "active_profile": active, "profiles": {
-        "Codex-first": {"model_orders": orders, "review_family": "configured_order"},
-        "Neon-first": {"model_orders": neon, "review_family": "prefer_different"},
-    }}
+    return {
+        "version": 1,
+        "active_profile": active,
+        "profiles": {
+            "Codex-first": {
+                "model_orders": orders,
+                "review_family": "configured_order",
+            },
+            "Neon-first": {"model_orders": neon, "review_family": "prefer_different"},
+        },
+    }
 
 
 def encode(document):
@@ -49,38 +70,98 @@ class SettingsStoreTest(unittest.TestCase):
         self.assertEqual(saved.revision, sha256(raw).hexdigest())
         self.assertEqual(self.store.path.read_bytes(), raw)
         self.assertEqual(self.store.load(), saved)
-        self.assertEqual((effective.source, effective.config.review_family), ("profile", "configured_order"))
-        self.assertEqual([m.name for m in effective.config.nodes["implement"].models], ["gpt-implement"])
+        self.assertEqual(
+            (effective.source, effective.config.review_family),
+            ("profile", "configured_order"),
+        )
+        self.assertEqual(
+            [m.name for m in effective.config.nodes["implement"].models],
+            ["gpt-implement"],
+        )
         self.assertEqual(stat.S_IMODE(self.store.path.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE((self.store.directory / "settings.lock").stat().st_mode), 0o600)
+        self.assertEqual(
+            stat.S_IMODE((self.store.directory / "settings.lock").stat().st_mode), 0o600
+        )
         self.assertEqual(stat.S_IMODE(self.store.directory.stat().st_mode), 0o700)
 
-        switched, effective = self.store.save(encode(document("Neon-first")), revision=saved.revision)
+        switched, effective = self.store.save(
+            encode(document("Neon-first")), revision=saved.revision
+        )
         self.assertEqual(effective.config.review_family, "prefer_different")
-        self.assertEqual(effective.config.nodes["triage"].models[0].name, "gemini-4-neon-high")
+        self.assertEqual(
+            effective.config.nodes["triage"].models[0].name, "gemini-4-neon-high"
+        )
         self.assertEqual(effective.config.nodes["review"].models[0].name, "grok-review")
         custom = document("Custom 1")
         custom["profiles"]["Custom 1"] = custom["profiles"]["Neon-first"]
         selected, _ = self.store.save(encode(custom), revision=switched.revision)
         self.assertEqual(self.store.load().settings.active_profile, "Custom 1")
-        inherited, effective = self.store.save(encode(document(None)), revision=selected.revision)
-        self.assertEqual((effective.source, effective.config.review_family), ("environment", "prefer_different"))
-        self.assertEqual({n.models[0].name for n in effective.config.nodes.values()}, {"grok-inherited"})
+        inherited, effective = self.store.save(
+            encode(document(None)), revision=selected.revision
+        )
+        self.assertEqual(
+            (effective.source, effective.config.review_family),
+            ("environment", "prefer_different"),
+        )
+        self.assertEqual(
+            {n.models[0].name for n in effective.config.nodes.values()},
+            {"grok-inherited"},
+        )
         with patch.dict(os.environ):
             del os.environ["FOREMAN_MODELS"]
-            self.assertEqual(resolve_settings(inherited.settings).config, load_config(DEFAULT_PATH))
+            self.assertEqual(
+                resolve_settings(inherited.settings).config, load_config(DEFAULT_PATH)
+            )
+
+    def test_missing_settings_in_mode_0755_directory_inherit_orders(self):
+        self.store.directory.mkdir(parents=True)
+        self.store.directory.chmod(0o755)
+
+        stored = self.store.load()
+
+        self.assertEqual(
+            stored,
+            StoredSettings(
+                Settings(version=1, active_profile=None, profiles={}), "missing"
+            ),
+        )
+        effective = resolve_settings(stored.settings)
+        self.assertEqual(effective.source, "environment")
+        self.assertEqual(
+            {n.models[0].name for n in effective.config.nodes.values()},
+            {"grok-inherited"},
+        )
+
+        with self.assertRaisesRegex(SettingsError, "mode 0700") as error:
+            self.store.save(encode(document()), revision=stored.revision)
+        self.assertIsInstance(error.exception.__cause__, PermissionError)
+        self.assertFalse(self.store.path.exists())
 
     def test_invalid_documents_leave_prior_bytes_intact(self):
         raw = encode(document())
         saved, _ = self.store.save(raw, revision="missing")
-        bad = [b"", b"\xff", b" " * (MAX_SETTINGS_BYTES + 1),
-               raw.replace(b'"version": 1', b'"version": 1, "version": 1'),
-               raw.replace(b'"review_family":', b'"review_family": "prefer_different", "review_family":', 1)]
+        bad = [
+            b"",
+            b"\xff",
+            b" " * (MAX_SETTINGS_BYTES + 1),
+            raw.replace(b'"version": 1', b'"version": 1, "version": 1'),
+            raw.replace(
+                b'"review_family":',
+                b'"review_family": "prefer_different", "review_family":',
+                1,
+            ),
+        ]
         field_edits = [
-            ((), "version", True), ((), "version", "1"), ((), "version", 2),
-            ((), "active_profile", "absent"), ((), "active_profile", 3),
-            ((), "profiles", []), (("profiles",), "bad\nname", {}),
-            (("profiles",), "Bad ", {}), (("profiles",), "", {}), (("profiles",), "Ü", {}),
+            ((), "version", True),
+            ((), "version", "1"),
+            ((), "version", 2),
+            ((), "active_profile", "absent"),
+            ((), "active_profile", 3),
+            ((), "profiles", []),
+            (("profiles",), "bad\nname", {}),
+            (("profiles",), "Bad ", {}),
+            (("profiles",), "", {}),
+            (("profiles",), "Ü", {}),
             (("profiles", "Codex-first"), "review_family", True),
             (("profiles", "Codex-first"), "max_review_rounds", 10),
             (("profiles", "Codex-first", "model_orders"), "spec_check", ["gpt-test"]),
@@ -92,8 +173,18 @@ class SettingsStoreTest(unittest.TestCase):
                 target = target[segment]
             target[key] = value
             bad.append(encode(candidate))
-        for order in ("gpt-test", [], ["gpt-test", "gpt-test"], [1], ["unsupported-test"], ["gpt-"],
-                      ["gpt"], ["gpt-\na"], ["gpt-á"], ["gpt-" + "a" * 125]):
+        for order in (
+            "gpt-test",
+            [],
+            ["gpt-test", "gpt-test"],
+            [1],
+            ["unsupported-test"],
+            ["gpt-"],
+            ["gpt"],
+            ["gpt-\na"],
+            ["gpt-á"],
+            ["gpt-" + "a" * 125],
+        ):
             candidate = document()
             candidate["profiles"]["Codex-first"]["model_orders"]["spec"] = order
             bad.append(encode(candidate))
@@ -119,8 +210,9 @@ class SettingsStoreTest(unittest.TestCase):
     def test_privacy_and_symlinks(self):
         saved, _ = self.store.save(encode(document()), revision="missing")
         self.store.directory.chmod(0o755)
-        with self.assertRaisesRegex(SettingsError, "mode 0700"):
+        with self.assertRaisesRegex(SettingsError, "mode 0700") as error:
             self.store.load()
+        self.assertIsInstance(error.exception.__cause__, PermissionError)
         self.store.directory.chmod(0o700)
         self.store.path.chmod(0o640)
         with self.assertRaisesRegex(SettingsError, "regular, private file"):
@@ -147,14 +239,21 @@ class SettingsStoreTest(unittest.TestCase):
         saved, _ = self.store.save(previous, revision="missing")
         changed = encode(document("Neon-first"))
 
-        with (patch("foreman.settings.os.replace", side_effect=OSError("pre-replace")),
-              self.assertRaisesRegex(SettingsError, "pre-replace")):
+        with (
+            patch("foreman.settings.os.replace", side_effect=OSError("pre-replace")),
+            self.assertRaisesRegex(SettingsError, "pre-replace"),
+        ):
             self.store.save(changed, revision=saved.revision)
         self.assertEqual(self.store.path.read_bytes(), previous)
         self.assertEqual(list(self.store.directory.glob(".settings-*.tmp")), [])
 
-        with (patch("foreman.settings.os.fsync", side_effect=[None, OSError("directory sync")]),
-              self.assertRaisesRegex(UncertainSettingsSave, "Reload")):
+        with (
+            patch(
+                "foreman.settings.os.fsync",
+                side_effect=[None, OSError("directory sync")],
+            ),
+            self.assertRaisesRegex(UncertainSettingsSave, "Reload"),
+        ):
             self.store.save(changed, revision=saved.revision)
         self.assertEqual(self.store.load().revision, sha256(changed).hexdigest())
         with self.assertRaises(StaleSettings):
@@ -188,32 +287,68 @@ class SettingsCapsTest(unittest.TestCase):
         forge = Mock()
         config = resolve_settings(parse_settings(encode(document()))).config
         caps = settings_caps(config)
-        self.assertEqual(caps.max_review_rounds, load_config(DEFAULT_PATH).max_review_rounds)
+        self.assertEqual(
+            caps.max_review_rounds, load_config(DEFAULT_PATH).max_review_rounds
+        )
         self.assertEqual(caps.budget, BudgetCaps("defaults", 20_000_000, "3"))
         self.assertIsNone(caps.measure)
         with self.assertRaises(FrozenInstanceError):
             caps.max_review_rounds = 10
         with self.assertRaises(FrozenInstanceError):
             caps.budget.max_tokens = 10
-        forge.variables.return_value = {"FOREMAN_MAX_TOKENS": "12000", "FOREMAN_MAX_BUDGET_USD": "4.50"}
-        self.assertEqual(settings_caps(config, repo="Owner/repo.name", forge=forge).budget,
-                         BudgetCaps("repository", 12000, "4.5"))
+        forge.variables.return_value = {
+            "FOREMAN_MAX_TOKENS": "12000",
+            "FOREMAN_MAX_BUDGET_USD": "4.50",
+        }
+        self.assertEqual(
+            settings_caps(config, repo="Owner/repo.name", forge=forge).budget,
+            BudgetCaps("repository", 12000, "4.5"),
+        )
         forge.variables.assert_called_once_with("Owner/repo.name")
         forge.variables.reset_mock()
-        for repo in ("../repo", "owner/.", "owner/..", "owner/repo/path", "owner/%2e", "owner/répo", "owner/"):
-            with self.subTest(repo=repo), self.assertRaisesRegex(ValueError, "OWNER/NAME"):
+        for repo in (
+            "../repo",
+            "owner/.",
+            "owner/..",
+            "owner/repo/path",
+            "owner/%2e",
+            "owner/répo",
+            "owner/",
+        ):
+            with (
+                self.subTest(repo=repo),
+                self.assertRaisesRegex(ValueError, "OWNER/NAME"),
+            ):
                 settings_caps(config, repo=repo, forge=forge)
         forge.variables.assert_not_called()
-        for variables in ({"FOREMAN_MAX_TOKENS": "0"}, {"FOREMAN_MAX_BUDGET_USD": "NaN"}, ForgeError("offline")):
+        for variables in (
+            {"FOREMAN_MAX_TOKENS": "0"},
+            {"FOREMAN_MAX_BUDGET_USD": "NaN"},
+            ForgeError("offline"),
+        ):
             forge.variables.side_effect = [variables]
-            self.assertEqual(settings_caps(config, repo="Owner/repo", forge=forge).budget,
-                             BudgetCaps("unavailable", None, None))
+            self.assertEqual(
+                settings_caps(config, repo="Owner/repo", forge=forge).budget,
+                BudgetCaps("unavailable", None, None),
+            )
 
     def test_document_cannot_set_caps_at_any_saved_level(self):
-        for field, value in (("caps", {}), ("max_review_rounds", 12), ("max_tokens", 5),
-                             ("max_budget_usd", "9"), ("budget", {}), ("measure", None)):
-            for location in (lambda body: body, lambda body: body["profiles"]["Codex-first"]):
+        for field, value in (
+            ("caps", {}),
+            ("max_review_rounds", 12),
+            ("max_tokens", 5),
+            ("max_budget_usd", "9"),
+            ("budget", {}),
+            ("measure", None),
+        ):
+            for location in (
+                lambda body: body,
+                lambda body: body["profiles"]["Codex-first"],
+            ):
                 body = document()
                 location(body)[field] = value
-                with self.subTest(field=field), self.assertRaisesRegex(InvalidSettings, field):
+                with (
+                    self.subTest(field=field),
+                    self.assertRaisesRegex(InvalidSettings, field),
+                ):
                     parse_settings(encode(body))
