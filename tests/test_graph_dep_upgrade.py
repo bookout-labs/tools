@@ -25,6 +25,8 @@ URL = "https://example.com/major-release.md"
 PR = "https://github.com/example/engine/pull/17"
 NPM = ["npm", "outdated", "--json"]
 UV = ["uv", "pip", "list", "--outdated", "--format=json"]
+NPM_SYNC = ["npm", "install"]
+UV_SYNC = ["uv", "sync"]
 CHECK = ["check-repo"]
 
 
@@ -86,6 +88,7 @@ class DepUpgradeTest(unittest.TestCase):
         self.git("config", "user.email", "test@example.com")
         self.git("commit", "-qm", "base")
         self.data = '{"a-minor":{"current":"1.0.0","latest":"1.1.0"}, "widget":{"current":"1.0.0","latest":"2.0.0"}}'
+        self.sync_exit = 0
         self.check_exit = 0
         self.review_accepts = True
         self.calls: list[str] = []
@@ -101,9 +104,20 @@ class DepUpgradeTest(unittest.TestCase):
             if argv == UV:
                 self.assertEqual(env.get("VIRTUAL_ENV"), str(self.root / ".venv"))
             return subprocess.CompletedProcess(argv, int(argv == NPM and self.data != "{}"), self.data, "")
+        if argv == NPM_SYNC or argv == UV_SYNC:
+            self.calls.append("sync")
+            manifest, lock = ("package.json", "package-lock.json") if argv == NPM_SYNC else ("pyproject.toml", "uv.lock")
+            self.assertEqual(Path(manifest).read_text(), self.manifests[manifest][1])
+            self.assertEqual(Path("app.txt").read_text(), "new_call()\n")
+            if self.sync_exit == 0:
+                Path(lock).write_text("widget 2.0.0\n")
+            return subprocess.CompletedProcess(argv, self.sync_exit, "", "")
         if argv == CHECK:
             self.calls.append("check")
             self.assertEqual(Path("app.txt").read_text(), "new_call()\n")
+            if Path("uv.lock").exists():
+                self.assertEqual(env.get("VIRTUAL_ENV"), str(self.root / ".venv"))
+                self.assertEqual(env.get("PATH", "").split(os.pathsep)[0], str(self.root / ".venv" / "bin"))
             return subprocess.CompletedProcess(argv, self.check_exit, "", "")
         self.assertEqual(argv[:2], ["git", "diff"])
         return subprocess.run(argv, cwd=cwd, text=True, capture_output=True, check=True)
@@ -131,12 +145,14 @@ class DepUpgradeTest(unittest.TestCase):
         self.assertEqual(builder, "test-builder")
         self.assertIn("+new_call()", diff)
         self.assertIn("2.0.0", diff)
+        self.assertIn("+widget 2.0.0", diff)
         return ReviewAnswer(accepted=self.review_accepts, reason="Call site migration is incomplete.")
 
     def publish(self, job: UpgradeJob, upgrade: Upgrade, base: str, tree: str) -> str:
         self.calls.append("publish")
         self.assertTrue(job.invocation.publish)
         self.assertEqual(self.git("show", f"{tree}:app.txt"), "new_call()\n")
+        self.assertEqual(self.git("show", f"{tree}:package-lock.json"), "widget 2.0.0\n")
         self.assertEqual(self.git("show", f"{base}:app.txt"), "old_call()\n")
         return PR
 
@@ -173,28 +189,35 @@ class DepUpgradeTest(unittest.TestCase):
         ])
         result = self.run_graph(manager="uv")
         self.assertEqual((result.status, result.reason), ("ok", "dry_run"))
-        self.assertEqual(self.calls, ["uv", "changelog", "patch", "check", "review"])
+        self.assertEqual(self.calls, ["uv", "changelog", "patch", "sync", "check", "review"])
         self.assertEqual(Path("pyproject.toml").read_text(), self.manifests["pyproject.toml"][1])
         self.assertNotIn("pr_url", result.evidence)
+
+    def test_failed_sync_blocks_check_review_and_publish(self) -> None:
+        self.sync_exit = 9
+        result = self.run_graph(publish=True)
+        self.assertEqual((result.status, result.reason), ("blocked", "verification_failed"))
+        self.assertIn("9", result.detail or "")
+        self.assertEqual(self.calls, ["npm", "changelog", "patch", "sync"])
 
     def test_failed_check_blocks_review_and_publish(self) -> None:
         self.check_exit = 12
         result = self.run_graph(publish=True)
         self.assertEqual((result.status, result.reason), ("blocked", "verification_failed"))
         self.assertEqual(result.evidence["check_exit_code"], 12)
-        self.assertEqual(self.calls, ["npm", "changelog", "patch", "check"])
+        self.assertEqual(self.calls, ["npm", "changelog", "patch", "sync", "check"])
 
     def test_blocking_review_prevents_publish(self) -> None:
         self.review_accepts = False
         result = self.run_graph(publish=True)
         self.assertEqual((result.status, result.reason), ("blocked", "review_blocked"))
-        self.assertEqual(self.calls, ["npm", "changelog", "patch", "check", "review"])
+        self.assertEqual(self.calls, ["npm", "changelog", "patch", "sync", "check", "review"])
 
     def test_publish_opens_one_pr_after_passing_check_and_review(self) -> None:
         result = self.run_graph(publish=True)
         self.assertEqual(result.status, "ok")
         self.assertEqual(result.evidence["pr_url"], PR)
-        self.assertEqual(self.calls, ["npm", "changelog", "patch", "check", "review", "publish"])
+        self.assertEqual(self.calls, ["npm", "changelog", "patch", "sync", "check", "review", "publish"])
 
     def test_default_publisher_opens_pr_for_checked_commit(self) -> None:
         self.command = replace(self.command, publish=publish_pr)

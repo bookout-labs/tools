@@ -3,11 +3,12 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import tomllib
-from typing import Literal, TypedDict
+from typing import Literal
 
 import httpx
 from langgraph.graph import END, START, StateGraph
@@ -15,6 +16,7 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 from pydantic import BaseModel, Field, HttpUrl, JsonValue, TypeAdapter, ValidationError, field_validator
+from typing_extensions import TypedDict
 
 from foreman.config import ConfigError, load_config, order_for
 from foreman.credentials import CredentialFailure, command_environment
@@ -31,6 +33,7 @@ _OUTDATED: dict[Manager, tuple[str, ...]] = {
     "npm": ("npm", "outdated", "--json"),
     "uv": ("uv", "pip", "list", "--outdated", "--format=json"),
 }
+_SYNC: dict[Manager, tuple[str, ...]] = {"npm": ("npm", "install"), "uv": ("uv", "sync")}
 _SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:[-+][a-zA-Z0-9.+-]+)?")
 
 
@@ -283,12 +286,22 @@ def build_graph(job: UpgradeJob, services: "DepUpgradeCommand") -> StateGraph[Up
         manifest = "package.json" if request.manager == "npm" else "pyproject.toml"
         if not any(Path(path).name == manifest for path in workspace.changed_files(base, tree)):
             raise UpgradeError(f"The dependency upgrade patch must update {manifest}.")
-        return {"builder": builder, "tree": tree}
+        return {"builder": builder}
 
     def verify_and_review(state: UpgradeState) -> UpgradeState:
-        base, tree, upgrade, builder = (state.get("base"), state.get("tree"), state.get("upgrade"), state.get("builder"))
-        assert base is not None and tree is not None and upgrade is not None and builder is not None
-        check = invocation.worker_runner(request.check, root, {})
+        base, upgrade, builder = state.get("base"), state.get("upgrade"), state.get("builder")
+        assert base is not None and upgrade is not None and builder is not None
+        sync = invocation.worker_runner(list(_SYNC[request.manager]), root, {})
+        if sync.returncode:
+            return {"status": "blocked", "reason": "verification_failed",
+                    "detail": f"{request.manager} dependency sync exited with {sync.returncode}."}
+        tree = workspace.tree(None)
+        env: dict[str, str] = {}
+        if request.manager == "uv":
+            venv = root / ".venv"
+            env = {"VIRTUAL_ENV": str(venv),
+                   "PATH": os.pathsep.join((str(venv / "bin"), os.environ.get("PATH", os.defpath)))}
+        check = invocation.worker_runner(request.check, root, env)
         if check.returncode:
             return {"status": "blocked", "reason": "verification_failed", "check_exit_code": check.returncode}
         if workspace.tree(None) != tree:
@@ -299,7 +312,7 @@ def build_graph(job: UpgradeJob, services: "DepUpgradeCommand") -> StateGraph[Up
         review = services.review(job, upgrade, diff.stdout, builder)
         if not review.accepted:
             return {"status": "blocked", "reason": "review_blocked", "detail": redact(review.reason), "check_exit_code": 0}
-        return {"check_exit_code": 0}
+        return {"tree": tree, "check_exit_code": 0}
 
     def publish_upgrade_pr(state: UpgradeState) -> UpgradeState:
         if not invocation.publish:
@@ -350,7 +363,7 @@ class DepUpgradeCommand:
             scratch = (state_home() / "foreman" / "shared" / invocation.graph / invocation.run_id / "scratch").resolve()
             job = UpgradeJob(request, invocation, LiveWorkspace(Path.cwd(), invocation.repo), scratch)
             state = checkpoint.invoke(
-                build_graph(job, self).compile(checkpointer=checkpoint.saver),
+                build_graph(job, self),
                 {"run_id": invocation.run_id},
                 context=None,
             )
