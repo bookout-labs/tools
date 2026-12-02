@@ -96,7 +96,7 @@ class ImplementationCandidate(TypedDict):
 class BaseMerge(BaseModel, frozen=True, extra="forbid"):
     """Merge confirmed a conflict with the base, so prepare merges the base head into the owned branch (merge B).
 
-    Empty until the merge starts. Then it names the base head, which is the candidate's base, and the files Git could not merge."""
+    Empty until the merge starts. Then it names the merge's second parent and the files Git could not merge."""
 
     head: str = ""
     unmerged: list[str] = []
@@ -374,10 +374,11 @@ class Workspace(Protocol):
     def commit(self, message: str, *, allow_empty: bool = False) -> None: ...
     def committed(self, parents: Sequence[str], message: str) -> bool: ...
     def slice_history(self, base: str, head: str) -> list[tuple[str, str, str]]: ...
-    def reconcile(self, parent: str, branch: str, base_branch: str, *, base: str | None = None) -> ImplementationCandidate | None: ...
+    def reconcile(self, parent: str, branch: str, base: str, *, allow_moved_head: bool = False) -> ImplementationCandidate | None: ...
     def tree(self, head: str | None) -> str: ...
     def changed_files(self, base: str, tree: str) -> frozenset[str]: ...
     def changed_lines(self, base: str, tree: str) -> list[str]: ...
+    def line_change_count(self, base: str, tree: str) -> int: ...
     def uncommit(self, parent: str) -> None: ...
     def fingerprint(self) -> str: ...
     def release(self, heads: Collection[str]) -> bool: ...
@@ -1060,6 +1061,12 @@ class LiveWorkspace:
             raise WorktreeInspectionFailed(f"Git's diff of {tree} from {base} does not parse.")
         return [f"{path}:{line}" for path, line in sorted(lines)]
 
+    def line_change_count(self, base: str, tree: str) -> int:
+        counts = self._git("--no-replace-objects", "diff", "--numstat", "-z", "--no-renames", "--no-ext-diff",
+                           "--no-textconv", base, tree, "--")
+        return sum(int(count) for row in counts.split(b"\0") if row
+                   for count in row.split(b"\t", 2)[:2] if count != b"-")
+
     @contextmanager
     def _private_index(self) -> Generator[dict[str, str], None, None]:
         """A copy of the checkout's index for Git to refresh or write, so the checkout's index lock is never taken."""
@@ -1073,32 +1080,17 @@ class LiveWorkspace:
                 self._git("read-tree", "--empty", environment=index)
             yield index
 
-    def _base_merge_base(self, base_branch: str, head: str) -> str:
-        ancestor = os.fsdecode(self._git(
-            "--no-replace-objects", "merge-base", self.base_head(base_branch), head, allowed_returncodes=(0, 1),
-        )).strip()
-        if not ancestor:
-            raise WorktreeInspectionFailed(
-                f"Cannot establish ancestry with origin/{base_branch}. Checkout preserved. "
-                "Fetch the needed history (git fetch --unshallow origin for a shallow clone), "
-                "or restore related base history, then resume."
-            )
-        return ancestor
-
-    def reconcile(self, parent: str, branch: str, base_branch: str, *, base: str | None = None) -> ImplementationCandidate | None:
-        """The candidate the builder left on parent, compared with the candidate's base.
-
-        After a base merge the candidate's base is the merged base head. Commit refuses a changed branch head."""
+    def reconcile(self, parent: str, branch: str, base: str, *, allow_moved_head: bool = False) -> ImplementationCandidate | None:
+        """Compare the builder's candidate with its base. Commit also validates the branch head."""
         observed = self.inspect()
         if observed.branch != branch:
             raise ImplementationRejected(f"HEAD {observed.head} is not attached to delivery branch {branch}. Checkout preserved.")
-        merge_base = base or self._base_merge_base(base_branch, parent)
         with self._private_index() as index:
             paths = set(self._inspection_git(
-                merge_base, "diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", parent, "--", environment=index,
+                base, "diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", parent, "--", environment=index,
             ).split(b"\0"))
         status = iter(self._inspection_git(
-            merge_base, "status", "--porcelain=v1", "-z", "--untracked-files=all",
+            base, "status", "--porcelain=v1", "-z", "--untracked-files=all",
         ).split(b"\0"))
         for entry in status:
             if entry:
@@ -1107,10 +1099,10 @@ class LiveWorkspace:
                 if b"R" in entry[:2] or b"C" in entry[:2]:
                     next(status)
         paths.discard(b"")
-        if rejected := self._ignored_at(merge_base, paths):
+        if rejected := self._ignored_at(base, paths):
             names = ", ".join(repr(os.fsdecode(path)) for path in sorted(rejected))
             raise ImplementationRejected(f"Disposable paths rejected: {names}. Remove them, keep intended edits, then rerun. Checkout preserved.")
-        if observed.head != parent and base is None:
+        if observed.head != parent and not allow_moved_head:
             raise UnrecognizedCheckout(dirty_report(self.root, f"HEAD {observed.head} differs from the attempt parent {parent}.", ()))
         return None if observed.clean and observed.head == parent else {"tree": self.tree(None)}
 

@@ -14,6 +14,7 @@ from foreman.container import ContainerUnavailable, TimedOut, ended
 from foreman.contract import FOREMAN_DIRECTORY, WORKFLOWS_PATH, protected, under_directory
 from foreman.slices import batch, through
 from foreman.stage_output import AcceptanceTestsOutput, FindingRecord, SliceRecord, names_mutation
+from foreman.workspace import InvalidVerifySkill
 
 if TYPE_CHECKING:
     from foreman.stage_output import PlanState
@@ -137,11 +138,24 @@ def digest(root: Path, paths: Sequence[str]) -> str:
     return hashed.hexdigest()
 
 
-def protected_drift(changed: Collection[str], checks: "ChecksState", plan: "PlanState") -> list[str]:
+def protected_base_drift(workspace: "Workspace", pinned: str, head: str, checks: "ChecksState", plan: "PlanState") -> str:
     item = plan.slice
     named = set(item["files"]) if item is not None and item["kind"] == "protected" else set[str]()
-    return sorted(path for path in changed if under_directory(path, FOREMAN_DIRECTORY)
-                  or (path in named and (protected(path, checks.verify_skill) or path in checks.acceptance_tests)))
+    drift = sorted(path for path in workspace.changed_files(pinned, head) if under_directory(path, FOREMAN_DIRECTORY)
+                   or (path in named and (protected(path, checks.verify_skill) or path in checks.acceptance_tests)))
+    if drift:
+        return (f"The base head {head} changed {', '.join(drift)} from the pinned base {pinned}. Nothing was merged.\n\n"
+                "Adding Ready checks the base again without calling a worker, and halts again while the base still differs. "
+                "To start over, post a foreman stop comment, which ends this run cancelled and closes its pull request. "
+                "Once the issue shows the Done label, add Ready to admit a new run with the base's current contract and "
+                "its own budget. If the Done label does not come, post the stop again.")
+    try:
+        workspace.verify_skill_tree(head, checks.verify_skill)
+    except InvalidVerifySkill as exc:
+        return (f"The base head {head} has an invalid verify skill at {checks.verify_skill}. Nothing was merged. Foreman found that {exc}.\n\n"
+                "Restore the verify skill on the base branch and then add Ready. "
+                "Prepare checks the base again without calling a worker. Starting over would not help.")
+    return ""
 
 
 def weakened_paths(workspace: "Workspace", checks: "ChecksState", changed: Collection[str], plan: "PlanState | None" = None) -> str:
@@ -216,11 +230,11 @@ def survived(workspace: "Workspace", state: "DeliveryState", *, output: CheckOut
     id, is left out while its claim stands. Each surviving round counts toward the failed-check cap. The checks keep the
     sample's mutations with each result."""
     assert "work" in state
-    work, pinned, checks = state["work"], state["run"].base_sha, state["checks"]
+    pinned, checks = state["run"].base_sha, state["checks"]
     checks = checks.model_copy(update={"equivalent_mutations": standing(checks.equivalent_mutations, state["review"].findings)})
     # A revert restores code from before its merge commit, so the sample takes none of its lines.
     reverting = (state["plan"].slice or {}).get("kind") == "revert"
-    baseline = attempt_parent or (work.base_merge.head if work.base_merge else pinned)
+    baseline = attempt_parent or checks.candidate_base(pinned)
     changed = [] if reverting else [line for line in workspace.changed_lines(baseline, checks.checked_tree)
                                     if not is_test_file(line.rpartition(":")[0])]
     cap = checks.sample_cap

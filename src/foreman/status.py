@@ -73,7 +73,8 @@ def status_of(result: DeliveryResult, stage: str | None, prompt: HumanPrompt | N
             step = next(iter(result.get("steps", [])[-1:]), "the current step")
             return Status(STOPPED_LABEL, f"Foreman halted with {code} before the next paid call at {step}. "
                           f"Add Ready to the parent issue to start the next budget run.\n\n{detail}")
-        retry = " Remove and add Ready to resume at the halted step." if policy.recovery == "retry" else ""
+        retry = (" Remove and add Ready to resume at the halted step."
+                 if policy.recovery == "retry" and code != Halt.base_protected_changed else "")
         # Before admission Foreman owns no label, so Ready stays for the next start that admits the issue.
         label = STOPPED_LABEL if result["run"].base_sha else None
         return Status(label, f"Foreman halted with {code}. {policy.reason}{retry}\n\n{detail}")

@@ -640,7 +640,7 @@ def _register_run_shas(state: DeliveryState | DeliveryResult) -> None:
         state["run"].base_sha,
         *(related.commit for related in state.get("related", [])),
         work.head_sha or "",
-        work.base_merge.head if work.base_merge else "",
+        state["checks"].merged_base,
         state["checks"].verified_head,
         state.get("merge", MergeState()).merge_commit_sha,
     ))

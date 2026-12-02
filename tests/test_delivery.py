@@ -16,6 +16,7 @@ from foreman.check_output import CheckEvidence
 from foreman.config import PSTACK_PIN, ModelSpec, NodeConfig, load_config
 from foreman.cli import run_exit_code
 from foreman.delivery import LiveRun, compile_delivery, run_delivery, stage_text
+from foreman.github import LiveForge
 from foreman.runner import run_live_delivery
 from foreman.stage_output import WorkKind
 from foreman.stages import STAGES
@@ -670,19 +671,21 @@ class BaseMergeFixture(PublicationFixture):
         self.git("push", "origin", self.base)
         self.mergeable = False
 
-    def advance_base(self, files, *, deleted=()):
+    def advance_base(self, files, *, deleted=(), symlinks=()):
         """Main moves while the PR is open, in a separate clone, so the run's checkout is untouched."""
         other = self.checkout.parent / "other"
         if not other.exists():
-            run_subprocess(["git", "clone", "-q", str(self.remote), str(other)], check=True)
+            run_subprocess(["git", "clone", "-q", "-b", self.base, str(self.remote), str(other)], check=True)
         for args in (("fetch", "-q", "origin"), ("checkout", "-q", "-B", self.base, f"origin/{self.base}")):
             run_subprocess(["git", *args], cwd=other, check=True)
+        for name in deleted:
+            (other / name).unlink()
         for name, text in files.items():
             path = other / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
-        for name in deleted:
-            (other / name).unlink()
+        for name in symlinks:
+            (other / name).symlink_to("elsewhere.md")
         for args in (("add", "--all"), ("-c", "user.name=Base", "-c", "user.email=base@example.com", "-c", "commit.gpgsign=false",
                                         "commit", "-qm", "Base moves"), ("push", "-q", "origin", self.base)):
             run_subprocess(["git", *args], cwd=other, check=True)
@@ -719,6 +722,151 @@ class BaseMergeFixture(PublicationFixture):
 
 
 class BaseMergeTest(BaseMergeFixture):
+    def assert_drives(self, *bases):
+        prompts = [call["instruction"] for call in self.calls if call["node"] == "verify"]
+        self.assertEqual(len(prompts), len(bases))
+        for prompt, (base, skill) in zip(prompts, bases, strict=True):
+            self.assertIn(f"Foreman read {VERIFY_SKILL_PATH} at the candidate's base {base}. Follow the entry point text below.", prompt)
+            self.assertIn(skill, prompt)
+
+    def test_IM20_invalid_skill_stops_prepare_until_ready_rechecks_the_restored_skill(self):
+        helper = str(Path(VERIFY_SKILL_PATH).parent / "recipe.md")
+        for deleted, symlinks in (((VERIFY_SKILL_PATH,), ()),
+                                  ((VERIFY_SKILL_PATH,), (VERIFY_SKILL_PATH,)),
+                                  ((), (helper,))):
+            with self.subTest(deleted=deleted, symlinks=symlinks):
+                self.reset_fixture()
+                broken = ""
+
+                def edit():
+                    nonlocal broken
+                    self.assertFalse(broken)
+                    self.edit()
+                    broken = self.advance_base({}, deleted=deleted, symlinks=symlinks)
+
+                halted = self.walk(edit)
+                published = self.remote_head()
+                self.assertEqual((halted["stop"], halted["steps"][-1]), ("base_protected_changed", "implement.prepare"))
+                self.assertEqual([call["node"] for call in self.calls][-4:], ["verify", "review", "review", "review"])
+                self.assertEqual((self.git("status", "--porcelain"), self.git("rev-parse", "HEAD")), ("", published))
+                self.assertEqual(self.published_heads, [published])
+                self.assertNotEqual(run_subprocess(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"],
+                                                   cwd=self.checkout, capture_output=True).returncode, 0)
+                for evidence in (VERIFY_SKILL_PATH, broken, "Restore the verify skill on the base branch and then add Ready.",
+                                 "Starting over would not help."):
+                    self.assertIn(evidence, self.status)
+                self.assertNotIn("post a foreman stop comment", self.status)
+                again = self.walk(self.no_worker)
+                self.assertEqual((again["stop"], again["attempts"], self.calls), ("base_protected_changed", halted["attempts"], []))
+
+                skill = "# Verify after restoring the skill"
+                restored = self.advance_base({VERIFY_SKILL_PATH: skill + "\n"}, deleted=symlinks)
+                resumed = self.walk(self.no_worker)
+                self.assertEqual(resumed["stop"], "merged", resumed.get("halt_detail"))
+                self.assertEqual(self.merge_parents(), [published, restored])
+                self.assert_drives((restored, skill))
+
+    def test_a_content_only_skill_change_merges_and_drives_with_the_updated_skill(self):
+        pinned = self.git("rev-parse", "HEAD")
+        skill = "# Verify after the base moves"
+        edit, seen = self.builder({VERIFY_SKILL_PATH: skill + "\n"}, self.no_worker)
+        result = self.walk(model_edit=edit, reviews=["approve", "approve"])
+        self.assertEqual(result["stop"], "merged", result.get("halt_detail"))
+        self.assertEqual(self.merge_parents(), [self.published_heads[0], seen["base"]])
+        self.assert_drives((pinned, "# Verify the change"), (seen["base"], skill))
+
+    def test_two_base_merges_drive_with_the_second_skill(self):
+        pinned = self.git("rev-parse", "HEAD")
+        first_skill, second_skill = "# Verify after the first merge", "# Verify after the second merge"
+        edit, seen = self.builder({VERIFY_SKILL_PATH: first_skill + "\n"}, self.no_worker)
+        scripted = ScriptHandler.__call__
+        second = []
+
+        def verify_then_advance(script, node, model, state, instruction):
+            if node == "verify" and len(self.published_heads) == 1:
+                second.append(self.advance_base({VERIFY_SKILL_PATH: second_skill + "\n"}))
+            return scripted(script, node, model, state, instruction)
+
+        with patch.object(ScriptHandler, "__call__", verify_then_advance):
+            result = self.walk(model_edit=edit, reviews=["approve"] * 3)
+        self.assertEqual(result["stop"], "merged", result.get("halt_detail"))
+        base, = second
+        self.assertEqual(self.merge_parents(), [self.published_heads[1], base])
+        self.assert_drives((pinned, "# Verify the change"), (seen["base"], first_skill), (base, second_skill))
+
+    def test_review_repair_after_a_base_merge_keeps_the_skill_and_size_baseline(self):
+        (self.checkout / ".gitignore").write_text("repair.log\n")
+        self.git("add", ".gitignore")
+        self.git("commit", "-qm", "Ignore the old repair log")
+        self.git("push", "-q", "origin", self.base)
+        pinned = self.git("rev-parse", "HEAD")
+        skill = "# Verify the revised flow"
+        edit, seen = self.builder({VERIFY_SKILL_PATH: skill + "\n", "items.txt": "main\n", ".gitignore": "scratch.log\n"}, self.resolve)
+
+        def repair(model, state, instruction):
+            if state["review"].findings:
+                (self.checkout / "items.txt").write_text("resolved\nwith review fix\n")
+                (self.checkout / "repair.log").write_text("review evidence\n")
+                return
+            return edit(model, state, instruction)
+
+        result = self.walk(model_edit=repair, reviews=["approve", "changes", "approve"])
+        self.assertEqual(result["stop"], "merged", result.get("halt_detail"))
+        self.assert_drives((pinned, "# Verify the change"), (seen["base"], skill), (seen["base"], skill))
+        self.assertIn(f"against base `{seen['base']}`.", self.pr_body)
+        self.assertIn("The change adds or deletes 6 text lines.", self.pr_body)
+
+    def test_head_moved_by_a_human_base_merge_keeps_the_saved_skill(self):
+        pinned = self.git("rev-parse", "HEAD")
+        skill = "# Verify with the merged base"
+        edit, seen = self.builder({VERIFY_SKILL_PATH: skill + "\n"}, self.no_worker)
+        scripted = ScriptHandler.__call__
+        moved = []
+
+        def verify_then_move(script, node, model, state, instruction):
+            if node == "verify" and len(self.published_heads) == 1 and not moved:
+                head = self.remote_head()
+                newer = self.advance_base({VERIFY_SKILL_PATH: "# Verify with the newer base\n"})
+                self.git("fetch", "-q", "origin", self.base)
+                tree = self.git("merge-tree", "--write-tree", head, newer)
+                moved.append(self.git("commit-tree", tree, "-p", head, "-p", newer, "-m", "Human merges the base head"))
+                self.git("push", "origin", f"{moved[0]}:{self.ref}")
+            return scripted(script, node, model, state, instruction)
+
+        def repair(model, state, instruction):
+            if moved:
+                self.assertEqual(self.git("rev-parse", "HEAD"), moved[0])
+                self.assertEqual((self.checkout / VERIFY_SKILL_PATH).read_text(), "# Verify with the newer base\n")
+                (self.checkout / VERIFY_SKILL_PATH).write_text(skill + "\n")
+                (self.checkout / "items.txt").write_text("checked the moved head\n")
+                return
+            return edit(model, state, instruction)
+
+        with (patch.object(ScriptHandler, "__call__", verify_then_move),
+              patch.object(LiveForge, "foreign_commits", side_effect=lambda repo, before, head: [(head, "octocat")])):
+            result = self.walk(model_edit=repair, reviews=["approve", "approve"])
+        self.assertEqual(result["stop"], "merged", result.get("halt_detail"))
+        self.assert_drives((pinned, "# Verify the change"), (seen["base"], skill), (seen["base"], skill))
+        self.assertEqual(self.merge_parents(), moved)
+
+    def test_restart_at_drive_after_a_base_merge_keeps_the_skill(self):
+        skill = "# Verify after restarting"
+        edit, seen = self.builder({VERIFY_SKILL_PATH: skill + "\n"}, self.no_worker)
+        pin = LiveWorkspace.pin_verify_skill
+
+        def crash(workspace, base, entry):
+            if workspace.tracked_file("HEAD", entry) == (skill + "\n").encode():
+                raise SystemExit("restart before driving the merged head")
+            return pin(workspace, base, entry)
+
+        with patch.object(LiveWorkspace, "pin_verify_skill", crash), self.assertRaisesRegex(SystemExit, "restart before driving"):
+            self.walk(model_edit=edit)
+        merged = self.remote_head()
+        resumed = self.walk(self.no_worker)
+        self.assertEqual(resumed["stop"], "merged", resumed.get("halt_detail"))
+        self.assertEqual(self.remote_head(), merged)
+        self.assert_drives((seen["base"], skill))
+
     def test_IM15_a_confirmed_conflict_is_merged_by_foreman_and_resolved_by_the_builder(self):
         check = (
             f"mkdir -p reports; if test -f tests/old_test.txt; then "
