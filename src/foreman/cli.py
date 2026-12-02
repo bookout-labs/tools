@@ -34,6 +34,8 @@ from foreman.outcomes import PAUSES, Halt, exit_code
 from foreman.runner import (AnswerError, CheckpointRuns, IssueLocked, RunPresentation, call_left_running, ended_cancelled,
                             issue_lock, issue_thread, open_run, production_confirmation, ready_action_for,
                             record_escapes, released_issues, run_live_delivery, saved_workspace)
+from foreman.settings import SettingsStore
+from foreman.studio.host import ACTIVE_PORT, LOCAL
 from foreman.worker import CliWorker, CommandRunner, run_worker_command
 from foreman.workspace import ContainerUnavailable, LiveWorkspace, WorkspaceError, commit_sha, head_mismatch_detail
 
@@ -303,13 +305,19 @@ def main(
         return 0
     if args.command == "receive":
         try:
+            address = (args.host, args.port)
+            settings = None
+            if (args.managed and address == (LOCAL, ACTIVE_PORT)
+                    and os.environ.get("FOREMAN_SETTINGS_UI") == os.environ.get("FOREMAN_USE_SETTINGS") == "1"):
+                settings = SettingsStore()
             secret = webhook_secret()
             runs.fill()
             forge = live_run.forge if live_run is not None else LiveForge()
-            address = (args.host, args.port)
+
             def released(answer: Accepted) -> list[str]:
                 return started_by(answer, forge, store)
-            server = (listener(address, secret, runs, run_foreman, released, forge, managed=True) if args.managed
+
+            server = (listener(address, secret, runs, run_foreman, released, forge, managed=True, settings=settings) if args.managed
                       else listener(address, secret, runs, run_foreman, released, forge))
         except (OSError, ValueError) as exc:
             print(f"cannot receive deliveries: {exc}", file=sys.stderr)

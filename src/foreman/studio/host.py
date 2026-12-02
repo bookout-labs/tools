@@ -67,9 +67,10 @@ class Worker:
 
 
 class Host:
-    def __init__(self, root: Path, source: Path):
+    def __init__(self, root: Path, source: Path, *, settings_ui: bool = False):
         self.root = root
         self.source = source
+        self.settings_ui = settings_ui
         self.changed = Event()
 
     @property
@@ -86,8 +87,14 @@ class Host:
     def start(self, sha: str, port: int) -> Worker:
         command = ["uvx", "--from", f"git+https://github.com/{TOOLS}@{sha}", "foreman",
                    "receive", "--managed", "--port", str(port)]
+        env = os.environ.copy()
+        env.pop("FOREMAN_SETTINGS_UI", None)
+        if self.settings_ui:
+            env["FOREMAN_USE_SETTINGS"] = "1"
+            if port == ACTIVE_PORT:
+                env["FOREMAN_SETTINGS_UI"] = "1"
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
-                                   start_new_session=True)
+                                   start_new_session=True, env=env)
         ready = Event()
         installed = Event()
 

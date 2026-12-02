@@ -21,8 +21,11 @@ from foreman.credentials import CredentialFailure, credentials
 from foreman.github import Forge, ForgeError
 from foreman.redaction import redact
 from foreman.release import release
+from foreman.settings import SettingsStore
 from foreman.state import SCHEMA_VERSION, CheckpointVersionError
 from foreman.studio import PORT as PORT
+from foreman.studio.host import LOCAL
+from foreman.studio.settings_ui import SettingsUI, is_settings_path
 
 SECRET_PATH = "~/.config/bookout-foreman/webhook-secret"
 # GitHub waits 10 seconds for a reply and caps a delivery's payload at 25 MB.
@@ -152,10 +155,12 @@ def release_answers(line: str) -> list[Accepted]:
 
 
 def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: Command, released: Released,
-             forge: Forge, *, managed: bool = False) -> ThreadingHTTPServer:
+             forge: Forge, *, managed: bool = False, settings: SettingsStore | None = None) -> ThreadingHTTPServer:
     """Read each delivery on its own connection, so a stalled one delays no other, and decide them one at a time. Each answer
     runs in its own thread once GitHub has its reply, so a long run delays no later delivery, and a wake for a running run
     waits for its lock there. The issue's lock serializes the runs of one issue."""
+    if settings is not None and (not managed or address[0] != LOCAL):
+        raise ValueError("Settings require a managed receiver bound to literal 127.0.0.1")
     deciding = threading.Lock()
     writing_notice = threading.Lock()
     waking: dict[tuple[str, int, str | None, str | None], Future[None]] = {}
@@ -230,12 +235,22 @@ def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: 
         timeout = TIMEOUT
 
         def do_GET(self) -> None:
-            if managed and self.path == "/health":
+            if ui is not None and is_settings_path(self.path):
+                ui.serve(self)
+            elif managed and self.path == "/health":
                 self.reply(200, "-", json.dumps({"sha": release(), "schema_version": SCHEMA_VERSION}))
             else:
                 self.send_error(501)
 
+        def do_PUT(self) -> None:
+            if ui is not None and is_settings_path(self.path):
+                ui.serve(self)
+            else:
+                self.send_error(501)
+
         def do_POST(self) -> None:
+            if ui is not None and is_settings_path(self.path):
+                return ui.serve(self)
             delivery = self.headers.get("X-GitHub-Delivery", "-")
             length = self.headers.get("Content-Length", "")
             if not length.isdecimal() or len(length) > 10:
@@ -294,4 +309,6 @@ def listener(address: tuple[str, int], secret: bytes, runs: SavedRuns, command: 
         def log_message(self, format: str, *args: object) -> None:
             pass
 
-    return ThreadingHTTPServer(address, Delivery)
+    server = ThreadingHTTPServer(address, Delivery)
+    ui = SettingsUI(settings, forge, port=server.server_port) if settings is not None else None
+    return server
