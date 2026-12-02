@@ -29,7 +29,11 @@ class OwnedGroupTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             pidfile = Path(directory) / "leftover.pid"
             started = time.monotonic()
-            done = run_worker_command(["sh", "-c", f"sleep 30 & echo $! > {pidfile}; echo hi"], Path(directory), {})
+            done = run_worker_command(
+                ["sh", "-c", f"sleep 30 & echo $! > {pidfile}; echo hi"],
+                Path(directory),
+                {},
+            )
             self.assertLess(time.monotonic() - started, 10)
             self.assertEqual((done.returncode, done.stdout), (0, "hi\n"))
             self.assertTrue(gone(int(pidfile.read_text())))
@@ -37,8 +41,13 @@ class OwnedGroupTests(unittest.TestCase):
     def test_the_failure_that_ended_the_block_is_the_one_raised(self):
         with TemporaryDirectory() as directory:
             pidfile = Path(directory) / "child.pid"
-            with self.assertRaisesRegex(RuntimeError, "synthetic"), \
-                 owned_group(["sh", "-c", f"sleep 30 & echo $! > {pidfile}; wait"], stdout=subprocess.DEVNULL):
+            with (
+                self.assertRaisesRegex(RuntimeError, "synthetic"),
+                owned_group(
+                    ["sh", "-c", f"sleep 30 & echo $! > {pidfile}; wait"],
+                    stdout=subprocess.DEVNULL,
+                ),
+            ):
                 while not pidfile.is_file() or not pidfile.read_text().strip():
                     time.sleep(0.01)
                 raise RuntimeError("synthetic")
@@ -55,11 +64,17 @@ from foreman.worker import run_worker_command
 with signals_end_foreman():
     run_worker_command(["sh", "-c", "sleep 30 & echo $! > {pidfile}; wait"], Path({directory!r}), {{}})
 """
-            env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
+            env = {
+                **os.environ,
+                "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+            }
             foreman = subprocess.Popen([sys.executable, "-c", script], env=env)
             try:
                 deadline = time.monotonic() + 10
-                while not (pidfile.is_file() and pidfile.read_text().strip()) and time.monotonic() < deadline:
+                while (
+                    not (pidfile.is_file() and pidfile.read_text().strip())
+                    and time.monotonic() < deadline
+                ):
                     time.sleep(0.05)
                 worker = int(pidfile.read_text())
                 foreman.send_signal(signal.SIGTERM)

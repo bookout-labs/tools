@@ -29,14 +29,26 @@ _AXE_PLAYWRIGHT_VERSION = "4.11.1"
 _AXE_CORE_VERSION = "4.11.1"
 _AST_GREP_VERSION = "0.40.5"
 PINNED_PROOF_HELPERS = {
-    "schemathesis": HelperSpec("schemathesis", _SCHEMATHESIS_VERSION, ("schemathesis",),
-                               f"uv tool install schemathesis=={_SCHEMATHESIS_VERSION}"),
-    "axe_core": HelperSpec("@axe-core/playwright", _AXE_PLAYWRIGHT_VERSION, ("node",),
-                           "npm install --save-dev --save-exact playwright "
-                           f"@axe-core/playwright@{_AXE_PLAYWRIGHT_VERSION} axe-core@{_AXE_CORE_VERSION}",
-                           (("axe-core", _AXE_CORE_VERSION),)),
-    "ast_grep": HelperSpec("ast-grep", _AST_GREP_VERSION, ("ast-grep", "sg"),
-                           f"npm install --global @ast-grep/cli@{_AST_GREP_VERSION}"),
+    "schemathesis": HelperSpec(
+        "schemathesis",
+        _SCHEMATHESIS_VERSION,
+        ("schemathesis",),
+        f"uv tool install schemathesis=={_SCHEMATHESIS_VERSION}",
+    ),
+    "axe_core": HelperSpec(
+        "@axe-core/playwright",
+        _AXE_PLAYWRIGHT_VERSION,
+        ("node",),
+        "npm install --save-dev --save-exact playwright "
+        f"@axe-core/playwright@{_AXE_PLAYWRIGHT_VERSION} axe-core@{_AXE_CORE_VERSION}",
+        (("axe-core", _AXE_CORE_VERSION),),
+    ),
+    "ast_grep": HelperSpec(
+        "ast-grep",
+        _AST_GREP_VERSION,
+        ("ast-grep", "sg"),
+        f"npm install --global @ast-grep/cli@{_AST_GREP_VERSION}",
+    ),
 }
 
 
@@ -120,8 +132,17 @@ Lookup = Callable[[str], str | None]
 
 
 def _run(argv: tuple[str, ...], cwd: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(argv, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=300, check=False)
+    return subprocess.run(
+        argv,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=300,
+        check=False,
+    )
 
 
 class _Stop(Exception):
@@ -130,10 +151,15 @@ class _Stop(Exception):
         self.status = status
 
 
-def _unavailable(spec: HelperSpec, package: str, version: str, observed: str | None) -> _Stop:
+def _unavailable(
+    spec: HelperSpec, package: str, version: str, observed: str | None
+) -> _Stop:
     status = HelperStatus.MISSING if observed is None else HelperStatus.VERSION_MISMATCH
     actual = "is missing" if observed is None else f"found {observed!r}"
-    return _Stop(status, f"{package} {version} is required for {spec.package} ({actual}). Run {spec.install}.")
+    return _Stop(
+        status,
+        f"{package} {version} is required for {spec.package} ({actual}). Run {spec.install}.",
+    )
 
 
 def _executable(spec: HelperSpec, lookup: Lookup) -> str:
@@ -141,30 +167,47 @@ def _executable(spec: HelperSpec, lookup: Lookup) -> str:
         if executable := lookup(name):
             return str(Path(executable).absolute())
     names = " or ".join(spec.executables)
-    raise _Stop(HelperStatus.MISSING,
-                f"{names} is missing from PATH. {spec.package} {spec.version} requires it. Run {spec.install}.")
+    raise _Stop(
+        HelperStatus.MISSING,
+        f"{names} is missing from PATH. {spec.package} {spec.version} requires it. Run {spec.install}.",
+    )
 
 
-def _check_version(spec: HelperSpec, executable: str, cwd: Path, run: Runner, prefix: str) -> None:
+def _check_version(
+    spec: HelperSpec, executable: str, cwd: Path, run: Runner, prefix: str
+) -> None:
     process = run((executable, "--version"), cwd)
     banner = process.stdout.strip()
     if process.returncode or banner != f"{prefix} {spec.version}":
-        raise _unavailable(spec, spec.package, spec.version, banner or "an unrecognized version")
+        raise _unavailable(
+            spec, spec.package, spec.version, banner or "an unrecognized version"
+        )
 
 
 def _diagnostic(process: subprocess.CompletedProcess[str]) -> str:
-    return process.stderr.strip() or process.stdout.strip() or f"exit {process.returncode}"
+    return (
+        process.stderr.strip() or process.stdout.strip() or f"exit {process.returncode}"
+    )
 
 
-_CONFORMANCE_CHECKS = ",".join((
-    "not_a_server_error", "status_code_conformance", "content_type_conformance",
-    "response_headers_conformance", "response_schema_conformance",
-))
+_CONFORMANCE_CHECKS = ",".join(
+    (
+        "not_a_server_error",
+        "status_code_conformance",
+        "content_type_conformance",
+        "response_headers_conformance",
+        "response_schema_conformance",
+    )
+)
 
 
 def run_schemathesis(
-    schema: str | Path, base_url: str, *, cwd: Path,
-    run: Runner = _run, lookup: Lookup = shutil.which,
+    schema: str | Path,
+    base_url: str,
+    *,
+    cwd: Path,
+    run: Runner = _run,
+    lookup: Lookup = shutil.which,
 ) -> ProofHelperResult:
     """Check responses to schema-valid requests against the OpenAPI contract."""
     spec = PINNED_PROOF_HELPERS["schemathesis"]
@@ -173,34 +216,80 @@ def run_schemathesis(
         _check_version(spec, executable, cwd, run, "schemathesis, version")
         with TemporaryDirectory(prefix=".schemathesis-", dir=cwd) as scratch:
             report = Path(scratch).resolve() / "junit.xml"
-            process = run((
-                executable, "run", "--url", base_url, "--seed", "1", "--workers", "1",
-                "--mode", "positive", "--phases", "fuzzing", "--checks", _CONFORMANCE_CHECKS,
-                "--report", "junit", "--report-junit-path", str(report), "--", str(schema),
-            ), cwd)
+            process = run(
+                (
+                    executable,
+                    "run",
+                    "--url",
+                    base_url,
+                    "--seed",
+                    "1",
+                    "--workers",
+                    "1",
+                    "--mode",
+                    "positive",
+                    "--phases",
+                    "fuzzing",
+                    "--checks",
+                    _CONFORMANCE_CHECKS,
+                    "--report",
+                    "junit",
+                    "--report-junit-path",
+                    str(report),
+                    "--",
+                    str(schema),
+                ),
+                cwd,
+            )
             if not report.is_file():
-                return ProofHelperResult(HelperStatus.ERROR, message=f"Schemathesis produced no JUnit report. {_diagnostic(process)}")
+                return ProofHelperResult(
+                    HelperStatus.ERROR,
+                    message=f"Schemathesis produced no JUnit report. {_diagnostic(process)}",
+                )
             cases = list(ElementTree.parse(report).iter("testcase"))
         findings = tuple(
-            ProofFinding("openapi_conformance", case.get("name", ""), _junit_message(failure))
-            for case in cases for failure in case.findall("failure")
+            ProofFinding(
+                "openapi_conformance", case.get("name", ""), _junit_message(failure)
+            )
+            for case in cases
+            for failure in case.findall("failure")
         )
-        errors = tuple(_junit_message(error) for case in cases for error in case.findall("error"))
-        if errors or process.returncode not in (0, 1) or (process.returncode == 1 and not findings):
-            return ProofHelperResult(HelperStatus.ERROR, findings, "\n".join(errors) or _diagnostic(process))
+        errors = tuple(
+            _junit_message(error) for case in cases for error in case.findall("error")
+        )
+        if (
+            errors
+            or process.returncode not in (0, 1)
+            or (process.returncode == 1 and not findings)
+        ):
+            return ProofHelperResult(
+                HelperStatus.ERROR, findings, "\n".join(errors) or _diagnostic(process)
+            )
         if findings:
             return ProofHelperResult(HelperStatus.FAILED, findings)
         if not any(case.find("skipped") is None for case in cases):
-            return ProofHelperResult(HelperStatus.ERROR, message="Schemathesis ran no OpenAPI cases.")
+            return ProofHelperResult(
+                HelperStatus.ERROR, message="Schemathesis ran no OpenAPI cases."
+            )
         return ProofHelperResult(HelperStatus.PASSED)
     except _Stop as exc:
         return ProofHelperResult(exc.status, message=str(exc))
     except (OSError, subprocess.TimeoutExpired, ElementTree.ParseError) as exc:
-        return ProofHelperResult(HelperStatus.ERROR, message=f"Schemathesis could not complete the proof. {exc}")
+        return ProofHelperResult(
+            HelperStatus.ERROR,
+            message=f"Schemathesis could not complete the proof. {exc}",
+        )
 
 
 def _junit_message(element: ElementTree.Element) -> str:
-    return "\n".join(text for text in (element.get("message"), element.text) if text and text.strip()) or element.tag
+    return (
+        "\n".join(
+            text
+            for text in (element.get("message"), element.text)
+            if text and text.strip()
+        )
+        or element.tag
+    )
 
 
 _AXE_VERSIONS = """
@@ -285,8 +374,14 @@ _NODE_PACKAGES = TypeAdapter(dict[str, str | None])
 
 
 def run_axe(
-    targets: Sequence[str], *, cwd: Path, base_url: str = "", tags: Sequence[str] = DEFAULT_WCAG_TAGS,
-    allow_redirects: bool = False, run: Runner = _run, lookup: Lookup = shutil.which,
+    targets: Sequence[str],
+    *,
+    cwd: Path,
+    base_url: str = "",
+    tags: Sequence[str] = DEFAULT_WCAG_TAGS,
+    allow_redirects: bool = False,
+    run: Runner = _run,
+    lookup: Lookup = shutil.which,
 ) -> ProofHelperResult:
     """Audit HTTP URLs or relative routes in Playwright, rejecting redirects by default."""
     spec = PINNED_PROOF_HELPERS["axe_core"]
@@ -294,38 +389,86 @@ def run_axe(
         node = _executable(spec, lookup)
         probe = run((node, "--eval", _AXE_VERSIONS), cwd)
         if probe.returncode:
-            return ProofHelperResult(HelperStatus.ERROR, message=f"Cannot check axe package versions. {_diagnostic(probe)}")
+            return ProofHelperResult(
+                HelperStatus.ERROR,
+                message=f"Cannot check axe package versions. {_diagnostic(probe)}",
+            )
         packages = _NODE_PACKAGES.validate_json(probe.stdout, strict=True)
         for package, version in ((spec.package, spec.version), *spec.dependencies):
             if (observed := packages[package]) != version:
                 raise _unavailable(spec, package, version, observed)
         if packages["playwright"] is None:
-            raise _Stop(HelperStatus.MISSING, f"Playwright is missing for {spec.package} {spec.version}. Run {spec.install}.")
+            raise _Stop(
+                HelperStatus.MISSING,
+                f"Playwright is missing for {spec.package} {spec.version}. Run {spec.install}.",
+            )
         urls = tuple(urljoin(base_url, target) for target in targets)
-        if not urls or not tags or any(
-            url.scheme not in ("http", "https") or not url.hostname for url in map(urlsplit, urls)
+        if (
+            not urls
+            or not tags
+            or any(
+                url.scheme not in ("http", "https") or not url.hostname
+                for url in map(urlsplit, urls)
+            )
         ):
-            return ProofHelperResult(HelperStatus.ERROR, message="Provide HTTP(S) audit URLs and at least one WCAG tag.")
-        audit = run((node, "--eval", _AXE_AUDIT, "--", json.dumps(urls), json.dumps(tuple(tags)),
-                     json.dumps(allow_redirects)), cwd)
+            return ProofHelperResult(
+                HelperStatus.ERROR,
+                message="Provide HTTP(S) audit URLs and at least one WCAG tag.",
+            )
+        audit = run(
+            (
+                node,
+                "--eval",
+                _AXE_AUDIT,
+                "--",
+                json.dumps(urls),
+                json.dumps(tuple(tags)),
+                json.dumps(allow_redirects),
+            ),
+            cwd,
+        )
         if audit.returncode:
-            return ProofHelperResult(HelperStatus.ERROR, message=f"Playwright axe audit failed. {_diagnostic(audit)}")
+            return ProofHelperResult(
+                HelperStatus.ERROR,
+                message=f"Playwright axe audit failed. {_diagnostic(audit)}",
+            )
         pages = _AXE_REPORT.validate_json(audit.stdout)
         if tuple(page.url for page in pages) != urls:
-            return ProofHelperResult(HelperStatus.ERROR, message="Playwright axe report does not cover the requested URLs.")
+            return ProofHelperResult(
+                HelperStatus.ERROR,
+                message="Playwright axe report does not cover the requested URLs.",
+            )
         findings: list[ProofFinding] = []
         for page in pages:
             if page.violations is None:
-                findings.append(ProofFinding("unexpected_redirect", page.url,
-                                             f"Unexpected redirect from {page.url} to {page.final_url}."))
+                findings.append(
+                    ProofFinding(
+                        "unexpected_redirect",
+                        page.url,
+                        f"Unexpected redirect from {page.url} to {page.final_url}.",
+                    )
+                )
             else:
-                findings.extend(ProofFinding(violation.id, page.final_url, violation.help,
-                                             violation.impact, violation.nodes) for violation in page.violations)
-        return ProofHelperResult(HelperStatus.FAILED if findings else HelperStatus.PASSED, tuple(findings))
+                findings.extend(
+                    ProofFinding(
+                        violation.id,
+                        page.final_url,
+                        violation.help,
+                        violation.impact,
+                        violation.nodes,
+                    )
+                    for violation in page.violations
+                )
+        return ProofHelperResult(
+            HelperStatus.FAILED if findings else HelperStatus.PASSED, tuple(findings)
+        )
     except _Stop as exc:
         return ProofHelperResult(exc.status, message=str(exc))
     except (KeyError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
-        return ProofHelperResult(HelperStatus.ERROR, message=f"Playwright axe could not complete the proof. {exc}")
+        return ProofHelperResult(
+            HelperStatus.ERROR,
+            message=f"Playwright axe could not complete the proof. {exc}",
+        )
 
 
 _REWRITE_MATCHES = TypeAdapter(tuple[RewriteMatch, ...])
@@ -336,8 +479,15 @@ def _ast_grep_errors(process: subprocess.CompletedProcess[str]) -> bool:
 
 
 def run_ast_grep(
-    pattern: str, rewrite: str, lang: str, paths: Sequence[str | Path] = (".",), *,
-    cwd: Path, apply: bool = False, run: Runner = _run, lookup: Lookup = shutil.which,
+    pattern: str,
+    rewrite: str,
+    lang: str,
+    paths: Sequence[str | Path] = (".",),
+    *,
+    cwd: Path,
+    apply: bool = False,
+    run: Runner = _run,
+    lookup: Lookup = shutil.which,
 ) -> RewriteResult:
     """Preview proposed edits and optionally ask ast-grep to apply them in the worker checkout."""
     spec = PINNED_PROOF_HELPERS["ast_grep"]
@@ -346,33 +496,66 @@ def run_ast_grep(
         executable = _executable(spec, lookup)
         _check_version(spec, executable, cwd, run, "ast-grep")
         if not paths:
-            return RewriteResult(HelperStatus.ERROR, message="Provide at least one ast-grep search path.")
-        command = (executable, "run", f"--pattern={pattern}", f"--rewrite={rewrite}", f"--lang={lang}")
+            return RewriteResult(
+                HelperStatus.ERROR, message="Provide at least one ast-grep search path."
+            )
+        command = (
+            executable,
+            "run",
+            f"--pattern={pattern}",
+            f"--rewrite={rewrite}",
+            f"--lang={lang}",
+        )
         targets = ("--", *(str(path) for path in paths))
         preview = run((*command, "--json=compact", *targets), cwd)
         if preview.returncode not in (0, 1) or _ast_grep_errors(preview):
-            return RewriteResult(HelperStatus.ERROR, message=f"ast-grep preview failed. {_diagnostic(preview)}")
-        matches = tuple(sorted(_REWRITE_MATCHES.validate_json(preview.stdout),
-                               key=lambda match: (match.file, match.range.byte_offset.start)))
+            return RewriteResult(
+                HelperStatus.ERROR,
+                message=f"ast-grep preview failed. {_diagnostic(preview)}",
+            )
+        matches = tuple(
+            sorted(
+                _REWRITE_MATCHES.validate_json(preview.stdout),
+                key=lambda match: (match.file, match.range.byte_offset.start),
+            )
+        )
         if preview.returncode != (0 if matches else 1):
-            return RewriteResult(HelperStatus.ERROR, message=f"ast-grep preview exit disagrees with its report. {_diagnostic(preview)}")
+            return RewriteResult(
+                HelperStatus.ERROR,
+                message=f"ast-grep preview exit disagrees with its report. {_diagnostic(preview)}",
+            )
         if apply and matches:
             for first, second in pairwise(matches):
-                first_span, second_span = first.range.byte_offset, second.range.byte_offset
+                first_span, second_span = (
+                    first.range.byte_offset,
+                    second.range.byte_offset,
+                )
                 if first.file == second.file and second_span.start < first_span.end:
-                    return RewriteResult(HelperStatus.FAILED, matches, message=(
-                        f"ast-grep matches overlap in {first.file}: "
-                        f"{first.text!r} at bytes [{first_span.start}, {first_span.end}) and "
-                        f"{second.text!r} at bytes [{second_span.start}, {second_span.end}). "
-                        "Apply the rewrite in separate passes or narrow the pattern."
-                    ))
+                    return RewriteResult(
+                        HelperStatus.FAILED,
+                        matches,
+                        message=(
+                            f"ast-grep matches overlap in {first.file}: "
+                            f"{first.text!r} at bytes [{first_span.start}, {first_span.end}) and "
+                            f"{second.text!r} at bytes [{second_span.start}, {second_span.end}). "
+                            "Apply the rewrite in separate passes or narrow the pattern."
+                        ),
+                    )
             # ast-grep selects its JSON printer before the printer that writes files.
             update = run((*command, "--update-all", *targets), cwd)
             if update.returncode or _ast_grep_errors(update):
-                return RewriteResult(HelperStatus.ERROR, matches, message=f"ast-grep update failed. {_diagnostic(update)}")
+                return RewriteResult(
+                    HelperStatus.ERROR,
+                    matches,
+                    message=f"ast-grep update failed. {_diagnostic(update)}",
+                )
             return RewriteResult(HelperStatus.PASSED, matches, applied=True)
         return RewriteResult(HelperStatus.PASSED, matches)
     except _Stop as exc:
         return RewriteResult(exc.status, message=str(exc))
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-        return RewriteResult(HelperStatus.ERROR, matches, message=f"ast-grep could not complete the rewrite. {exc}")
+        return RewriteResult(
+            HelperStatus.ERROR,
+            matches,
+            message=f"ast-grep could not complete the rewrite. {exc}",
+        )

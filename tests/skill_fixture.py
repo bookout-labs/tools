@@ -13,7 +13,14 @@ from foreman.delivery import stage_text
 from foreman.dry_run import CLEAR, scripted_weights
 from foreman.scorers import SCORERS
 from foreman.spec_check import SpecHistory, accept
-from foreman.stage_output import PlanState, CandidateSlice, SliceProvenanceRecord, SpecCandidate, SpecAuthor, SpecTarget
+from foreman.stage_output import (
+    PlanState,
+    CandidateSlice,
+    SliceProvenanceRecord,
+    SpecCandidate,
+    SpecAuthor,
+    SpecTarget,
+)
 from foreman.skill_rules import export_skills, git
 
 
@@ -34,12 +41,23 @@ def fixture_pins(root: Path) -> tuple[SkillPin, SkillPin]:
             path.write_text("Synthetic method.\n", encoding="utf-8")
     git(root, "add", "--", *directories.values())
     git(
-        root, "-c", "user.name=Foreman", "-c", "user.email=foreman@example.invalid",
-        "-c", "commit.gpgSign=false", "commit", "--quiet", "-m", "Synthetic skill fixture",
+        root,
+        "-c",
+        "user.name=Foreman",
+        "-c",
+        "user.email=foreman@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "--quiet",
+        "-m",
+        "Synthetic skill fixture",
     )
     commit = git(root, "rev-parse", "HEAD")
-    return (SkillPin(repository=str(root.resolve()), commit=commit),
-            SkillPin(repository=str(root.resolve()), commit=commit, directory="skills"))
+    return (
+        SkillPin(repository=str(root.resolve()), commit=commit),
+        SkillPin(repository=str(root.resolve()), commit=commit, directory="skills"),
+    )
 
 
 def fixture_pin(root: Path) -> SkillPin:
@@ -53,10 +71,23 @@ def verify_checkout() -> Iterator[Path]:
         root = Path(directory).resolve()
         git(root, "init", "--quiet")
         (root / ".claude/skills/verify-web").mkdir(parents=True)
-        (root / ".claude/skills/verify-web/SKILL.md").write_text("# Verify the web app\n", encoding="utf-8")
+        (root / ".claude/skills/verify-web/SKILL.md").write_text(
+            "# Verify the web app\n", encoding="utf-8"
+        )
         git(root, "add", "--", ".claude")
-        git(root, "-c", "user.name=Foreman", "-c", "user.email=foreman@example.invalid",
-            "-c", "commit.gpgSign=false", "commit", "--quiet", "-m", "Verify skill")
+        git(
+            root,
+            "-c",
+            "user.name=Foreman",
+            "-c",
+            "user.email=foreman@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "--quiet",
+            "-m",
+            "Verify skill",
+        )
         yield root
 
 
@@ -65,7 +96,14 @@ def skill_fixture(config: Config | None = None) -> Iterator[tuple[Config, Path]]
     with TemporaryDirectory(prefix="foreman-skills-") as directory:
         scratch = Path(directory)
         pstack, matt_skills = fixture_pins(scratch / "fixture")
-        yield replace(config if config is not None else load_config(), pstack=pstack, matt_skills=matt_skills), scratch
+        yield (
+            replace(
+                config if config is not None else load_config(),
+                pstack=pstack,
+                matt_skills=matt_skills,
+            ),
+            scratch,
+        )
 
 
 @dataclass
@@ -84,16 +122,29 @@ def stored_slice(item: Mapping[str, object]) -> dict[str, object]:
     return {**item, "provenance": PROVENANCE}
 
 
-def approved_spec(item: Mapping[str, object], target: SpecTarget, spec: str = "") -> PlanState:
-    candidate = SpecCandidate(slices=[CandidateSlice.model_validate(item)], spec=spec, work_kind="feature",
-                              author=AUTHOR, target=target)
+def approved_spec(
+    item: Mapping[str, object], target: SpecTarget, spec: str = ""
+) -> PlanState:
+    candidate = SpecCandidate(
+        slices=[CandidateSlice.model_validate(item)],
+        spec=spec,
+        work_kind="feature",
+        author=AUTHOR,
+        target=target,
+    )
     checked = accept(SpecHistory(), CLEAR, candidate)
-    return candidate.update(PlanState(spec_gate="ready", spec_history={"rounds": checked.history.rounds}), single=True)
+    return candidate.update(
+        PlanState(spec_gate="ready", spec_history={"rounds": checked.history.rounds}),
+        single=True,
+    )
 
 
 def score_reply(args: Sequence[str]) -> dict[str, object] | None:
     """A scorer's first label, for a scripted worker asked to grade a finished run."""
-    if scorer := next((scorer for scorer in SCORERS.values() if args[-1].startswith(scorer.question)), None):
+    if scorer := next(
+        (scorer for scorer in SCORERS.values() if args[-1].startswith(scorer.question)),
+        None,
+    ):
         return {"label": scorer.labels[0], "reason": "Scored by the fixture."}
     return None
 
@@ -107,6 +158,8 @@ def checker_reply(args: Sequence[str]) -> dict[str, object] | None:
         return scored
     if args[-1].startswith(stage_text("spec_check")):
         return CLEAR.model_dump()
-    if args[-1].startswith(stage_text("review")) and (PASS_LABELS["b"] in args[-1] or PASS_LABELS["c"] in args[-1]):
+    if args[-1].startswith(stage_text("review")) and (
+        PASS_LABELS["b"] in args[-1] or PASS_LABELS["c"] in args[-1]
+    ):
         return {"findings": [], "human_question": None}
     return None
