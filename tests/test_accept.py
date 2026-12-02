@@ -338,6 +338,7 @@ class ReplacementCheckoutTest(PublicationFixture):
         head = self.advance_origin()
         self.labels.append("Ready")
         self.ready_at = "2026-11-28T00:00:02Z"
+        self.ready_id += 1
 
         def ask(cwd):
             self.assertEqual((cwd / "items.txt").read_text(), "base\n")

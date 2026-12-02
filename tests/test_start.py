@@ -633,6 +633,7 @@ class InterruptedRunTest(WakeTest):
         budget_exceeded with no worker call. Its report shows the call as interrupted with that charge. After the operator
         raises the caps and adds Ready again, the builder call is made, in a fresh session."""
         self.killed_in_repair()
+        previous, _ = self.saved()
         self.assertFalse(fresh(self.cut))
         self.github.settings["FOREMAN_HUMAN_LOGIN"] = "someone-else"
         self.github.ready_again(8)
@@ -643,7 +644,10 @@ class InterruptedRunTest(WakeTest):
             _, _, resumed = self.start(skills=skills)
         skills.assert_not_called()
         self.assertEqual((doctor.call_count, builds), (1, []))
-        self.assertEqual(resumed["start"], StartSettings(human_login="someone-else", max_tokens=DEFAULT_TOKEN_CAP, max_budget_usd="3", review_round_offset=1))
+        self.assertEqual(resumed["start"], previous.model_copy(update={
+            "human_login": "someone-else", "max_tokens": DEFAULT_TOKEN_CAP, "max_budget_usd": "3",
+        }))
+        self.assertEqual(len(resumed["review"].review_findings), 1)
         self.github.settings["FOREMAN_HUMAN_LOGIN"] = "fixture-owner"
         cut = resumed["attempts"][-1]
         repaired = [(attempt["stage"], attempt["outcome"]) for attempt in resumed["attempts"]][-2:]
