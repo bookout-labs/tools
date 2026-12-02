@@ -62,7 +62,8 @@ class ChecksState(BaseModel, frozen=True, extra="forbid"):
     # The contract's verify skill path and the JUnit XML reports its check writes, read at the pinned base.
     verify_skill: str = ""
     test_report: list[str] = []
-    # Each test's result in the base's report, which prepare kept from the check at the pinned base. None until it ran.
+    # The base head Foreman last merged and the check report for the candidate's base.
+    merged_base: str = ""
     base_tests: TestReport | None = None
     # The acceptance tests the writer reported, and their content digest once Foreman proved them (IM5).
     acceptance_tests: list[str] = []
@@ -80,8 +81,12 @@ class ChecksState(BaseModel, frozen=True, extra="forbid"):
     checked_tree: str = ""
     verified_head: str = ""
 
+    def candidate_base(self, pinned: str) -> str:
+        return self.merged_base or pinned
+
     def for_attempt(self) -> "ChecksState":
-        return ChecksState(check=self.check, verify_skill=self.verify_skill, test_report=self.test_report, base_tests=self.base_tests,
+        return ChecksState(check=self.check, verify_skill=self.verify_skill, test_report=self.test_report,
+                           merged_base=self.merged_base, base_tests=self.base_tests,
                            acceptance_tests=self.acceptance_tests, accepted_digest=self.accepted_digest, verify_failures=self.verify_failures,
                            mutation=self.mutation, sample_cap=self.sample_cap, equivalent_mutations=self.equivalent_mutations,
                            verify=self.verify if self.verify in FAILED else "",
@@ -89,7 +94,7 @@ class ChecksState(BaseModel, frozen=True, extra="forbid"):
                            failure_output=self.failure_output if self.verify in FAILED else "")
 
 
-SCHEMA_VERSION = 50
+SCHEMA_VERSION = 51
 
 
 def checkpoint_serializer() -> JsonPlusSerializer:

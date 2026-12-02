@@ -176,7 +176,11 @@ def explanation(state: "DeliveryState", workspace: Workspace) -> str:
     work, target = state["work"], state["run"]
     head = work.head_sha
     assert head
-    base = (work.base_merge.head if work.base_merge else None) or target.base_sha
+    base = state["checks"].candidate_base(target.base_sha)
+    try:
+        lines = f"The change adds or deletes {workspace.line_change_count(base, head)} text lines."
+    except WorkspaceError:
+        lines = "The changed line count is unavailable."
     allow_shas = (target.base_sha, base, head)
     render_prose = partial(prose, allow_shas=allow_shas)
     sections = _implementation_sections(state.get("implementation", ""))
@@ -189,7 +193,7 @@ def explanation(state: "DeliveryState", workspace: Workspace) -> str:
     reverse = reverse or ("Before merge, post a comment on the issue with `foreman stop` on its first line. "
                           "After merge, request a revert of this pull request.")
     return "\n\n".join((
-        START, redact(f"Foreman checked revision `{head}` against base `{base}`.", allow_shas=allow_shas),
+        START, redact(f"Foreman checked revision `{head}` against base `{base}`. {lines}", allow_shas=allow_shas),
         *(f"### {heading}\n\n{paragraph}" for heading, paragraph in zip(HEADINGS, (why, where, proof, reverse), strict=True)),
         END,
     ))

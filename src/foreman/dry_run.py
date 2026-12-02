@@ -218,7 +218,7 @@ class DryRun:
             return outcome
         return call
 
-    def reconcile(self, parent: str, branch: str, base_branch: str, *, base: str | None = None) -> ImplementationCandidate:
+    def reconcile(self, parent: str, branch: str, base: str, *, allow_moved_head: bool = False) -> ImplementationCandidate:
         return {"tree": self.tree(None)}
 
     def fingerprint(self) -> str:
@@ -347,6 +347,9 @@ class DryRun:
 
     def changed_lines(self, base: str, tree: str) -> list[str]:
         return []
+
+    def line_change_count(self, base: str, tree: str) -> int:
+        return 0
 
     def tracked_file(self, base: str, path: str) -> bytes | None:
         return LiveWorkspace(self.checkout).tracked_file("HEAD" if base == self.head else base, path) if self.checkout is not None else None

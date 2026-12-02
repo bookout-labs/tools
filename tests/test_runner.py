@@ -143,7 +143,7 @@ class FakeWorkspace(LiveWorkspace):
             return 0
         return super()._run_prepared(command, seconds, log)
 
-    def reconcile(self, parent, branch, base_branch, *, base=None):
+    def reconcile(self, parent, branch, base, *, allow_moved_head=False):
         return None if self.current.clean else {"tree": self.tree(None)}
 
     def tree(self, head):
@@ -156,6 +156,9 @@ class FakeWorkspace(LiveWorkspace):
     def changed_lines(self, base, tree):
         # The synthetic candidate's tree is no Git tree, so the mutation sample is empty.
         return []
+
+    def line_change_count(self, base, tree):
+        return 0
 
     def validate_origin(self, repo):
         pass
@@ -2433,7 +2436,8 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.assertEqual((result["plan"].slice["kind"], result["checks"].check), ("protected", proof_command("exit 0")))
         self.assertTrue(any("granted exactly as written. Run it unchanged, with no wrapper, prefix, suffix or chained command, "
                             f"and never run one segment of it alone:\n{proof_command('exit 0')}" in prompt for prompt in self.prompts))
-        self.assertTrue(any(f"{VERIFY_SKILL_PATH} at the pinned base" in prompt for prompt in self.prompts))
+        skill = f"{VERIFY_SKILL_PATH} at the candidate's base {result['run'].base_sha}"
+        self.assertTrue(any(skill in prompt for prompt in self.prompts))
 
     def test_feature_children_share_one_parent_build_review_and_merge(self):
         self.github = FakeGitHub(["Ready"])
