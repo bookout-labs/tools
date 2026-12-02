@@ -61,10 +61,10 @@ MERGE_WAIT_STEPS = ["merge.arm", "merge.observe"]
 MERGED_STEPS = [*MERGE_WAIT_STEPS, "merge.confirm", "merge.release", "merge.report"]
 
 
-def walk(handler, check="npm run check", config=None, *, slice=EMPTY_SLICE, commands=None, checkout=None):
+def walk(handler, check="npm run check", config=None, *, slice=EMPTY_SLICE, commands=None, checkout=None, repo="DoctorCRE/doctorcre-engine"):
     with skill_fixture(config) as (fixture_config, scratch):
         return run_delivery(
-            handler, repo="DoctorCRE/doctorcre-engine", request="Add a field",
+            handler, repo=repo, request="Add a field",
             contract=contract_text(check, wrapped=False), slice=slice, config=fixture_config, scratch=scratch, commands=commands, checkout=checkout,
         )
 

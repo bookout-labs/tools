@@ -45,7 +45,7 @@ class GlossaryTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Missing glossary"):
                     glossary.validate_glossary(SOURCE)
 
-    def test_built_wheel_contains_the_live_glossary(self):
+    def test_built_wheel_supplies_glossaries_to_the_review_worker(self):
         with TemporaryDirectory() as directory:
             source = Path(directory) / "source"
             shutil.copytree(ROOT / "src", source / "src", symlinks=True, ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"))
@@ -58,6 +58,15 @@ class GlossaryTests(unittest.TestCase):
             with ZipFile(wheel) as archive:
                 self.assertEqual(archive.read("foreman/glossary.toml"), SOURCE.encode("utf-8"))
                 archive.extractall(installed)
-            env = {**os.environ, "PYTHONPATH": str(installed)}
-            subprocess.run([sys.executable, "-c", "from foreman.glossary import load_glossary; load_glossary()"],
-                           cwd=directory, env=env, check=True, capture_output=True)
+            env = {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, (installed, ROOT, ROOT / "tests")))}
+            result = subprocess.run(
+                [sys.executable, "-c", """
+from pathlib import Path
+import unittest
+from foreman import glossary
+assert Path(glossary.__file__).is_relative_to(Path.cwd() / "installed")
+unittest.main(module=None)
+""", "test_review_context.WorkspaceReviewContextTest.test_worker_reads_the_tools_proposal_at_the_committed_head"],
+                cwd=directory, env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)

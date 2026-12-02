@@ -74,12 +74,10 @@ def _qualified(value: object, domains: Iterable[str]) -> TypeGuard[str]:
     return domain in domains and (bool(source and label.strip()) if domain == "route" else bool(name) and name == name.strip())
 
 
-def validate_glossary(text: str) -> dict[str, object]:
+def _validate_glossary(text: str, domains: Iterable[str], required: set[str] | None) -> dict[str, object]:
     glossary: dict[str, object] = tomllib.loads(text)
-    inventory = _inventory()
-    if empty := sorted(domain for domain, names in inventory.items() if not names):
-        raise ValueError("Missing glossary owner data for " + ", ".join(empty))
-    required = {f"{domain}.{name}" for domain, names in inventory.items() for name in names}
+    if not glossary:
+        raise ValueError("The glossary has no terms.")
     owned, forbidden = Counter[str](), set[str]()
     for term, value in sorted(glossary.items()):
         if not _one_line(term) or not isinstance(value, dict):
@@ -94,22 +92,37 @@ def validate_glossary(text: str) -> dict[str, object]:
             if not isinstance(values, list):
                 raise ValueError(f"{term}: {field} must be an array of qualified identifiers")
             for name in cast(list[object], values):
-                if not _qualified(name, inventory):
+                if not _qualified(name, domains):
                     raise ValueError(f"{term}: invalid {field} identifier {name!r}")
                 if field == "not":
                     forbidden.add(name)
                 else:
                     owned[name] += 1
 
-    problems = {
+    problems = {} if required is None else {
         "missing": required - owned.keys(),
         "stale": owned.keys() - required,
-        "duplicate ownership": {name for name, count in owned.items() if count > 1},
-        "forbidden": forbidden & (required | owned.keys()),
     }
+    problems.update({
+        "duplicate ownership": {name for name, count in owned.items() if count > 1},
+        "forbidden": forbidden & ((required or set()) | owned.keys()),
+    })
     if errors := [f"{kind}: {', '.join(sorted(names))}" for kind, names in problems.items() if names]:
         raise ValueError("\n".join(errors))
     return glossary
+
+
+def validate_glossary(text: str) -> dict[str, object]:
+    inventory = _inventory()
+    if empty := sorted(domain for domain, names in inventory.items() if not names):
+        raise ValueError("Missing glossary owner data for " + ", ".join(empty))
+    required = {f"{domain}.{name}" for domain, names in inventory.items() for name in names}
+    return _validate_glossary(text, inventory, required)
+
+
+def parse_glossary_proposal(text: str) -> dict[str, object]:
+    # The candidate's owner declarations can differ from the running revision's inventory.
+    return _validate_glossary(text, _inventory(), None)
 
 
 def load_glossary() -> dict[str, object]:
