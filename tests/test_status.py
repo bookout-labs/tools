@@ -61,7 +61,8 @@ class StatusTest(unittest.TestCase):
                 self.assertEqual(admitted.label, STOPPED_LABEL)
                 self.assertIn(f"Foreman halted with {code}. {HALTS[code].reason}", admitted.text)
                 self.assertIn("Synthetic detail.", admitted.text)
-                self.assertEqual("Remove and add Ready to resume at the halted step." in admitted.text, HALTS[code].recovery == "retry")
+                generic_retry = HALTS[code].recovery == "retry" and code != Halt.base_protected_changed
+                self.assertEqual("Remove and add Ready to resume at the halted step." in admitted.text, generic_retry)
                 self.assertEqual(admitted.facts, [])
                 # Before admission Foreman owns no label.
                 self.assertIsNone(status_of(result(code.value, base="", halt=code.value, halt_detail="Synthetic detail."), "triage", None).label)

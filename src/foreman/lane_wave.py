@@ -139,6 +139,12 @@ def prepare_wave(state: DeliveryState, run: StageRun, plan: LanePlan, steps: Lan
             dispatch = steps.dispatch(lane, local, stage)
             inputs: DispatchState = {"caller": local, "stage": stage, **cursor.dispatch}
             offer = dispatch.quote(inputs)
+            if isinstance(offer, DispatchQuote):
+                claude = ModelSpec.parse(offer.plan["models"][offer.index]).family == "claude"
+                if claude and metered == cents:
+                    continue
+                metered += claude
+                offer = dispatch.skill_quote(offer)
             if not isinstance(offer, DispatchQuote):
                 halt = LaneHalt(code=offer["halt"], detail=offer["detail"]) if offer else LaneHalt(
                     code=Halt.worker_unavailable, detail=f"No qualified worker available for {stage}.")
@@ -148,10 +154,6 @@ def prepare_wave(state: DeliveryState, run: StageRun, plan: LanePlan, steps: Lan
                                                                            "fingerprint": cursor.dispatch.get("fingerprint", "")}})
                 next_build = build.model_copy(update={"cursors": {**cursors, lane.id: cursor.model_copy(update={"halt": halt})}})
                 return {**answered, "lane_build": next_build, **stopped(halt.code, halt.detail)}
-            claude = ModelSpec.parse(offer.plan["models"][offer.index]).family == "claude"
-            if claude and metered == cents:
-                continue
-            metered += claude
             paid.append((len(wave), stage, dispatch, inputs, offer, cursor.dispatch))
         wave.append(turn)
         if len(wave) == cap:
@@ -249,8 +251,6 @@ def run_wave(state: DeliveryState, run: StageRun, plan: LanePlan, steps: LaneSte
     launches: dict[str, Callable[[], WorkerResult]] = {}
     if not recover and not boundary:
         for lane, (call, dispatch, inputs, _) in calls.items():
-            if call.start != run.start:
-                continue
             model = ModelSpec.parse(call.reservation["model"])
             try:
                 if lane:
@@ -264,6 +264,8 @@ def run_wave(state: DeliveryState, run: StageRun, plan: LanePlan, steps: LaneSte
                     launches[lane] = launch
                 else:
                     results[lane] = {**launch}
+                    if launch["halt"] == Halt.skill_missing:
+                        return {"lane_build": build, **stopped(launch["halt"], launch["detail"])}
     if results:
         launches.clear()
     if launches:
