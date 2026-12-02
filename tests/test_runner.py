@@ -1078,7 +1078,7 @@ class CliWorkerTest(unittest.TestCase):
                     self.assertEqual(
                         json.loads(args[-1].split("Delivery state:\n")[1])["run"],
                         RunState(issue=12).model_dump(
-                            mode="json", exclude={"model_orders"}
+                            mode="json", exclude={"model_orders", "review_family"}
                         ),
                     )
                     expected_env = (
