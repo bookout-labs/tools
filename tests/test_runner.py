@@ -11126,7 +11126,7 @@ class HaltedRunTest(unittest.TestCase):
                 )
                 dispatcher = CliWorker(
                     self.root,
-                    lambda args, *unused: worker_reply(
+                    lambda args, *_: worker_reply(
                         args, checker_reply(args) or {"triage": "plan"}
                     ),
                     scratch_root=self.checkpoint.parent,

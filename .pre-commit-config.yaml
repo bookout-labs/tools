@@ -1,0 +1,33 @@
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: Ruff lint
+        entry: uv run ruff check src tests
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: ruff-format
+        name: Ruff format
+        entry: uv run ruff format --check src tests
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: pyright
+        name: Pyright
+        entry: uv run pyright
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: deptry
+        name: deptry
+        entry: uv run deptry .
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: vulture
+        name: Vulture
+        entry: uv run vulture src tests --min-confidence 100
+        language: system
+        pass_filenames: false
+        always_run: true

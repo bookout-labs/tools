@@ -13,7 +13,7 @@ from typing import IO, Literal, TypedDict, Unpack, overload
 def signals_end_foreman() -> Generator[None]:
     """Turn TERM and INT into SystemExit, so every owned group ends before Foreman does."""
 
-    def stop(signum: int, frame: object) -> None:
+    def stop(signum: int, _frame: object) -> None:
         raise SystemExit(128 + signum)
 
     previous = {
