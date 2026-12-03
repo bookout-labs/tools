@@ -1,6 +1,3 @@
-import tests
-
-import unittest
 from unittest.mock import patch
 
 from foreman.config import (
@@ -10,6 +7,7 @@ from foreman.config import (
     order_for,
     parse_config,
 )
+from tests import unittest
 
 
 def policy():

@@ -1,5 +1,4 @@
 import json
-import unittest
 
 from foreman.delivery import stage_text
 from foreman.dry_run import DryRun
@@ -16,6 +15,7 @@ from foreman.state import ChecksState, RunState
 from foreman.worker import assignment
 from foreman.workspace import WorkState
 from test_runner import EMPTY_SLICE, FINDING
+from tests import unittest
 
 
 def evidence_state(workspace):

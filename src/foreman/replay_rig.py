@@ -1,5 +1,7 @@
 """Run a pinned replay adapter with read-only exports and loopback-only networking."""
 
+import subprocess
+import tarfile
 from collections.abc import Generator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -9,8 +11,6 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from typing import Annotated
 from uuid import uuid4
-import subprocess
-import tarfile
 
 from pydantic import BaseModel, Field, ValidationError
 

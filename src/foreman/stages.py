@@ -1,71 +1,22 @@
 """Canonical worker contracts, methods and callbacks. Graph successors stay in delivery."""
 
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
-from graphlib import CycleError, TopologicalSorter
 import json
 import os
-from pathlib import Path
 import shlex
-from typing import ClassVar, Literal, TYPE_CHECKING
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from graphlib import CycleError, TopologicalSorter
+from pathlib import Path
+from typing import TYPE_CHECKING, ClassVar, Literal
 
-from pydantic import model_serializer, SerializerFunctionWrapHandler
+from pydantic import SerializerFunctionWrapHandler, model_serializer
 
 from foreman._raw import is_dict, is_list
-from foreman.contract import CONTRACT_PATH, parse_contract, protected
-from foreman.config import Config, ModelSpec, order_for, contributors_for, family
-from foreman.skill_rules import SkillMethod, SkillRule
-from foreman.outcomes import REPEATED_SPEC_REVISION, Halt, stopped
-from foreman.synthetic_trace import TraceCheck, TraceDraft
-from foreman.verify_evidence import bind_replay_dispositions, saved_replay
-from foreman.spec_check import SpecHistory, accept as accept_checked
-from foreman.slices import active, only
-from foreman.stage_output import (
-    Assumption,
-    StageOutput,
-    TriageOutput,
-    ResearchOutput,
-    SpecOutput,
-    SpecCheckOutput,
-    SpecCandidate,
-    SpecCitation,
-    SpecRejection,
-    PlanState,
-    AcceptanceTestsOutput,
-    ImplementOutput,
-    ReviewOutput,
-    UpdateContext,
-    SettledRuling,
-    SettledRulingRecord,
-    StoredSlice,
-    SliceRecord,
-    WorkKind,
-    spec_digest,
-    InvalidSlicePlan as InvalidSlicePlan,
-    AttemptRecord,
-    ReviewSelection,
-    ReviewState,
-    VerifyOutput,
-    VerifyState,
-    LARGE_PLAN_TRACE,
-)
-
 from foreman.check_output import canonical_test_id
+from foreman.config import Config, ModelSpec, contributors_for, family, order_for
+from foreman.contract import CONTRACT_PATH, parse_contract, protected
 from foreman.contracts import InvalidOutput
 from foreman.finding import PR_EXPLANATION
-from foreman.review_round import PASS_LABELS, history, accept
-from foreman.workspace import (
-    LargePlan,
-    RelatedCheckout,
-    Workspace,
-    ReviewScope,
-    UnrecognizedCheckout,
-    WorkState,
-    WorktreeInspectionFailed,
-    WorktreeState,
-    dirty_report,
-    related_path,
-)
 from foreman.github import (
     Forge,
     PublishedPullRequest,
@@ -73,9 +24,60 @@ from foreman.github import (
     ReviewMoved,
     reread_git,
 )
+from foreman.outcomes import REPEATED_SPEC_REVISION, Halt, stopped
 from foreman.pr_explanation import managed_section
 from foreman.review_context import ReviewContext
+from foreman.review_round import PASS_LABELS, accept, history
+from foreman.skill_rules import SkillMethod, SkillRule
+from foreman.slices import active, only
+from foreman.spec_check import SpecHistory
+from foreman.spec_check import accept as accept_checked
+from foreman.stage_output import (
+    LARGE_PLAN_TRACE,
+    AcceptanceTestsOutput,
+    Assumption,
+    AttemptRecord,
+    ImplementOutput,
+    PlanState,
+    ResearchOutput,
+    ReviewOutput,
+    ReviewSelection,
+    ReviewState,
+    SettledRuling,
+    SettledRulingRecord,
+    SliceRecord,
+    SpecCandidate,
+    SpecCheckOutput,
+    SpecCitation,
+    SpecOutput,
+    SpecRejection,
+    StageOutput,
+    StoredSlice,
+    TriageOutput,
+    UpdateContext,
+    VerifyOutput,
+    VerifyState,
+    WorkKind,
+    spec_digest,
+)
+from foreman.stage_output import (
+    InvalidSlicePlan as InvalidSlicePlan,
+)
 from foreman.studio import TOOLS
+from foreman.synthetic_trace import TraceCheck, TraceDraft
+from foreman.verify_evidence import bind_replay_dispositions, saved_replay
+from foreman.workspace import (
+    LargePlan,
+    RelatedCheckout,
+    ReviewScope,
+    UnrecognizedCheckout,
+    Workspace,
+    WorkState,
+    WorktreeInspectionFailed,
+    WorktreeState,
+    dirty_report,
+    related_path,
+)
 
 if TYPE_CHECKING:
     from foreman.state import DeliveryState, DeliveryUpdate
@@ -344,7 +346,7 @@ def reject_candidate(
             "spec_rejection": reason,
         }
     )
-    update: "DeliveryUpdate" = {"plan": planning, "human_question": ""}
+    update: DeliveryUpdate = {"plan": planning, "human_question": ""}
     if planning.spec_failures - spec_rejections_at_start >= max_rounds:
         update.update(stopped(Halt.spec_cap, detail))
     return update
@@ -722,7 +724,7 @@ def implement_preparation(
 
 def implementation_projection(
     state: "DeliveryState", workspace: Workspace
-) -> tuple[dict[str, object], ReviewContext | None]:
+) -> tuple[Mapping[str, object], ReviewContext | None]:
     from foreman.lane_workspace import LaneWorkspace
 
     plan = only(state["plan"], active(workspace, state))
@@ -964,12 +966,12 @@ def review_preparation(
 
 def review_projection(
     state: "DeliveryState", workspace: Workspace
-) -> tuple[dict[str, object], ReviewContext | None]:
+) -> tuple[Mapping[str, object], ReviewContext | None]:
     assert "dispatch_plan" in state
     review_state, plan = state["review"], state["dispatch_plan"]
     assert plan["target"] is not None
     target = plan["target"]
-    worker_state: dict[str, object] = {**state}
+    worker_state: dict[str, object] = dict(state)
     if (
         history({"rounds": review_state.review_findings}).next_pass(
             target["headRefOid"], target["baseRefOid"]
@@ -1032,8 +1034,8 @@ class Stage:
     prepare: Callable[["DeliveryState", Workspace, Forge], Preparation] = no_preparation
     accept: Callable[[StageOutput, Acceptance], "DeliveryUpdate"] = accept_output
     project: Callable[
-        ["DeliveryState", Workspace], tuple[dict[str, object], ReviewContext | None]
-    ] = lambda state, workspace: ({**state}, None)
+        ["DeliveryState", Workspace], tuple[Mapping[str, object], ReviewContext | None]
+    ] = lambda state, workspace: (state.copy(), None)
 
     models: Callable[[str, "DeliveryState", Config], list[ModelSpec]] = (
         lambda name, state, config: order_for(
@@ -1108,7 +1110,7 @@ def spec_check_models(
 
 def spec_check_projection(
     state: "DeliveryState", workspace: Workspace
-) -> tuple[dict[str, object], ReviewContext | None]:
+) -> tuple[Mapping[str, object], ReviewContext | None]:
     plan = state["plan"]
     assert plan.spec_candidate is not None
     # A draft answer keeps its original binding as context across revisions. A checker's answer is scoped to its candidate.

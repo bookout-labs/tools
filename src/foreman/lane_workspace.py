@@ -1,9 +1,9 @@
 """Git workspaces and checked slice publication for parallel large plans."""
 
+import os
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
-import os
 from subprocess import TimeoutExpired
 from typing import TYPE_CHECKING
 
@@ -407,7 +407,7 @@ def confirmed_heads(
             f"{head} does not contain the confirmed prefix for lane {lane.id}."
         )
     result: dict[int, str] = {}
-    for (sha, parent, trailer), item in zip(rows, lane.slices):
+    for (sha, parent, trailer), item in zip(rows, lane.slices, strict=False):
         if (
             item.issue is None
             or commit_sha(parent) is None

@@ -1,12 +1,13 @@
 """The target repository's contract file, parsed strictly (target.yaml target_contract)."""
 
-from collections.abc import Hashable
 import os
-from pathlib import Path
 import re
 import subprocess
-from typing import Annotated, Any, Literal, Protocol
+from collections.abc import Hashable
+from pathlib import Path
+from typing import Annotated, Literal, Protocol
 
+import yaml
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -16,7 +17,6 @@ from pydantic import (
     ValidationError,
 )
 from typing_extensions import override
-import yaml
 
 from foreman.process_group import owned_group
 
@@ -162,13 +162,13 @@ class _ContractLoader(yaml.SafeLoader):
     @override
     def construct_mapping(
         self, node: yaml.Node, deep: bool = False
-    ) -> dict[Hashable, Any]:
+    ) -> dict[Hashable, object]:
         # A !!map tag on a scalar or sequence reaches here too, so the node's kind is checked first.
         if not isinstance(node, yaml.MappingNode):
             raise ContractError(
                 f"a {node.tag} value at line {node.start_mark.line + 1} is not a mapping"
             )
-        mapping: dict[Hashable, Any] = {}
+        mapping: dict[Hashable, object] = {}
         for key_node, value_node in node.value:
             line = key_node.start_mark.line + 1
             if key_node.tag == "tag:yaml.org,2002:merge":

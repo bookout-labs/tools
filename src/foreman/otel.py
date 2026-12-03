@@ -6,8 +6,8 @@ FOREMAN_OTEL_SERVICE_NAME overrides the resource service name, and
 FOREMAN_OTEL_HEADERS accepts comma-separated name=value pairs.
 """
 
-from dataclasses import dataclass
 import os
+from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, uuid5

@@ -5,11 +5,11 @@ GitHub's response envelope while the caller exercises the same repository data.
 New transport tests use native HTTP fixtures.
 """
 
-from contextlib import contextmanager
-from functools import wraps
 import json
 import re
 import subprocess
+from contextlib import contextmanager
+from functools import wraps
 from unittest.mock import Mock, patch
 from urllib.parse import unquote
 

@@ -1,7 +1,7 @@
 """Draft and confirm a regression test before proposing a slice issue."""
 
-from dataclasses import dataclass
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from textwrap import indent

@@ -1,12 +1,12 @@
 """Run one Codex turn and read its JSONL result."""
 
-from collections.abc import Mapping
-from dataclasses import dataclass, replace
 import json
 import os
-from pathlib import Path
 import re
 import shutil
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from pathlib import Path
 from subprocess import CompletedProcess
 from typing import ClassVar
 
@@ -157,6 +157,7 @@ def rollout_usage(
                     written,
                     baseline["output_tokens"],
                 ),
+                strict=True,
             )
         )
         # A rollout can be missing the last count before the resume. Use the saved total

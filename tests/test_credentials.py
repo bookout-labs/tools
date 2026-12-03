@@ -1,34 +1,33 @@
-import tests
-
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
-from datetime import datetime, timezone
 import json
 import os
-from pathlib import Path
-from threading import Event
 import subprocess
 import tempfile
-import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from datetime import UTC, datetime
+from pathlib import Path
+from threading import Event
 from unittest.mock import patch
-import httpx
 
+import httpx
+import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-import jwt
 
 from foreman.adapters import Outcome
-from foreman.dispatch import DispatchRun
 from foreman.credentials import (
-    AppCredentials,
-    CredentialFailure,
     GIT_AUTH,
     TOKEN_MARGIN,
+    AppCredentials,
+    CredentialFailure,
 )
+from foreman.dispatch import DispatchRun
 from foreman.github import CommandFailed, LiveForge
-from foreman.github_http import CommandTimedOut, request as http_request
+from foreman.github_http import CommandTimedOut
+from foreman.github_http import request as http_request
 from foreman.redaction import redact
 from foreman.workspace import LiveWorkspace, WorktreeInspectionFailed
+from tests import unittest
 
 
 class CredentialFixture(unittest.TestCase):
@@ -68,7 +67,7 @@ class CredentialFixture(unittest.TestCase):
                 else {
                     "token": "ghs_" + "a" * 36,
                     "expires_at": datetime.fromtimestamp(
-                        self.clock.return_value + 3600, timezone.utc
+                        self.clock.return_value + 3600, UTC
                     ).isoformat(),
                 }
             )
@@ -344,7 +343,7 @@ class CredentialsTest(CredentialFixture):
             "encoded HTTPS password",
             "PEM",
         ]
-        for name, secret in zip(names, secrets):
+        for name, secret in zip(names, secrets, strict=True):
             with self.subTest(shape=name):
                 outcome = DispatchRun.clean(
                     Outcome("ran", output={"detail": secret}, detail=secret)

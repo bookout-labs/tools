@@ -1,13 +1,7 @@
 """Offline command proofs through provisioning, the host's receiver, the saved run and GitHub receipts."""
 
-import tests
-
-from contextlib import closing, contextmanager, redirect_stdout, redirect_stderr
-from copy import deepcopy
-from fcntl import LOCK_EX, LOCK_UN, flock
 import io
 import os
-from pathlib import Path
 import select
 import signal
 import socket
@@ -18,7 +12,11 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch, Mock
+from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout
+from copy import deepcopy
+from fcntl import LOCK_EX, LOCK_UN, flock
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from watchfiles._rust_notify import RustNotify
@@ -26,7 +24,6 @@ from watchfiles._rust_notify import RustNotify
 from foreman.cli import main
 from foreman.github import BOT_LOGIN, ForgeError, IssueComment, LiveForge
 from foreman.runner import SavedRun, saved_run
-from foreman.state import SCHEMA_VERSION
 from foreman.smoke_command import (
     SMOKE_REPO,
     published_file,
@@ -35,14 +32,13 @@ from foreman.smoke_command import (
     run_smoke,
     smoke_command,
 )
+from foreman.smoke_ownership import add_ready as real_add_ready
+from foreman.smoke_ownership import human_session as real_human_session
+from foreman.smoke_ownership import studio_smoke_lock
+from foreman.state import SCHEMA_VERSION
 from foreman.status import STATUS_MARKER
 from foreman.workspace import lock_file
 from smoke_host import COMMIT, GH_TOKENS, HUMAN, FakeHost, fake_gh, gh_calls
-from foreman.smoke_ownership import (
-    add_ready as real_add_ready,
-    human_session as real_human_session,
-)
-from foreman.smoke_ownership import studio_smoke_lock
 from tests.test_smoke import passing
 
 REAL_RUN = subprocess.run
@@ -579,7 +575,7 @@ class SmokeCommandTest(unittest.TestCase):
                 (b"A\0smoke_17.txt\0", b"wrong\n"),
             ):
 
-                def output(args, **kwargs):
+                def output(args, *, content=content, delta=delta, **kwargs):
                     return (
                         delta
                         if args[1:3] == ["diff", "--name-status"]
@@ -707,7 +703,7 @@ class SmokeCommandTest(unittest.TestCase):
             with self.subTest(data=data):
                 forge = LiveForge()
 
-                def read(repo, model, path):
+                def read(repo, model, path, *, data=data):
                     return model.model_validate(
                         data[
                             1
@@ -1014,13 +1010,27 @@ class SmokeDeliveryTest(unittest.TestCase):
                     pull_request_attempted = threading.Event()
                     deliver = host.deliver
 
-                    def signal_delivery(event, payload):
+                    def signal_delivery(
+                        event,
+                        payload,
+                        *,
+                        deliver=deliver,
+                        pull_request_attempted=pull_request_attempted,
+                    ):
                         deliver(event, payload)
                         if event == "pull_request":
                             pull_request_attempted.set()
 
                     # The fixture attempts the dropped delivery after saving armed.
-                    def watch_after_arm(notify, store, thread, _deadline, commit):
+                    def watch_after_arm(
+                        notify,
+                        store,
+                        thread,
+                        _deadline,
+                        commit,
+                        *,
+                        pull_request_attempted=pull_request_attempted,
+                    ):
                         nonlocal started
                         self.assertTrue(
                             pull_request_attempted.wait(60),
@@ -1066,7 +1076,9 @@ class SmokeDeliveryTest(unittest.TestCase):
                     # A save between the read's statements leaves the read at the save it began on.
                     listed = SqliteSaver.list
 
-                    def list_then_save(saver, *args, **kwargs):
+                    def list_then_save(
+                        saver, *args, host=host, listed=listed, **kwargs
+                    ):
                         yield from listed(saver, *args, **kwargs)
                         with closing(sqlite3.connect(host.store)) as writer, writer:
                             writer.executescript(

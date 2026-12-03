@@ -1,19 +1,17 @@
 """A fake Foreman host for smoke tests: the real receiver's listener and accept, fed signed deliveries by a fake GitHub, whose
 start and wake run the real runner against the host's checkpoint store."""
 
-import tests
-
-from contextlib import ExitStack, contextmanager
-from dataclasses import replace
 import hashlib
 import hmac
 import http.client
 import json
 import os
-from pathlib import Path
 import socket
 import sys
 import threading
+from contextlib import ExitStack, contextmanager
+from dataclasses import replace
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 from foreman.delivery import LiveRun

@@ -1,20 +1,16 @@
-import tests
-
 import os
-from pathlib import Path
 import sqlite3
-from tempfile import TemporaryDirectory
-import unittest
 from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from pydantic import ValidationError
 
-from foreman.stages import STAGES
 from foreman.adapters import Outcome
 from foreman.config import MATT_SKILLS_PIN, PSTACK_PIN, ModelSpec
 from foreman.dispatch import DispatchRun
-from foreman.dry_run import DryRun, SCRIPTED_SESSION_ID, SCRIPTED_TOTALS, SCRIPTED_USAGE
+from foreman.dry_run import SCRIPTED_SESSION_ID, SCRIPTED_TOTALS, SCRIPTED_USAGE, DryRun
 from foreman.skill_rules import (
     PACKAGE_SKILLS,
     SkillRule,
@@ -22,9 +18,11 @@ from foreman.skill_rules import (
     loaded_builder_methods,
     stage_methods,
 )
+from foreman.stages import STAGES
 from foreman.state import ChecksState, PlanState, ReviewState, RunState, StartSettings
 from foreman.worker import AttemptJournal, WorkerResult
 from skill_fixture import skill_fixture
+from tests import unittest
 
 
 class SkillRulesTest(unittest.TestCase):

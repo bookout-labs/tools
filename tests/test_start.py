@@ -1,37 +1,36 @@
 import contextlib
-from dataclasses import replace
-from decimal import Decimal
 import fcntl
 import io
 import json
 import os
 import subprocess
 import threading
+import unittest
+from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import MagicMock, Mock, call, patch
 
 import httpx
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-
 from langgraph.checkpoint.sqlite import SqliteSaver
 
+from foreman.budget import claude_spend, work_tokens
 from foreman.check_output import CheckEvidence
 from foreman.cli import main
 from foreman.contract import CONTRACT_PATH
-from foreman.delivery import LiveRun
+from foreman.credentials import AppCredentials, credentials
+from foreman.delivery import LiveRun, shape
 from foreman.doctor import (
     DEFAULT_BUDGET_USD,
     DEFAULT_TOKEN_CAP,
     operator_variables,
     repository,
 )
-from foreman.credentials import AppCredentials, credentials
-from foreman.github import LiveForge
+from foreman.github import ForgeError, LiveForge
 from foreman.github_http import CommandFailed
-from github_transport_fixture import patch_github
 from foreman.report import run_report
 from foreman.runner import (
     IssueLocked,
@@ -42,6 +41,7 @@ from foreman.runner import (
     saved_run,
     saved_workspace,
 )
+from foreman.skill_rules import SkillMissing
 from foreman.stage_output import spec_digest
 from foreman.state import (
     ChecksState,
@@ -51,15 +51,17 @@ from foreman.state import (
 )
 from foreman.steps import CANCELLATION
 from foreman.usd import BudgetUsd
-from foreman.delivery import shape
-from foreman.github import ForgeError
-from foreman.skill_rules import SkillMissing
-from foreman.workspace import WorkspaceError, WorktreeState, lock_file
 from foreman.worker import AttemptJournal
-from foreman.budget import claude_spend, work_tokens
+from foreman.workspace import WorkspaceError, WorktreeState, lock_file
+from github_transport_fixture import patch_github
+from publication_fixture import (
+    BRANCH,
+    MUTATION,
+    TEST_REPORT,
+    VERIFY_SKILL_PATH,
+    proof_command,
+)
 from skill_fixture import fixture_skills, score_reply
-from publication_fixture import MUTATION, TEST_REPORT, VERIFY_SKILL_PATH, proof_command
-from publication_fixture import BRANCH
 from test_runner import (
     APPROVE,
     FINDING,
@@ -598,12 +600,13 @@ class StartTest(unittest.TestCase):
                     )
                 )
 
-                def issue(repo, number, *, retry=True):
+                load = self.forge.load_issue
+
+                def issue(repo, number, *, retry=True, load=load):
                     live = load(repo, number)
                     self.forge.labels.remove("Ready")
                     return live
 
-                load = self.forge.load_issue
                 with (
                     failure,
                     patch.object(self.forge, "load_issue", side_effect=issue) as read,

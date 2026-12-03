@@ -10,19 +10,19 @@ array of checkout-relative SQL files). Commands run in the checkout. Configure
 Neon credentials in the environment and put project/parent flags on create.
 """
 
-from dataclasses import dataclass
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
-from typing import Annotated, Literal, Self
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Annotated, Literal, NotRequired, Self
 from urllib.parse import urlsplit
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from pydantic import BaseModel, Field, JsonValue, field_validator, model_validator
-from typing_extensions import NotRequired, TypedDict
+from typing_extensions import TypedDict
 
 from foreman.graphs.runtime import (
     GraphCommand,

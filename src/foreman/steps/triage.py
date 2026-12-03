@@ -3,21 +3,15 @@
 from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
+from foreman import github
 from foreman.contracts import InvalidOutput
 from foreman.dispatch import DISPATCH
 from foreman.doctor import NotReady, admitted
-from foreman.github import (
-    BOT_LOGIN,
-    ForgeError,
-    is_batch_child,
-    reread_git,
-    unmet_prerequisites,
-)
 from foreman.outcomes import Halt, stopped
 from foreman.stage_output import load_stored_slice, merge_marker
 from foreman.state import DeliveryState, DeliveryUpdate
 from foreman.steps import StageInput, StageRun, human_stop
-from foreman.workspace import WorkspaceError, LargePlan
+from foreman.workspace import LargePlan, WorkspaceError
 
 HALTS = [
     Halt.missing_slice,
@@ -46,8 +40,8 @@ def admit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                 Halt.invalid_output,
                 "foreign_repository: issue identity differs from the requested assignment.",
             )
-        app_filed = issue["author"].casefold() == BOT_LOGIN.casefold()
-        if is_batch_child(issue["author"], issue["body"]):
+        app_filed = issue["author"].casefold() == github.BOT_LOGIN.casefold()
+        if github.is_batch_child(issue["author"], issue["body"]):
             return {
                 "stop": "blocked",
                 "halt_detail": f"#{number} is built by its parent run.",
@@ -97,12 +91,12 @@ def admit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                 )
         workspace.validate_origin(issue["repo"])
         blockers = forge.blockers(repo, number)
-        if detail := unmet_prerequisites(
+        if detail := github.unmet_prerequisites(
             forge, repo, blockers, item, run.production_confirmation
         ):
             return {"stop": "blocked", "halt_detail": detail}
         base = forge.default_branch(repo)
-        pinned = workspace.pin_base(base, observe=reread_git)
+        pinned = workspace.pin_base(base, observe=github.reread_git)
         assert run.greens is not None
         pinned_contract, related = admitted(
             workspace, forge, repo, pinned, run.greens, run.check_log
@@ -111,7 +105,7 @@ def admit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return stopped(Halt.invalid_output, str(exc))
     except NotReady as exc:
         return stopped(Halt.not_ready, exc.halt_detail())
-    except (ForgeError, WorkspaceError) as exc:
+    except (github.ForgeError, WorkspaceError) as exc:
         return stopped(Halt.git_failed, str(exc))
     request = issue["title"] + ("\n\n" + issue["body"] if issue["body"] else "")
     if target.request:

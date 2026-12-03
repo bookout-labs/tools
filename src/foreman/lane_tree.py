@@ -1,7 +1,7 @@
 """Assemble checked Git trees by path ownership."""
 
-from collections.abc import Mapping, Sequence
 import os
+from collections.abc import Mapping, Sequence
 
 from foreman.lane_workspace import confirmed_heads, lane_start
 from foreman.lanes import BuildLane, LanePlan
