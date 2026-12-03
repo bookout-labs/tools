@@ -2,7 +2,7 @@ import json
 import os
 import subprocess
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,7 +13,7 @@ from pydantic import TypeAdapter, ValidationError
 from foreman.config import load_config
 from foreman.delivery import LiveRun, compile_delivery, stage_text
 from foreman.dispatch import InvalidOutput
-from foreman.dry_run import DryRun, ScriptHandler
+from foreman.dry_run import SCRIPTED_SESSION_ID, SCRIPTED_TOTALS, DryRun, ScriptHandler
 from foreman.github import (
     BOT_LOGIN,
     CommandTimedOut,
@@ -949,6 +949,108 @@ class VerifyTest(unittest.TestCase):
                     prompt.partition("\n\nDelivery state:\n")[2].partition("\n")[0]
                 )
                 self.assertEqual(delivered["plan"]["slice"]["criteria"], criteria)
+
+    def test_stateful_slice_uses_criterion_text_without_the_display_chart(self):
+        last = {**DRIVEN["criteria"][0], "text": "The list survives a reload."}
+        chart = "```mermaid\nstateDiagram-v2\n    Loaded --> Reloaded: reload\n```"
+        criteria = [*DRIVEN["criteria"], last]
+        saved = [*DRIVEN["criteria"], {**last, "text": f"{last['text']}\n\n{chart}"}]
+        slice_ = {
+            **DRIVEN,
+            "kind": "feature",
+            "stateful": True,
+            "criteria": saved,
+            "depends_on": [],
+        }
+        plan = PlanState(slice=slice_)
+        expected = [(criterion["text"], criterion) for criterion in criteria]
+        self.assertEqual(plan.build_criteria(), expected)
+
+        script = ScriptHandler(slice=slice_)
+
+        def handler(node, model, state, instruction):
+            outcome = script(node, model, state, instruction)
+            if node == "verify":
+                prompt = assignment(node, state, instruction, None)
+                delivered = json.loads(prompt.split("\n\nDelivery state:\n")[1])
+                self.assertEqual(delivered["plan"]["slice"]["criteria"], criteria)
+                outcome.output["criteria"] = [
+                    {**CRITERION, "criterion": item["text"], "result": "passed"}
+                    for item in delivered["plan"]["slice"]["criteria"]
+                ]
+            return outcome
+
+        result = walk(handler, slice=None)
+        self.assertEqual(result["stop"], "merge_pending", result.get("halt_detail"))
+        self.assertEqual(result["plan"].slice["criteria"], saved)
+        self.assertEqual(result["verify"].outcome, "posted")
+        self.assertEqual(
+            [item["criterion"] for item in result["verify"].criteria],
+            [label for label, _ in expected],
+        )
+
+    def test_unknown_criterion_labels_are_rejected(self):
+        label = CRITERION["criterion"]
+        for unknown in (f"Criterion 1: {label}", "Items are listed on the page."):
+            with self.subTest(unknown=unknown):
+                output = VerifyOutput(
+                    tested_head=HEAD, criteria=[{**CRITERION, "criterion": unknown}]
+                )
+                with self.assertRaises(InvalidOutput) as error:
+                    STAGES["verify"].accept(output, Acceptance(state()))
+                self.assertIn(json.dumps(unknown), str(error.exception))
+                self.assertIn(json.dumps(label), str(error.exception))
+
+    def test_dispatch_repairs_a_prefixed_criterion_label_in_the_same_session(self):
+        script = ScriptHandler()
+        label = CRITERION["criterion"]
+        unknown = f"Criterion 1: {label}"
+        turns = []
+
+        def handler(node, model, state, instruction):
+            outcome = script(node, model, state, instruction)
+            if node == "verify":
+                turns.append(state["dispatch_plan"])
+                if len(turns) == 1:
+                    outcome.output["criteria"][0]["criterion"] = unknown
+                return replace(
+                    outcome, session_id=SCRIPTED_SESSION_ID, totals=SCRIPTED_TOTALS
+                )
+            return outcome
+
+        result = walk(handler, slice=DRIVEN)
+        self.assertEqual(result["stop"], "merge_pending", result.get("halt_detail"))
+        first, repair = turns
+        self.assertIsNone(first.get("resume"))
+        self.assertEqual(repair["resume"]["id"], SCRIPTED_SESSION_ID)
+        self.assertIn(json.dumps(unknown), repair["repair"])
+        self.assertIn(json.dumps(label), repair["repair"])
+        self.assertEqual(result["verify"].outcome, "posted")
+        self.assertEqual(result["verify"].criteria[0]["criterion"], label)
+
+    def test_vf2_dispatch_accepts_valid_labels_when_a_drivable_criterion_is_omitted(
+        self,
+    ):
+        omitted = {**DRIVEN["criteria"][0], "text": "The list survives a reload."}
+        slice_ = {**DRIVEN, "criteria": [*DRIVEN["criteria"], omitted]}
+        script = ScriptHandler()
+
+        def handler(node, model, state, instruction):
+            outcome = script(node, model, state, instruction)
+            if node == "verify":
+                outcome.output["criteria"].pop()
+            return outcome
+
+        result = walk(handler, slice=slice_)
+        self.assertEqual(
+            result["stop"], "criterion_unverified", result.get("halt_detail")
+        )
+        self.assertEqual(result["verify"].outcome, "posted")
+        self.assertIn(
+            f"{omitted['text']}: the verifier reported no result for it.",
+            result["halt_detail"],
+        )
+        self.assertNotIn("review", [call["node"] for call in script.calls])
 
     def test_verify_prompt_keeps_the_current_batch_proof_and_drops_planning_history(
         self,

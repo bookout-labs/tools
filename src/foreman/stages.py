@@ -525,13 +525,25 @@ def accept_tests(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
 
 def accept_verify(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
     assert isinstance(output, VerifyOutput)
-    assert "work" in context.state
-    head = context.state["work"].published_head
+    state = context.state
+    assert "work" in state
+    head = state["work"].published_head
     if not head or output.tested_head != head:
         raise InvalidOutput(
             f"tested_head {output.tested_head} is not the published head {head}."
         )
-    if "lane_build" in context.state:
+    lane_build = "lane_build" in state
+    large_plan = lane_build or LargePlan.from_request(state["run"].request) is not None
+    expected = [label for label, _ in state["plan"].build_criteria()]
+    allowed = set(expected)
+    if large_plan:
+        allowed.add(LARGE_PLAN_TRACE)
+    if unknown := sorted({item.criterion for item in output.criteria} - allowed):
+        raise InvalidOutput(
+            f"Unknown criterion labels {json.dumps(unknown)}. "
+            f"Use exact labels from {json.dumps(sorted(allowed))}."
+        )
+    if lane_build:
         criteria = [
             item.record()
             for item in output.criteria
@@ -540,7 +552,7 @@ def accept_verify(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
         return {
             "verify": VerifyState(outcome="driven", tested_head=head, criteria=criteria)
         }
-    if LargePlan.from_request(context.state["run"].request):
+    if large_plan:
         trace = [item for item in output.criteria if item.criterion == LARGE_PLAN_TRACE]
         if len(trace) != 1 or trace[0].result not in ("passed", "unverified"):
             raise InvalidOutput(
@@ -824,6 +836,19 @@ def verify_preparation(
             "Use the regular criterion entries for independently observed acceptance proof."
         )
     return Preparation(context)
+
+
+def verify_projection(
+    state: "DeliveryState", workspace: Workspace
+) -> tuple[Mapping[str, object], ReviewContext | None]:
+    plan = state["plan"]
+    if plan.slice is None or not plan.slice["stateful"]:
+        return state.copy(), None
+    criteria = [criterion for _, criterion in plan.build_criteria()]
+    return {
+        **state,
+        "plan": plan.model_copy(update={"slice": {**plan.slice, "criteria": criteria}}),
+    }, None
 
 
 def drawing_read_command(path: Path) -> str:
@@ -1262,6 +1287,7 @@ STAGES = {
         (SkillRule(skill=VERIFY_SKILL),),
         prepare=verify_preparation,
         accept=accept_verify,
+        project=verify_projection,
         input_fields=("run", "plan", "work", "checks"),
     ),
     "review": ReviewStage(

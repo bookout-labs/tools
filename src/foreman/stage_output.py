@@ -768,6 +768,18 @@ class StoredSlice(SliceContent[SliceRecord, StoredKind]):
 SLICE_FENCE = re.compile(
     r"^```json[ \t]*\r?\n((?:(?!^```)[^\n]*\n)*)^```[ \t]*\r?$", re.MULTILINE
 )
+_STATECHART = re.compile(
+    r"\r?\n\r?\n(```mermaid[ \t]*\r?\n"
+    r"(?:---[ \t]*\r?\n(?:(?!^---[ \t]*\r?$|^```)[^\n]*\n)*^---[ \t]*\r?\n)?"
+    r"stateDiagram-v2[ \t]*\r?\n(?:(?!^```)[^\n]*\n)*^```[ \t]*)\Z",
+    re.MULTILINE,
+)
+
+
+def split_criterion_statechart(text: str) -> tuple[str, str]:
+    """Split the trailing display-only chart from a stateful slice's final criterion."""
+    chart = _STATECHART.search(text)
+    return (text[: chart.start()].rstrip(), chart[1]) if chart else (text, "")
 
 
 def load_stored_slice(body: str) -> StoredSlice:
@@ -987,9 +999,13 @@ class PlanState(BaseModel, frozen=True, extra="forbid"):
 
     def build_criteria(self) -> list[tuple[str, CriterionRecord]]:
         if self.slice is not None:
-            return [
-                (criterion["text"], criterion) for criterion in self.slice["criteria"]
-            ]
+            criteria = self.slice["criteria"]
+            if self.slice["stateful"]:
+                last = criteria[-1]
+                text, _ = split_criterion_statechart(last["text"])
+                without_chart: CriterionRecord = {**last, "text": text}
+                criteria = [*criteria[:-1], without_chart]
+            return [(criterion["text"], criterion) for criterion in criteria]
         return [
             (f"#{number} criterion {index}", criterion)
             for number, item in zip(self.batch_issues, self.slices, strict=True)

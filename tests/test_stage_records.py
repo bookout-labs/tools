@@ -432,6 +432,8 @@ class StageOwnershipTests(unittest.TestCase):
                         published_head="a" * 40 if stage == "verify" else None
                     ),
                 }
+                if stage == "verify":
+                    current["plan"] = PlanState(slice=handler.slice, issue_kind="slice")
                 question = {"human_question": "Which outcome does the drawing intend?"}
                 payload = (
                     {"final_result": None, "rows": [], **question}
