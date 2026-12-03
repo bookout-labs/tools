@@ -652,6 +652,10 @@ class AntigravityCommandAndPolicyTest(unittest.TestCase):
                         )
                         settings = json.loads(settings_file(argv).read_text())
                         sandbox_text = Path(argv[2]).read_text()
+                        self.assertIn(
+                            '(deny process-exec (literal "/usr/bin/security"))',
+                            sandbox_text,
+                        )
                         read_write = sandbox_text.split(
                             "(allow file-read* file-write*", 1
                         )[1].split("\n(", 1)[0]
@@ -1745,6 +1749,36 @@ class AntigravityParsingTest(unittest.TestCase):
     "requires macOS sandbox-exec",
 )
 class AntigravityLiveSeatbeltTest(unittest.TestCase):
+    def test_seatbelt_denies_security_cli_execution(self):
+        adapter = AntigravityAdapter(ModelSpec.parse("gemini-4-neon-high"))
+        with TemporaryDirectory(dir=Path.cwd()) as folder:
+            root = Path(folder).resolve()
+            binary, token = stage_env(root)
+            call = Call(
+                "Probe boundary.",
+                "{}",
+                edit=False,
+                temp_dir=root,
+                workdir=root,
+                host_temp_dir=root / "staging",
+            )
+            with patch.dict(
+                os.environ,
+                {
+                    "FOREMAN_ANTIGRAVITY_BIN": str(binary),
+                    "FOREMAN_ANTIGRAVITY_TOKEN_FILE": str(token),
+                },
+            ):
+                argv = adapter.command(call)
+            process = subprocess.run(
+                [*argv[:6], "LC_ALL=C", "/usr/bin/security", "help"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertNotEqual(process.returncode, 0, process.stdout)
+            self.assertIn("/usr/bin/security: Operation not permitted", process.stderr)
+
     def _run_sandboxed_probe(self, *, edit: bool, shell: bool) -> dict[str, object]:
         adapter = AntigravityAdapter(ModelSpec.parse("gemini-4-neon-high"))
         with TemporaryDirectory(dir=Path.cwd()) as folder:
