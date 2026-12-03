@@ -1134,7 +1134,7 @@ stages:
       runtime_prompt: src/foreman/stages/review.md
       context: ["Issue text, and the parent issue's text for a child", exact full diff and base, related repository checkouts, slice acceptance, file list and assumptions, verify evidence for the head, equivalent mutations the builder named, prior settled rulings]
     skills:
-      - {ref: src/foreman/skills/review-quality.md, when: always, kind: repository_skill, heading: Review quality, lines: null, method: Cite evidence and weigh findings.}
+      - {ref: src/foreman/skills/review-quality.md, when: always, kind: repository_skill, heading: Review quality, lines: null, method: Name the checks behind accepted promises and weigh findings.}
       - {ref: blast-radius/SKILL.md, when: always, kind: skill, lines: null, method: Find the one fact the change is safe because of and what it breaks beyond the diff.}
     inputs:
       run: Intake supplies origin issue identity and issue text, required.
@@ -1197,6 +1197,15 @@ stages:
       - "Every round runs three passes over the full current PR, each in a fresh session (item 17). Pass (a), against the issue text and not the plan, asks whether the change delivers the issue, and only the issue. Foreman wrote a child issue's text from the plan, so for a child pass (a) also gets the parent issue's text. Pass (b) asks what the change breaks beyond the diff in callers, data and security. Pass (c) asks whether it is a fix or a patch: does it remove the cause, or add a guard, retry, wrapper or flag the plan did not name, duplicate existing code or ignore the repository's pattern? The three passes post together as one report."
       - Pass (a) checks whether the four published sections are accurate, specific and in plain words, with evidence for a visible success and a visible failure. A finding with ID pr-explanation uses the published body as evidence and follows the existing weighing and repair route.
       - >-
+        In the existing pass (b), name the automated check at the reviewed head
+        that would fail for each accepted promise, including promises to existing
+        callers. Post the check names and assertions in the exact-head review
+        report as one check_evidence entry in the existing findings list.
+        Foreman publishes that entry in the report body without weighing it,
+        running a demonstration for it or sending it to Implement.
+        A promise without a qualifying check is an ordinary pass (b) finding.
+        The existing weight and demonstration rules decide whether it blocks.
+      - >-
         After each review pass or plan check returns findings, Foreman sends the same session one weighing turn with the rules and table.
         For each finding the session restates the concrete inputs and state that reach it, the likelihood and the cost.
         A missing path always makes it a note. When the path requires an unusual event, name that event in the path.
@@ -1219,7 +1228,7 @@ stages:
       retries: {blocking_rounds: src/foreman/models.toml#max_review_rounds}
       recovery: Before posting, re-read the current head. Adopt the exact saved report marker if publication was ambiguous. If the outcome stays ambiguous, stop with publication_unreconciled. Use git_failed for a definitive PR or diff read failure and env_unavailable for a container that does not build or a setup command that fails. Review stops with dirty_worktree when the checkout at the verified head is off the owned branch or has a tracked or untracked non-ignored change. The status names the checkout and what differs. Restore the checkout and add Ready. Resume at review.inspect, or at review.demonstrate if the assessment was complete. A changed head follows the existing head reconciliation route. Count each posted completed blocking round once since the last start. At max_review_rounds, or the lower existing large-plan cap, report review_cap before another repair. Ready after review_cap resumes at review.route with a fresh allowance. Route sends the posted blockers to Implement without another reviewer call or review post. Any repair call uses the run's remaining budget. Reconcile an owned moved head before re-review. Dispatch owns worker availability.
     implementation: {module: src/foreman/steps/review.py, entry: compile_stage, max_lines: 410, allowed_imports: [github, dispatch, review_context, stage_output, workspace, proof], shared: [Forge, Workspace, dispatch], never_does: [edit implementation, submit human approval, impose tool-fact bookkeeping, keep a per-file read list]}
-    checks: {RV1: tests/test_review_context.py, RV2: tests/test_review_rounds.py, RV3: tests/test_review_rounds.py, RV4: tests/test_review_availability.py, RV5: tests/test_review_availability.py, RV6: tests/test_review_availability.py, RV7: tests/test_review_rounds.py, RV8: tests/test_review_rounds.py, RV9: tests/test_runner.py, RV10: tests/test_review_context.py, RV11: tests/test_review_rounds.py, RV12: tests/test_review_rounds.py, RV13: tests/test_review_rounds.py}
+    checks: {RV1: tests/test_review_context.py, RV2: tests/test_review_rounds.py, RV3: tests/test_review_rounds.py, RV4: tests/test_review_availability.py, RV5: tests/test_review_availability.py, RV6: tests/test_review_availability.py, RV7: tests/test_review_rounds.py, RV8: tests/test_review_rounds.py, RV9: tests/test_runner.py, RV10: tests/test_review_context.py, RV11: tests/test_review_rounds.py, RV12: tests/test_review_rounds.py, RV13: tests/test_review_rounds.py, RV14: tests/test_review_rounds.py}
     scenarios:
       RV1: {given: A later revision retains a defective unchanged hunk, expect: Detect it in the full pinned diff and discard earlier clearance.}
       RV2: {given: A correct change lacks an optional tool record, expect: Post an advisory note and route none with zero repair calls for that note.}
@@ -1230,12 +1239,15 @@ stages:
       RV7: {given: A pass (a) finding with a blocking weight whose demonstration passes at the head, expect: Post it as advisory and route none for it.}
       RV8: {given: A change that touches a file outside the plan's file list and its tests, expect: Foreman's advisory finding names the file. A pass (c) finding without a cited file:line is advisory.}
       RV11: {given: A new test that mocks the engine route named in the plan's assumptions, expect: "A blocking pass (b) finding cites the mock's file:line and the assumption, with no demonstration, and routes to implement."}
-      RV12: {given: "Review enters at the verified head with an edit or a wrong branch. A separate checkout becomes dirty after a paid pass. The operator restores each checkout and adds Ready.", expect: "Report dirty_worktree with the checkout and evidence, then resume at inspect or demonstrate as appropriate. Already accepted passes are kept. A moved head takes the existing reconciliation route."}
+      RV12:
+        given: "Pass (b) names a check for a covered promise and finds an uncovered promise to a caller outside the diff."
+        expect: "The report names the covered promise and check at the reviewed head. The weighing turn receives only the gap. With a blocking weight and a failing demonstration, Review returns to Implement. With a note weight, Review proceeds. A report with check evidence alone starts no weighing turn."
       RV13: {given: "Review posts the blocking round that reaches review_cap. Ready is added, a repair runs, and the new reviews reach their cap.", expect: "Ready enters route, reuses the saved report and starts no reviewer at that entry. Only the new blocking rounds count. Each new head gets its own review and the original review receipts and charges remain. The same rule uses the existing lower cap for large plans."}
+      RV14: {given: "Review enters at the verified head with an edit or a wrong branch. A separate checkout becomes dirty after a paid pass. The operator restores each checkout and adds Ready.", expect: "Report dirty_worktree with the checkout and evidence, then resume at inspect or demonstrate as appropriate. Already accepted passes are kept. A moved head takes the existing reconciliation route."}
       RV9: {given: The reviewer asks about a disputed rule and the human replies on the issue, expect: "The question is bound to head and finding, posts its reply marker, and the reply resumes review."}
       RV10: {given: One review round, expect: "Three fresh sessions, one per fixed question, one diff command and no per-file read list, and one posted report."}
     decisions: [D1, D5, D7, D8, D11, D13]
-    warp: {equivalent: Reviewing and revision routing, page: https://docs.warp.dev/factories/use-cases/code-review/, also: [https://docs.warp.dev/factories/blueprints/routes/], divergence: "Warp's review checks the change against the issue's acceptance criteria and runs current-head validation from a review-policy skill, and its verdict is advisory for a human who merges. Foreman fixes three questions, has plain code run each demonstration, and uses the finding table and evidence to route blocking findings itself because no person merges (merge B) and models favour their own output."}
+    warp: {equivalent: Reviewing and revision routing, page: https://docs.warp.dev/factories/use-cases/code-review/, also: [https://docs.warp.dev/factories/blueprints/routes/], divergence: "Warp's review checks the change against the issue's acceptance criteria and runs current-head validation from a review-policy skill, and its verdict is advisory for a human who merges. Foreman fixes three questions, has plain code run each demonstration, and uses the finding table and evidence to route blocking findings itself because no person merges (merge B) and models favour their own output. Foreman names a failing check for each accepted promise, including caller behavior, because it can queue a green head without a maintainer checking which behavior the tests cover."}
 
   merge:
     title: Queue, confirm and, if needed, revert the merge

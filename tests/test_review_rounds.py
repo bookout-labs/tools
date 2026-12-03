@@ -1172,6 +1172,111 @@ class ReviewRoundsTest(unittest.TestCase):
         )
         self.assertIn("items.txt", finding.evidence)
 
+    def test_RV12_check_evidence_posts_at_each_head_and_only_the_gap_is_weighed(self):
+        producer = (
+            "GET /items preserves item order. test_items.test_list_order asserts "
+            "that a request for two items returns their IDs in insertion order."
+        )
+        parity_check = (
+            "The legacy caller accepts the response keys. "
+            "test_legacy_client.test_response_keys asserts the full key set."
+        )
+        covered = {
+            **FINDING,
+            "id": "covered-promises",
+            "kind": "check_evidence",
+            "weight": {**FINDING["weight"], "path": None},
+            "summary": "Checks behind accepted promises",
+            "impact": "These checks cover accepted promises.",
+            "evidence": producer,
+            "demonstration": None,
+        }
+        gap = {
+            **FINDING,
+            "id": "response-key-parity",
+            "summary": "Add a check for the legacy caller's response keys.",
+            "evidence": "Unchanged legacy_client.py compares the full key set from GET /items.",
+            "weight": {
+                "path": "The legacy caller requests a response with an optional key.",
+                "likelihood": "only after a named unusual event",
+                "cost": "wrong merge",
+            },
+        }
+
+        def check_disposition(disposition):
+            with review_trees() as trees:
+                _, _, _, first_head, repaired_head = trees
+                weighed_findings = []
+
+                def pass_b(state, instruction):
+                    if PASS_LABELS["b"] not in instruction:
+                        return APPROVE
+                    if state["checks"].verified_head == repaired_head:
+                        return {
+                            **APPROVE,
+                            "findings": [{**covered, "evidence": parity_check}],
+                        }
+                    findings = [covered] if disposition == "covered" else [covered, gap]
+                    return {**APPROVE, "findings": findings}
+
+                def weigh(instruction):
+                    if not instruction.startswith("Re-weigh the findings"):
+                        return None
+                    weighed_findings.append(
+                        json.loads(instruction.split("\n\nFindings to weigh:\n", 1)[1])
+                    )
+                    weight = gap["weight"]
+                    if disposition == "note":
+                        weight = {**weight, "cost": "wasted spend"}
+                    return {"weights": [weight]}
+
+                result = self.run_rounds(
+                    [APPROVE, APPROVE], later=pass_b, weigh=weigh, trees=trees
+                )
+                self.assertEqual(result["merge"].status, "merged")
+                self.assertEqual(
+                    weighed_findings, [] if disposition == "covered" else [[gap]]
+                )
+                _, _, posted_head, body, comments = self.forge.reviews[0]
+                self.assertEqual(posted_head, first_head)
+                self.assertIn(f"Head: {first_head}.", body)
+                self.assertIn(f"### Check evidence\n\n{producer}", body)
+                self.assertTrue(
+                    all(producer not in comment["body"] for comment in comments)
+                )
+                first = history({"rounds": result["review"].review_findings}).rounds[0]
+                if disposition == "blocking":
+                    (blocker,) = first.blockers
+                    self.assertEqual(
+                        (blocker.id, blocker.demonstration_exit), (gap["id"], 1)
+                    )
+                    self.assertEqual(result["steps"].count("implement.edit"), 2)
+                    _, _, fixed_head, fixed_body, _ = self.forge.reviews[1]
+                    self.assertEqual(fixed_head, repaired_head)
+                    self.assertIn(f"### Check evidence\n\n{parity_check}", fixed_body)
+                    repair_state, repair_instruction = [
+                        (state, instruction)
+                        for node, state, instruction in self.prompts
+                        if node == "implement"
+                    ][-1]
+                    repair = assignment(
+                        "implement", repair_state, repair_instruction, None
+                    )
+                    self.assertIn(gap["summary"], repair)
+                    self.assertNotIn(producer, repair)
+                else:
+                    self.assertEqual(result["steps"].count("implement.edit"), 1)
+                    self.assertEqual(first.passes, ["a", "b", "c"])
+                    self.assertEqual(len(self.forge.reviews), 1)
+                    if disposition == "note":
+                        self.assertIn(
+                            f"[Note, pass (b)] {gap['summary']}", comments[0]["body"]
+                        )
+
+        for disposition in ("blocking", "note", "covered"):
+            with self.subTest(disposition=disposition):
+                check_disposition(disposition)
+
     def test_multiple_blockers_count_once_per_round_at_cap(self):
         critical = {
             **FINDING,
@@ -1672,7 +1777,7 @@ class ReviewReadyTest(WakeTest):
                     resumed["attempts"][: len(first["attempts"])], first["attempts"]
                 )
 
-    def test_rv12_review_distinguishes_checkout_edits_wrong_branch_and_git_failure(
+    def test_rv14_review_distinguishes_checkout_edits_wrong_branch_and_git_failure(
         self,
     ):
         from foreman.dry_run import DryRun

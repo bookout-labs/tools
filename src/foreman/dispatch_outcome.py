@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from foreman.budget import budget_stop, dollar_detail
 from foreman.config import ModelSpec
 from foreman.contracts import InvalidOutput
-from foreman.finding import apply_weights, reported_findings
+from foreman.finding import apply_weights, findings_to_weigh
 from foreman.outcomes import Halt
 from foreman.stage_output import Followup
 from foreman.workspace import WorkspaceError
@@ -106,7 +106,7 @@ def settle(
             else outcome.output
         )
         run.validate(plan, model.name, output)
-        if not isinstance(original, dict) and reported_findings(stage, output):
+        if not isinstance(original, dict) and findings_to_weigh(stage, output):
             if outcome.session is None:
                 raise InvalidOutput(
                     "Findings were returned without a session to weigh them."

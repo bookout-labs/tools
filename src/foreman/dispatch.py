@@ -20,7 +20,7 @@ from foreman.adapters import Outcome, Session
 from foreman.config import ModelDependencyMissing, ModelSpec
 from foreman.contracts import InvalidOutput as InvalidOutput
 from foreman.dispatch_outcome import settle
-from foreman.finding import reported_findings, weighing_prompt
+from foreman.finding import findings_to_weigh, weighing_prompt
 from foreman.github import ForgeError, ReviewMoved
 from foreman.outcomes import Halt
 from foreman.redaction import redact
@@ -149,7 +149,7 @@ class DispatchRun:
                 if isinstance(answer, str)
                 else {
                     **plan,
-                    "weigh": weighing_prompt(reported_findings(state["stage"], answer)),
+                    "weigh": weighing_prompt(findings_to_weigh(state["stage"], answer)),
                 }
             )
         if (

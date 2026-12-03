@@ -76,6 +76,9 @@
 | Arm | Ask GitHub to queue or auto-merge the exact reviewed commit when eligible. |
 | Production confirmation | The contract's read-only production check, run once by Foreman against the merge commit after a merge. The check command itself waits for the deploy. A failure files a revert issue and a regression issue. |
 | Finding weight | The concrete path, likelihood and cost that Foreman uses to classify a finding as blocking or a note. |
+| Accepted promise | A behavior the accepted slice requires, or a behavior an existing caller relies on that the change must preserve. |
+| Automated check | A named case or rule in a repository's normal automated checks whose assertion would fail for a concrete break of the promise. |
+| Check evidence | The promise, the check and its case or rule, and the assertion that would fail. Review names this evidence at the reviewed head. |
 | Demonstration | A test or command attached to a blocking review finding that Foreman runs at the reviewed head. A finding whose demonstration does not fail is advisory. |
 | Advisory | A finding that the run carries without requesting another draft or implementation. |
 | Waiver | An exact, temporary structural difference with a migration issue and a condition for removal. |
