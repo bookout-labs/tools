@@ -58,6 +58,7 @@ from foreman.runner import (
     run_live_delivery,
     saved_workspace,
 )
+from foreman.settings import SettingsStore
 from foreman.stages import STAGES
 from foreman.state import (
     CheckpointVersionError,
@@ -67,6 +68,7 @@ from foreman.state import (
     checkpoint_store,
     state_home,
 )
+from foreman.studio.host import ACTIVE_PORT, LOCAL
 from foreman.worker import CliWorker, CommandRunner, run_worker_command
 from foreman.workspace import (
     ContainerUnavailable,
@@ -455,17 +457,33 @@ def main(
         return 0
     if args.command == "receive":
         try:
+            address = (args.host, args.port)
+            settings = None
+            if (
+                args.managed
+                and address == (LOCAL, ACTIVE_PORT)
+                and os.environ.get("FOREMAN_SETTINGS_UI")
+                == os.environ.get("FOREMAN_USE_SETTINGS")
+                == "1"
+            ):
+                settings = SettingsStore()
             secret = webhook_secret()
             runs.fill()
             forge = live_run.forge if live_run is not None else LiveForge()
-            address = (args.host, args.port)
 
             def released(answer: Accepted) -> list[str]:
                 return started_by(answer, forge, store)
 
             server = (
                 listener(
-                    address, secret, runs, run_foreman, released, forge, managed=True
+                    address,
+                    secret,
+                    runs,
+                    run_foreman,
+                    released,
+                    forge,
+                    managed=True,
+                    settings=settings,
                 )
                 if args.managed
                 else listener(address, secret, runs, run_foreman, released, forge)

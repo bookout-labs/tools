@@ -130,6 +130,11 @@ def main() -> int:
     )
     parser.add_argument("--initial-schema", type=int, required=True)
     parser.add_argument(
+        "--settings-ui",
+        action="store_true",
+        help="Enable host settings and the private active receiver page",
+    )
+    parser.add_argument(
         "--retry-sha", help="Record an explicit retry of a failed release and exit"
     )
     args = parser.parse_args()
@@ -143,7 +148,7 @@ def main() -> int:
         )
     state = args.state.resolve()
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
-    host = Host(state, args.source.resolve())
+    host = Host(state, args.source.resolve(), settings_ui=args.settings_ui)
     with (state / "controller.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         journal = Journal(state / "release.sqlite3")

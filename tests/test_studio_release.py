@@ -537,6 +537,45 @@ class ControllerTest(unittest.TestCase):
 
 
 class WorkerTest(unittest.TestCase):
+    def test_settings_environment_is_scoped_to_the_managed_receivers(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        for enabled, port, expected in (
+            (
+                True,
+                ACTIVE_PORT,
+                {"FOREMAN_USE_SETTINGS": "1", "FOREMAN_SETTINGS_UI": "1"},
+            ),
+            (True, CANDIDATE_PORT, {"FOREMAN_USE_SETTINGS": "1"}),
+            (False, ACTIVE_PORT, {}),
+        ):
+            with (
+                self.subTest(enabled=enabled, port=port),
+                patch.dict(
+                    os.environ,
+                    {"FOREMAN_SETTINGS_UI": "1", "FOREMAN_MODELS": "grok-inherited"},
+                ),
+                patch("foreman.studio.host.Thread"),
+                patch("foreman.studio.host.START_TIMEOUT", 0),
+                patch("foreman.studio.host.stop_group"),
+                patch("foreman.studio.host.subprocess.Popen") as launch,
+            ):
+                os.environ.pop("FOREMAN_USE_SETTINGS", None)
+                with self.assertRaisesRegex(OSError, "did not start"):
+                    Host(root, root, settings_ui=enabled).start(NEW, port)
+                args, kwargs = launch.call_args
+                self.assertEqual(
+                    args[0][-4:], ["receive", "--managed", "--port", str(port)]
+                )
+                self.assertEqual(
+                    {
+                        key: value
+                        for key, value in kwargs["env"].items()
+                        if key in {"FOREMAN_SETTINGS_UI", "FOREMAN_USE_SETTINGS"}
+                    },
+                    expected,
+                )
+                self.assertEqual(kwargs["env"]["FOREMAN_MODELS"], "grok-inherited")
+
     def test_stop_kills_term_ignoring_child_after_leader_exits(self):
         child = """
 import os

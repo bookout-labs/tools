@@ -23,6 +23,7 @@ from pydantic import (
 )
 
 from foreman.config import Config, ConfigError, ModelSpec, ReviewFamily, load_config
+from foreman.credentials import CredentialFailure
 from foreman.doctor import (
     DEFAULT_BUDGET_USD,
     DEFAULT_TOKEN_CAP,
@@ -218,7 +219,7 @@ def settings_caps(
                 else DEFAULT_BUDGET_USD
             )
             budget = BudgetCaps("repository", tokens, usd_text(dollars))
-        except (ForgeError, ValueError):
+        except (CredentialFailure, ForgeError, ValueError):
             budget = BudgetCaps("unavailable", None, None)
     return SettingsCaps(config.max_review_rounds, budget)
 
@@ -264,7 +265,15 @@ class SettingsStore:
     @staticmethod
     @contextmanager
     def _file(directory: int, name: str, flags: int) -> Generator[int]:
-        fd = os.open(name, flags | _FILE_FLAGS, 0o600, dir_fd=directory)
+        flags |= _FILE_FLAGS
+        if flags & os.O_CREAT and not flags & os.O_EXCL:
+            # On macOS, concurrent O_CREAT | O_NOFOLLOW opens can lose the race with ENOENT.
+            try:
+                fd = os.open(name, flags | os.O_EXCL, 0o600, dir_fd=directory)
+            except FileExistsError:
+                fd = os.open(name, flags & ~os.O_CREAT, dir_fd=directory)
+        else:
+            fd = os.open(name, flags, 0o600, dir_fd=directory)
         try:
             info = os.fstat(fd)
             if (
