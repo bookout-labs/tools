@@ -112,9 +112,15 @@ def git(
     ).stdout.strip()
 
 
+def _clear_fetch_locks(mirror: Path, commit: str) -> None:
+    (mirror / "shallow.lock").unlink(missing_ok=True)
+    (mirror / "refs" / "foreman" / "pins" / f"{commit}.lock").unlink(missing_ok=True)
+
+
 def _fetch_skill_pin(mirror: Path, pin: SkillPin) -> None:
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C")
     for delay in (1, 2, None):
+        _clear_fetch_locks(mirror, pin.commit)
         try:
             git(
                 mirror,
@@ -137,6 +143,7 @@ def _fetch_skill_pin(mirror: Path, pin: SkillPin) -> None:
             if delay is None or not TRANSIENT_FETCH_ERROR.search(exc.stderr):
                 raise
         except subprocess.TimeoutExpired:
+            _clear_fetch_locks(mirror, pin.commit)
             if delay is None:
                 raise
         time.sleep(delay)

@@ -214,6 +214,27 @@ class SkillRepoCacheTest(unittest.TestCase):
         self.assertTrue(rejected)
         backoff.assert_called_once()
 
+    def test_fetch_timeout_clears_stale_shallow_lock_before_retry(self):
+        timed_out = False
+
+        def fetch_with_timeout(root: Path, *args: str, **kwargs):
+            nonlocal timed_out
+            if "fetch" in args and not timed_out:
+                timed_out = True
+                (root / "shallow.lock").write_text("stale\n", encoding="utf-8")
+                raise subprocess.TimeoutExpired(["git", "fetch"], 30)
+            return git(root, *args, **kwargs)
+
+        with (
+            patch("foreman.skill_rules.git", side_effect=fetch_with_timeout),
+            patch("time.sleep") as backoff,
+        ):
+            self.assert_exported(self.export("timeout-retried"))
+        self.assertTrue(timed_out)
+        backoff.assert_called_once_with(1)
+        (mirror,) = (path for path in self.cache.iterdir() if path.is_dir())
+        self.assertFalse((mirror / "shallow.lock").exists())
+
     def test_transient_fetch_failures_stop_after_bounded_retries(self):
         disconnected = subprocess.CalledProcessError(
             128,
