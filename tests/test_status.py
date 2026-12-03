@@ -1,19 +1,18 @@
 """The issue's status comment and its run report (rules.reporting): TR17, TR20 and a crash between a checkpoint and the comment."""
 
-from dataclasses import replace
 import json
-from pathlib import Path
 import re
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 import unittest
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 import yaml
 
-from github_transport_fixture import patch_github
-
+from container_double import container_route
 from foreman.config import load_config
 from foreman.delivery import LiveRun
 from foreman.github import (
@@ -27,6 +26,7 @@ from foreman.github import (
 from foreman.outcomes import HALTS, PAUSES, RELEASED_STOPS, Halt
 from foreman.readiness import Escape, MergeState
 from foreman.report import BLUEPRINT_VERSION, COLUMNS, run_report
+from foreman.runner import run_live_delivery
 from foreman.stage_output import HumanPrompt, VerifyState
 from foreman.stages import STAGES
 from foreman.state import ChecksState, DeliveryResult, PlanState, ReviewState, RunState
@@ -38,10 +38,10 @@ from foreman.status import (
     status_of,
     write_status,
 )
-from foreman.runner import run_live_delivery
 from foreman.steps import CANCELLATION
 from foreman.worker import CliWorker
 from foreman.workspace import WorkspaceError
+from github_transport_fixture import patch_github
 from publication_fixture import SUBSCRIBED
 from skill_fixture import checker_reply, fixture_skills
 from test_runner import (
@@ -55,7 +55,6 @@ from test_runner import (
     stage_text,
     worker_reply,
 )
-from container_double import container_route
 
 HEAD, MERGE = (
     "4f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d",
@@ -647,7 +646,7 @@ class RunReportTest(WakeTest):
             ("merge", "arm", "1"),
         )
         self.assertEqual(len(rows(final)), len(waiting["attempts"]))
-        for row, attempt in zip(rows(final), waiting["attempts"]):
+        for row, attempt in zip(rows(final), waiting["attempts"], strict=True):
             self.assertEqual(len(row), len(COLUMNS))
             self.assertEqual(f"{row[0]}.{row[1]}", STAGES[attempt["stage"]].step)
             self.assertEqual((row[2], row[4]), (attempt["model"], attempt["outcome"]))
@@ -686,7 +685,9 @@ class RunReportTest(WakeTest):
                 )
                 edits, quota = [], [pause == "quota"]
 
-                def quota_on_second_edit(workspace, args, output):
+                def quota_on_second_edit(
+                    workspace, args, output, *, edits=edits, quota=quota
+                ):
                     if "implementation" in output:
                         edits.append(args[0])
                         if len(edits) > 1 and quota[0]:

@@ -1,10 +1,10 @@
 """The section Foreman owns in a pull request body."""
 
-from collections.abc import Iterable
-from functools import partial
 import json
 import re
 import shlex
+from collections.abc import Iterable
+from functools import partial
 from typing import TYPE_CHECKING
 
 from pydantic import TypeAdapter, ValidationError

@@ -1,22 +1,19 @@
-import tests
-
-from github_transport_fixture import projected_github
-
+import json
+import os
+import subprocess
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import partial
-import json
-import os
 from pathlib import Path
-import subprocess
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import MagicMock, patch
+
+from pydantic import TypeAdapter, ValidationError
 
 from foreman.config import load_config
 from foreman.delivery import LiveRun, compile_delivery, stage_text
-from foreman.dry_run import DryRun, ScriptHandler
 from foreman.dispatch import InvalidOutput
+from foreman.dry_run import DryRun, ScriptHandler
 from foreman.github import (
     BOT_LOGIN,
     CommandTimedOut,
@@ -27,6 +24,7 @@ from foreman.github import (
     status_body,
 )
 from foreman.readiness import Escape
+from foreman.skill_rules import TargetSkillUnreadable, stage_methods, target_skills
 from foreman.stage_output import (
     LARGE_PLAN_TRACE,
     HumanAnswer,
@@ -35,7 +33,6 @@ from foreman.stage_output import (
     spec_digest,
 )
 from foreman.stages import STAGES, Acceptance
-from foreman.skill_rules import TargetSkillUnreadable, stage_methods, target_skills
 from foreman.state import (
     ChecksState,
     LaneBuild,
@@ -57,12 +54,13 @@ from foreman.workspace import (
     ContainerUnavailable,
     LiveWorkspace,
     RelatedCheckout,
-    WorkState,
     WorkspaceError,
+    WorkState,
     WorktreeState,
 )
-from pydantic import TypeAdapter, ValidationError
+from github_transport_fixture import projected_github
 from test_delivery import walk
+from tests import unittest
 
 HEAD, MOVED = "b" * 40, "c" * 40
 SKILL = ".claude/skills/verify-web/SKILL.md"
@@ -673,7 +671,16 @@ class VerifyTest(unittest.TestCase):
                 script = ScriptHandler()
                 commands = []
 
-                def handler(node, model, state, instruction):
+                def handler(
+                    node,
+                    model,
+                    state,
+                    instruction,
+                    *,
+                    observation=observation,
+                    script=script,
+                    verdict=verdict,
+                ):
                     outcome = script(node, model, state, instruction)
                     if node == "verify":
                         policy = " ".join(instruction.split())

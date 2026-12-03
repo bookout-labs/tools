@@ -8,8 +8,8 @@ import sys
 
 from foreman.credentials import (
     COMMAND_TIMEOUT,
-    CredentialFailure,
     UNAVAILABLE,
+    CredentialFailure,
     command_environment,
     credentials,
     git_auth,
@@ -72,7 +72,7 @@ def validate_config(url: str) -> None:
     if config.returncode:
         raise CredentialFailure("Cannot inspect repository Git config.")
     entries = config.stdout.split("\0")
-    for scope, entry in zip(entries[::2], entries[1::2]):
+    for scope, entry in zip(entries[::2], entries[1::2], strict=False):
         key, _, value = entry.partition("\n")
         if scope in {"local", "worktree"} and not (
             re.fullmatch(

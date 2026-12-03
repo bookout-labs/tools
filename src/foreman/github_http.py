@@ -1,10 +1,10 @@
 """GitHub HTTP transport and the retry schedule for its reads and writes."""
 
+import re
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from html import unescape
-import re
 from time import sleep
 from typing import TypeVar
 
@@ -125,9 +125,7 @@ def response_error(
             retry_after = (
                 float(int(value))
                 if value.isdecimal()
-                else (
-                    parsedate_to_datetime(value) - datetime.now(timezone.utc)
-                ).total_seconds()
+                else (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds()
             )
             retry_after = max(0, retry_after)
         except (ValueError, TypeError, OverflowError):

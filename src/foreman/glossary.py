@@ -1,20 +1,20 @@
 """Load the revision's glossary and check it against the declarations that own its names."""
 
+import tomllib
 from collections import Counter
 from collections.abc import Iterable
 from importlib.resources import files
-import tomllib
-from typing import Any, TypeGuard, cast, get_args, get_type_hints
+from typing import TypeGuard, get_args, get_type_hints
 
 from langgraph.graph.state import CompiledStateGraph
 
+from foreman._raw import is_dict, is_list
 from foreman.delivery import shape
 from foreman.github import RUN_LABELS, SLICE_LABEL, SMOKE_LABEL
 from foreman.outcomes import HALTS
 from foreman.stage_output import AttemptRecord, WorkKind
 from foreman.stages import STAGES
 from foreman.state import DeliveryGraphState
-
 
 _DOMAINS = frozenset(
     {
@@ -32,7 +32,7 @@ _DOMAINS = frozenset(
 
 
 def _literals(annotation: object) -> Iterable[str]:
-    args = cast(tuple[object, ...], get_args(annotation))
+    args: tuple[object, ...] = get_args(annotation)
     if not args:
         raise ValueError(f"Missing glossary literal owner data for {annotation!r}")
     for arg in args:
@@ -48,7 +48,7 @@ def _inventory() -> dict[str, set[str]]:
     for stage, child in [("", delivery), *delivery.get_subgraphs()]:
         if not isinstance(child, CompiledStateGraph):
             raise ValueError(f"Missing glossary graph owner data for {stage}")
-        builder = cast(CompiledStateGraph[Any, Any, Any, Any], child).builder
+        builder = child.builder
         if not builder.nodes:
             raise ValueError(
                 f"Missing glossary graph owner data for {stage or 'delivery'}"
@@ -112,21 +112,20 @@ def _validate_glossary(
     if not glossary:
         raise ValueError("The glossary has no terms.")
     owned, forbidden = Counter[str](), set[str]()
-    for term, value in sorted(glossary.items()):
-        if not _one_line(term) or not isinstance(value, dict):
+    for term, row in sorted(glossary.items()):
+        if not _one_line(term) or not is_dict(row):
             raise ValueError(f"Malformed glossary row {term!r}")
-        row = cast(dict[str, object], value)
-        if unknown := sorted(row.keys() - {"meaning", "code_names", "not"}):
+        if unknown := sorted(map(str, row.keys() - {"meaning", "code_names", "not"})):
             raise ValueError(f"{term}: unknown fields {', '.join(unknown)}")
         if not _one_line(row.get("meaning")):
             raise ValueError(f"{term}: meaning must be a nonblank single line")
         for field in ("code_names", "not"):
             values = row.get(field, [] if field == "not" else None)
-            if not isinstance(values, list):
+            if not is_list(values):
                 raise ValueError(
                     f"{term}: {field} must be an array of qualified identifiers"
                 )
-            for name in cast(list[object], values):
+            for name in values:
                 if not _qualified(name):
                     raise ValueError(f"{term}: invalid {field} identifier {name!r}")
                 if field == "not":

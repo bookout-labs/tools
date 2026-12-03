@@ -16,6 +16,7 @@ from foreman.lane_workspace import (
 from foreman.lanes import BuildLane, LanePlan
 from foreman.outcomes import Halt, stopped
 from foreman.proof import needs_tests
+from foreman.publication import commit_message
 from foreman.stage_output import DispatchStage, ImplementOutput
 from foreman.state import (
     DeliveryState,
@@ -27,7 +28,6 @@ from foreman.state import (
     LaneStep,
 )
 from foreman.steps import StageRun
-from foreman.publication import commit_message
 from foreman.steps.implement import edit, mutate, tests
 from foreman.workspace import (
     ContainerUnavailable,
@@ -35,8 +35,8 @@ from foreman.workspace import (
     LargePlan,
     LiveWorkspace,
     UnrecognizedCheckout,
-    WorkState,
     WorkspaceError,
+    WorkState,
     ended,
 )
 
@@ -262,7 +262,9 @@ def lane_steps(run: StageRun, plan: LanePlan, branch: str) -> LaneSteps:
                 update={
                     "work": update.get("work", work),
                     "checks": update.get("checks", cursor.checks),
-                    "halt": LaneHalt(code=halt, detail=update.get("halt_detail", "")),
+                    "halt": LaneHalt(
+                        code=Halt(halt), detail=update.get("halt_detail", "")
+                    ),
                 }
             )
         checks = update.get("checks", cursor.checks)

@@ -1,47 +1,46 @@
 """Stage records and ownership contracts."""
 
-import tests
-from foreman.stages import STAGES
-from foreman.state import (
-    ReviewState,
-    PlanState,
-    ChecksState,
-    RunState,
-    StartSettings,
-    SCHEMA_VERSION,
-    WorkState,
-)
-from test_runner import FINDING
-from skill_fixture import AUTHOR
-from foreman.config import load_config
-from foreman.review_context import SCRIPTED_REVIEW_CONTEXT
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 
 from pydantic import TypeAdapter, ValidationError
 
+from foreman.config import load_config
+from foreman.review_context import SCRIPTED_REVIEW_CONTEXT
 from foreman.stage_output import (
-    CandidateSlice,
-    CandidateSliceRecord,
-    SpecAuthor,
-    SpecAuthorRecord,
-    SpecCandidate,
-    SpecCandidateRecord,
-    SliceProvenance,
-    SliceProvenanceRecord,
-    DispatchPlan,
-    DispatchPlanRecord,
     Attempt,
     AttemptRecord,
     AttemptUsage,
     AttemptUsageRecord,
+    CandidateSlice,
+    CandidateSliceRecord,
+    DispatchPlan,
+    DispatchPlanRecord,
     Finding,
     FindingRecord,
     Slice,
+    SliceProvenance,
+    SliceProvenanceRecord,
     SliceRecord,
+    SpecAuthor,
+    SpecAuthorRecord,
+    SpecCandidate,
+    SpecCandidateRecord,
     StoredSlice,
 )
+from foreman.stages import STAGES
+from foreman.state import (
+    SCHEMA_VERSION,
+    ChecksState,
+    PlanState,
+    ReviewState,
+    RunState,
+    StartSettings,
+    WorkState,
+)
+from skill_fixture import AUTHOR
+from test_runner import FINDING
+from tests import unittest
 
 
 class StageRecordTests(unittest.TestCase):
@@ -246,7 +245,7 @@ class StageRecordTests(unittest.TestCase):
                 Finding.model_validate({**FINDING, "location": location})
 
     def test_candidate_nested_boundaries_reject_coercion(self):
-        from test_spec_candidate import CandidateTests, SLICE
+        from test_spec_candidate import SLICE, CandidateTests
 
         candidate = CandidateTests().candidate().record()
         for model, record, raw in (

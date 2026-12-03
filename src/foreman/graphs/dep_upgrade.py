@@ -1,14 +1,15 @@
 """Prepare one major dependency upgrade from a clean local repository checkout."""
 
-from collections.abc import Callable
-from dataclasses import dataclass
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
-from textwrap import wrap
 import tomllib
+from collections.abc import Callable
+from dataclasses import dataclass
+from itertools import pairwise
+from pathlib import Path
+from textwrap import wrap
 from typing import Literal
 
 import httpx
@@ -482,7 +483,7 @@ def build_graph(
     for run in stages:
         graph.add_node(run.__name__, stage(run))
     graph.add_edge(START, discover_outdated.__name__)
-    for current, following in zip(stages, stages[1:]):
+    for current, following in pairwise(stages):
         graph.add_conditional_edges(
             current.__name__,
             lambda state: END if "status" in state else "continue",

@@ -1,19 +1,18 @@
-import tests
 import contextlib
 import io
 import json
 from pathlib import Path
 from subprocess import CompletedProcess
-import unittest
 
 from foreman.adapters import Call, Outcome, Usage
 from foreman.adapters.claude import ClaudeAdapter
 from foreman.adapters.codex import CodexAdapter
 from foreman.cli import _print_run
 from foreman.delivery import run_delivery, run_tokens
-from test_adapters import fixture_process
-from test_dispatch_budget import configured, GPT, CLAUDE
 from skill_fixture import skill_fixture
+from test_adapters import fixture_process
+from test_dispatch_budget import CLAUDE, GPT, configured
+from tests import unittest
 
 QUESTION = dict(triage="needs_human", work_kind="feature", human_question="Which?")
 

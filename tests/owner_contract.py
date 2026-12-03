@@ -1,12 +1,13 @@
 """Owner-channel samples and the fields that survive a repair attempt."""
 
-import tests
-
 from dataclasses import dataclass
+
 from pydantic import BaseModel
 
 from foreman.delivery import MODEL_STAGES
+from foreman.dry_run import CLEAR
 from foreman.readiness import Escape, MergeState, ProductionCheckRun
+from foreman.spec_check import SpecHistory, accept
 from foreman.state import (
     ChecksState,
     LaneBuild,
@@ -14,15 +15,13 @@ from foreman.state import (
     LaneNext,
     LaneTurn,
     PlanState,
-    RunState,
     ReviewState,
+    RunState,
     StartSettings,
     TraceCursor,
     VerifyState,
 )
 from foreman.workspace import BaseMerge, WorkState
-from foreman.dry_run import CLEAR
-from foreman.spec_check import SpecHistory, accept
 from test_spec_candidate import CandidateTests
 
 

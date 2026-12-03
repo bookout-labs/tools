@@ -3,15 +3,15 @@
 Workspace owns the run's container. This module is the container host it drives, the docker CLI on the Foreman host.
 """
 
-from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import Future
 import csv
-from dataclasses import dataclass, field
 import io
 import os
-from pathlib import Path
 import subprocess
 import threading
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import Future
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Protocol
 from uuid import uuid4
 

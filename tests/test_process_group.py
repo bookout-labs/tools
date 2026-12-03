@@ -1,16 +1,14 @@
-import tests
-
 import os
-from pathlib import Path
 import signal
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 import time
-import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from foreman.process_group import owned_group
 from foreman.worker import run_worker_command
+from tests import unittest
 
 
 def gone(pid: int, seconds: float = 5) -> bool:

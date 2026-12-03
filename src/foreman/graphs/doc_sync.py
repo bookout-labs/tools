@@ -1,18 +1,19 @@
 """Compare recent merges with repository docs and publish a bounded documentation patch."""
 
+import json
 from base64 import b64decode, b64encode
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from difflib import unified_diff
 from functools import partial
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from textwrap import wrap
-from typing import Annotated, NotRequired, Protocol, TypeVar, TypedDict
+from typing import Annotated, NotRequired, Protocol, TypedDict, TypeVar
 from urllib.parse import quote, urlencode
 
+import typing_extensions
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from pydantic import (
@@ -27,7 +28,6 @@ from pydantic import (
     ValidationError,
     with_config,
 )
-import typing_extensions
 
 from foreman.adapters import Outcome
 from foreman.config import load_config
@@ -171,7 +171,7 @@ class LiveDocSyncForge(LiveForge):
         closed = self._rest(
             repo, RootModel[list[_Pull]], f"repos/{repo}/pulls?{query}"
         ).root
-        since = datetime.now(timezone.utc) - timedelta(days=14)
+        since = datetime.now(UTC) - timedelta(days=14)
         merged = sorted(
             (
                 (pull.merged_at, pull.number, pull)

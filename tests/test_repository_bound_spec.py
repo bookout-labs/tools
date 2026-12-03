@@ -1,9 +1,9 @@
 """Exercise repository admission and candidate-bound approval with two local Git trees."""
 
-from pathlib import Path
 import re
-from tempfile import TemporaryDirectory
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from foreman.adapters import Outcome
@@ -29,10 +29,9 @@ from foreman.spec_check import SpecHistory
 from foreman.stage_output import SpecCandidate, StoredSlice, load_stored_slice
 from foreman.steps import spec as spec_step
 from foreman.workspace import LiveWorkspace
-from skill_fixture import fixture_skills
 from publication_fixture import VERIFY_SKILL_PATH, write_proof_launcher
+from skill_fixture import fixture_skills
 from test_runner import EMPTY_SLICE, FakeGitHub, FakeWorkspace, slice_body
-
 
 TARGET = "Fixture/Index"
 OTHER = "Fixture/Tool"
@@ -275,7 +274,9 @@ class RepositoryBoundSpecTests(unittest.TestCase):
         self.assertEqual(result["stop"], "merged")
 
     def test_changed_origin_on_resume_stops_before_another_dispatch(self):
-        ask = lambda *_: {**CLEAR.model_dump(), "human_question": "What sort order?"}
+        def ask(*_):
+            return {**CLEAR.model_dump(), "human_question": "What sort order?"}
+
         self.assertEqual(self.invoke(ask)["stop"], "needs_human")
         before = self.calls[:]
         git(self.target, "remote", "set-url", "origin", f"https://github.com/{OTHER}")
@@ -471,7 +472,10 @@ class RepositoryBoundSpecTests(unittest.TestCase):
         steps = iter(
             [initial, changed, {**changed, "spec_gate": "ready", "questions": []}]
         )
-        draft = lambda: next(steps)
+
+        def draft():
+            return next(steps)
+
         first = self.invoke(draft=draft)
         marker_a = re.search(r"foreman answer [0-9a-f-]{71}", first["halt_detail"])[0]
         self.forge.ruling(marker_a + "\nNo")
@@ -686,7 +690,7 @@ class RepositoryBoundSpecTests(unittest.TestCase):
                 )
                 seen = []
 
-                def check(_model, state, _instruction):
+                def check(_model, state, _instruction, *, later=later, seen=seen):
                     plan = state["plan"]
                     seen.append(
                         (
@@ -710,13 +714,13 @@ class RepositoryBoundSpecTests(unittest.TestCase):
                         }
                     return CLEAR.model_dump()
 
-                first = self.invoke(check, draft=lambda: next(drafts))
+                first = self.invoke(check, draft=lambda *, drafts=drafts: next(drafts))
                 self.assertEqual(first["stop"], "needs_human")
                 self.forge.ruling(
                     re.search(r"foreman answer [0-9a-f-]{71}", first["halt_detail"])[0]
                     + "\nKeep them hidden"
                 )
-                result = self.invoke(check, draft=lambda: next(drafts))
+                result = self.invoke(check, draft=lambda *, drafts=drafts: next(drafts))
                 self.assertEqual(seen[0][1].settled, [])
                 self.assertEqual(
                     [
@@ -768,7 +772,7 @@ class RepositoryBoundSpecTests(unittest.TestCase):
 
                 real, guards = spec_step.check, []
 
-                def stale(state, run):
+                def stale(state, run, *, entry=entry, guards=guards, real=real):
                     guards.append(entry)
                     plan = state["plan"]
                     candidate = SpecCandidate.from_record(plan.spec_candidate)

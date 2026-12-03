@@ -1,13 +1,13 @@
 """Run pinned proof tools in a caller's checkout and return typed evidence."""
 
+import json
+import shutil
+import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from itertools import pairwise
-import json
 from pathlib import Path
-import shutil
-import subprocess
 from tempfile import TemporaryDirectory
 from urllib.parse import urljoin, urlsplit
 from xml.etree import ElementTree

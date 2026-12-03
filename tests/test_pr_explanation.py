@@ -1,5 +1,5 @@
-from pathlib import Path
 import unittest
+from pathlib import Path
 from unittest.mock import Mock
 
 from foreman.github import PublishedPullRequest
@@ -12,7 +12,6 @@ from foreman.pr_explanation import (
 from foreman.stages import review_preparation
 from foreman.state import ChecksState, DeliveryState, PlanState, ReviewState, RunState
 from foreman.workspace import ReviewScope, WorkState, WorktreeState
-
 
 BASE = "a" * 40
 HEAD = "b" * 40

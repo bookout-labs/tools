@@ -1,10 +1,10 @@
-from contextlib import contextmanager
-from dataclasses import dataclass
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
@@ -14,7 +14,6 @@ from foreman.replay_rig import ReplayRig
 from foreman.stage_output import spec_digest
 from foreman.synthetic_replay import Observation, Outcome, ReplayIdentity, compare
 from foreman.workspace import LiveWorkspace
-
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ".claude/skills/verify-foreman-tools/SKILL.md"
