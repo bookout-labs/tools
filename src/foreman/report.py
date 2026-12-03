@@ -205,8 +205,13 @@ def run_report(
             )
         )
     live = [*lane_calls, *([running] if running else [])]
+    pending = (
+        ["interrupted", "unknown", "unknown"]
+        if state.get("stop") == "cancelled"
+        else ["running", "", ""]
+    )
     for call, cells in [
-        *((call, ["running", "", ""]) for call in live),
+        *((call, pending) for call in live),
         (cut_off and Running(**cut_off), ["interrupted", "unknown", "unknown"]),
     ]:
         if call:

@@ -7,8 +7,9 @@ from contextlib import ExitStack, closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import partial
+from hashlib import sha256
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import mkdtemp
 from typing import NamedTuple, NotRequired
 
 from langchain_core.runnables import RunnableConfig
@@ -24,7 +25,7 @@ from typing_extensions import TypedDict
 from foreman._raw import is_dict, is_list
 from foreman.accept import MergeRun, OpenRun
 from foreman.adapters import Outcome
-from foreman.budget import reservation_with_known_charges
+from foreman.budget import estimate_status, reservation_with_known_charges
 from foreman.config import ModelSpec, SkillPin, load_config
 from foreman.contracts import InvalidOutput
 from foreman.delivery import (
@@ -123,6 +124,7 @@ from foreman.workspace import (
     WorkState,
     commit_sha,
     lock_file,
+    remove_scratch,
 )
 
 
@@ -300,7 +302,7 @@ def call_left_running(checkpoint: Path, thread: str) -> bool:
             )
         )
         journal = AttemptJournal(connection)
-        return any(journal.read(call.reservation) is False for call in calls)
+        return any(journal.disposition(call.reservation) is False for call in calls)
 
 
 def checkpoint_state(values: dict[str, object]) -> DeliveryGraphState | None:
@@ -351,7 +353,13 @@ def halted_step(
                 if task is not None and is_dict(result := task.result):
                     continuation: DispatchResume = {}
                     if (
-                        result["halt"] in {Halt.budget_exceeded, Halt.skill_missing}
+                        result["halt"]
+                        in {
+                            Halt.budget_exceeded,
+                            Halt.skill_missing,
+                            Halt.dirty_worktree,
+                            Halt.git_failed,
+                        }
                         and task.state is not None
                     ):
                         # A step can invoke Dispatch several times. Its parent's checkpoint identifies all of those calls.
@@ -367,7 +375,10 @@ def halted_step(
                         )
                         values = calls[0].checkpoint["channel_values"] if calls else {}
                         attempts = values.get("attempts", [])
-                        if values.get("halt") == Halt.skill_missing:
+                        if values.get("halt") == Halt.skill_missing or (
+                            values.get("halt") in {Halt.dirty_worktree, Halt.git_failed}
+                            and values.get("reservation") is not None
+                        ):
                             continuation = _DISPATCH_RESUME.validate_python(
                                 {
                                     key: values[key]
@@ -1044,7 +1055,20 @@ def _with_run_report(
         lane_by_child=by_child,
     )
     questions = question_status(current, plan) if plan else []
-    return replace(status, report=report, facts=[*status.facts, *questions])
+    estimate = (
+        estimate_status(
+            start.max_tokens,
+            start.max_budget_usd,
+            state.get("attempts", [])[start.budget_attempt_offset :],
+        )
+        if start is not None
+        else ""
+    )
+    return replace(
+        status,
+        report=report,
+        facts=[*status.facts, *questions, *([estimate] if estimate else [])],
+    )
 
 
 def _register_run_shas(state: DeliveryState | DeliveryResult) -> None:
@@ -1211,6 +1235,20 @@ class Wake(NamedTuple):
     comments: list[str] | None = None
 
 
+def _discard_pending_calls(
+    saved: StateSnapshot, journal: AttemptJournal, workspace: Workspace
+) -> None:
+    workspace.remove_leftover_containers()
+    for call in calls_under_way(saved):
+        local = workspace
+        if call.running.lane and isinstance(workspace, LiveWorkspace):
+            branch = call.state.get("work", WorkState()).branch
+            local = LaneWorkspace(workspace, branch, call.running.lane)
+            local.remove_leftover_containers()
+        if files := journal.files(call.reservation, local.scratch):
+            files.discard()
+
+
 def _wake(
     graph: Graph,
     config: RunnableConfig,
@@ -1344,7 +1382,7 @@ def run_live_delivery(
     config: RunnableConfig = {"configurable": {"thread_id": thread}}
     workspace = str(run.workspace.root.resolve())
     client = run.forge
-    with issue_lock(thread), ExitStack() as stack:
+    with issue_lock(thread, wait=True), ExitStack() as stack:
         with _checkpoint_reader(checkpoint) as reader:
             latest = reader.get_tuple(config) if reader is not None else None
         prior = _run_record(latest)
@@ -1497,9 +1535,19 @@ def run_live_delivery(
         elif starting and start is not None and saved_values is not None:
             start = _resume_baselines(saved_values, start)
 
-        scratch = stack.enter_context(
-            TemporaryDirectory(prefix="foreman-skills-", dir=checkpoint.parent)
+        worker_root = checkpoint.parent.resolve() / (
+            "worker-calls-" + sha256(thread.encode()).hexdigest()
         )
+        worker_root.mkdir(mode=0o700, exist_ok=True)
+        scratch = Path(mkdtemp(prefix="foreman-skills-", dir=worker_root))
+
+        def discard_exports() -> None:
+            if checkpoint.exists() and call_left_running(checkpoint, thread):
+                return
+            for export in worker_root.glob("foreman-skills-*"):
+                remove_scratch(export)
+
+        stack.callback(discard_exports)
         connection = stack.enter_context(
             closing(sqlite3.connect(checkpoint, check_same_thread=False))
         )
@@ -1534,7 +1582,7 @@ def run_live_delivery(
                 rewrite(found.state, found.running)
             return dispatcher(node, model, state, instruction)
 
-        journal = AttemptJournal(connection)
+        journal = AttemptJournal(connection, worker_root)
 
         def lane_handler(workspace: LaneWorkspace) -> Handler:
             if not isinstance(dispatcher, CliWorker):
@@ -1669,6 +1717,7 @@ def run_live_delivery(
         merge_wait = is_dict(pause) and pause.get("reason") in PAUSES
         if wake and merge_wait:
             run = replace(run, merged_pr=merged_pr)
+        initial_snapshot = saved
         woken = (
             _wake(graph, config, saved, client, repo, issue, journal, run.workspace)
             if wake and saved_values is not None and early_result is None
@@ -2131,6 +2180,12 @@ def run_live_delivery(
                 final_status = _shown(result, saved, run.workspace, entry=entry)
             except (WorkspaceError, InvalidOutput) as exc:
                 log(f"status not written: {exc}")
+        if (
+            result.get("stop") == "cancelled"
+            and initial_snapshot.next
+            and not initial_snapshot.interrupts
+        ):
+            _discard_pending_calls(initial_snapshot, journal, run.workspace)
         if result.get("stop") in RELEASED_STOPS and early_result is None:
             # A finished run's clean checkout is removed. A halted run keeps its checkout as evidence.
             heads = {

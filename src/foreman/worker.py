@@ -13,6 +13,7 @@ from contextlib import ExitStack
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TypeAlias
@@ -21,7 +22,14 @@ from uuid import uuid4
 from pydantic import TypeAdapter
 from pydantic_core import to_jsonable_python
 
-from foreman.adapters import Call, CapabilityUnavailable, CliAdapter, ExecRoute, Outcome
+from foreman.adapters import (
+    Call,
+    CapabilityUnavailable,
+    CliAdapter,
+    ExecRoute,
+    NativeAdapter,
+    Outcome,
+)
 from foreman.adapters.antigravity import AntigravityAdapter
 from foreman.adapters.claude import ClaudeAdapter
 from foreman.adapters.codex import CodexAdapter
@@ -30,15 +38,39 @@ from foreman.check_output import canonical_test_id
 from foreman.config import ConfigError, ModelSpec
 from foreman.credentials import command_environment
 from foreman.finding import WeighedFindings
-from foreman.process_group import owned_group
+from foreman.process_group import owned_group, wait_for_worker
 from foreman.skill_rules import review_skill_files
 from foreman.stage_output import DispatchPlan, PlanState
 from foreman.stages import STAGES
 from foreman.state import ChecksState, RunState
 from foreman.usd import BudgetUsd
-from foreman.workspace import ReviewScope, antigravity_root
+from foreman.workspace import ReviewScope, antigravity_root, remove_scratch
 
 worker_lock: ContextVar[int | None] = ContextVar("worker_lock", default=None)
+worker_answer: ContextVar[Path | None] = ContextVar("worker_answer", default=None)
+
+
+@dataclass(frozen=True)
+class WorkerFiles:
+    private: Path
+    attempt: Path
+
+    @property
+    def answer(self) -> Path:
+        return self.private / "answer.json"
+
+    def read(self) -> str | None:
+        try:
+            return self.answer.read_text(encoding="utf-8") or None
+        except (OSError, UnicodeError):
+            return None
+
+    def discard(self) -> None:
+        remove_scratch(self.private)
+        if self.attempt.is_symlink():
+            self.attempt.unlink(missing_ok=True)
+        else:
+            remove_scratch(self.attempt)
 
 
 @dataclass(frozen=True)
@@ -53,8 +85,9 @@ _RESULT = TypeAdapter(WorkerResult)
 class AttemptJournal:
     """Evidence committed independently of LangGraph's node result."""
 
-    def __init__(self, connection: sqlite3.Connection):
+    def __init__(self, connection: sqlite3.Connection, files_root: Path | None = None):
         self.connection = connection
+        self.files_root = files_root
         connection.execute(
             "CREATE TABLE IF NOT EXISTS worker_attempt (id TEXT PRIMARY KEY, evidence BLOB)"
         )
@@ -66,13 +99,26 @@ class AttemptJournal:
                 "INSERT INTO worker_attempt VALUES (?, NULL)", (attempt_id,)
             )
 
+    def files(self, attempt_id: str, scratch: Path | None) -> WorkerFiles | None:
+        if self.files_root is None:
+            return None
+        root = self.files_root
+        attempt = (scratch or root.parent / "scratch") / f"foreman-attempt-{attempt_id}"
+        return WorkerFiles(root / attempt_id, attempt)
+
     def read(self, attempt_id: str) -> WorkerResult | bool:
+        evidence = self.disposition(attempt_id)
+        return False if evidence is None else evidence
+
+    def disposition(self, attempt_id: str) -> WorkerResult | bool | None:
         row = self.connection.execute(
             "SELECT evidence FROM worker_attempt WHERE id = ?", (attempt_id,)
         ).fetchone()
         if row is None or row[0] == b"":
             return False
-        return True if row[0] is None else _RESULT.validate_json(row[0])
+        if row[0] is None:
+            return True
+        return None if row[0] == b"null" else _RESULT.validate_json(row[0])
 
     def send(self, attempt_id: str) -> None:
         with self.connection:
@@ -85,11 +131,14 @@ class AttemptJournal:
                     "Worker attempt was not reserved or may already have launched."
                 )
 
-    def finish(self, attempt_id: str, result: WorkerResult) -> None:
+    def finish(self, attempt_id: str, result: WorkerResult | None) -> None:
         with self.connection:
             self.connection.execute(
                 "UPDATE worker_attempt SET evidence = ? WHERE id = ?",
-                (_RESULT.dump_json(result), attempt_id),
+                (
+                    _RESULT.dump_json(result) if result is not None else b"null",
+                    attempt_id,
+                ),
             )
 
 
@@ -150,12 +199,16 @@ def run_worker_command(
     args: list[str], cwd: Path, adapter_env: Mapping[str, str]
 ) -> subprocess.CompletedProcess[str]:
     prompt = args[-1] if args[0] == "claude" and args[-2:-1] == ["-p"] else None
-    lock_fd = worker_lock.get()
+    lock_fd, answer = worker_lock.get(), worker_answer.get()
     command = args[:-1] if prompt is not None else args
     # Files, not pipes: a process the worker leaves behind can't hold Foreman's read open, and the group ends with the worker.
     with (
         tempfile.TemporaryFile("w+", encoding="utf-8") as stdin,
-        tempfile.TemporaryFile("w+", encoding="utf-8") as stdout,
+        (
+            answer.open("w+", encoding="utf-8")
+            if answer
+            else tempfile.TemporaryFile("w+", encoding="utf-8")
+        ) as stdout,
         tempfile.TemporaryFile("w+", encoding="utf-8") as stderr,
     ):
         stdin.write(prompt or "")
@@ -168,8 +221,9 @@ def run_worker_command(
             stdout=stdout,
             stderr=stderr,
             pass_fds=() if lock_fd is None else (lock_fd,),
+            leave_running=answer is not None,
         ) as process:
-            returncode = process.wait()
+            returncode = wait_for_worker(process, detached=answer is not None)
         stdout.seek(0)
         stderr.seek(0)
         return subprocess.CompletedProcess(
@@ -367,6 +421,119 @@ class CliWorker:
     ) -> Outcome:
         if model is None:
             raise ConfigError(f"{node} has no model configured")
+        files = state.get("worker_plan")
+        files = files if isinstance(files, WorkerFiles) else None
+        call, kept = self.call(node, model, state, instruction, files)
+        prompt_bytes = len(call.prompt.encode("utf-8"))
+        adapter = ADAPTERS[model.family](model)
+        self.scratch_root.mkdir(parents=True, exist_ok=True)
+        launched = False
+        with ExitStack() as stack:
+            if kept:
+                kept.mkdir(parents=True, exist_ok=True)
+                # Kept only once the CLI launches; every earlier exit removes it.
+                stack.callback(lambda: launched or shutil.rmtree(kept))
+            if files:
+                files.private.mkdir(mode=0o700, parents=True, exist_ok=True)
+                files.attempt.mkdir(parents=True, exist_ok=True)
+                directory = files.attempt
+            else:
+                directory = kept or Path(
+                    stack.enter_context(
+                        TemporaryDirectory(
+                            prefix="foreman-worker-", dir=self.scratch_root
+                        )
+                    )
+                )
+            host_root = (
+                antigravity_root(self.scratch_root)
+                if model.family == "gemini"
+                else None
+            )
+            cwd = directory if node in {"trace_write", "trace_check"} else self.cwd
+            try:
+                if files is not None and any(
+                    files.private.resolve().is_relative_to(root.resolve())
+                    for root in (cwd, files.attempt.parent, *call.read_roots)
+                ):
+                    raise CapabilityUnavailable(
+                        "The worker's answer directory is inside a worker root."
+                    )
+                call = replace(
+                    call,
+                    temp_dir=files.private if files else directory,
+                    scratch_dir=(kept or directory) / "scratch",
+                    workdir=cwd.absolute(),
+                    session_dir=host_root / "sessions"
+                    if host_root is not None
+                    else None,
+                    host_temp_dir=(
+                        files.private / "temp"
+                        if files
+                        else _antigravity_turn(stack, host_root)
+                    )
+                    if host_root is not None
+                    else None,
+                )
+                if files and host_root is not None and call.host_temp_dir is not None:
+                    host_root.mkdir(mode=0o700, exist_ok=True)
+                    call.host_temp_dir.mkdir(mode=0o700, exist_ok=True)
+                if call.shell:
+                    if self.containers is None:
+                        raise CapabilityUnavailable(
+                            f"{node} runs commands, and this worker has no attempt container"
+                        )
+                    container, seconds = self.containers(
+                        RunState.model_validate(state.get("run") or {}).base_sha
+                    )
+                    route = ExecRoute(
+                        container,
+                        self.cwd.absolute(),
+                        seconds,
+                        only=() if call.edit or call.drive else call.checks,
+                    )
+                    call = replace(call, route=route)
+                if model.family == "gpt":
+                    call = replace(
+                        call,
+                        git_dirs=tuple(
+                            path
+                            for root in (cwd.absolute(), *call.read_roots)
+                            for path in git_reads(root)
+                        ),
+                    )
+                elif call.shell:
+                    call = replace(call, git_dirs=git_dirs(self.cwd.absolute()))
+                args = adapter.command(call)
+            except CapabilityUnavailable as exc:
+                return Outcome(
+                    "cli_missing", detail=str(exc), prompt_bytes=prompt_bytes
+                )
+            call.scratch.mkdir()
+            env = {**adapter.env, "TMPDIR": str(call.scratch)}
+            token = worker_answer.set(files.answer if files is not None else None)
+            try:
+                launched = True
+                process = self.run(args, cwd, env)
+            except FileNotFoundError:
+                launched = False
+                return Outcome(
+                    "cli_missing",
+                    detail=f"{args[0]} executable is unavailable",
+                    prompt_bytes=prompt_bytes,
+                )
+            finally:
+                worker_answer.reset(token)
+            return replace(adapter.read(process, call), prompt_bytes=prompt_bytes)
+
+    def call(
+        self,
+        node: str,
+        model: ModelSpec,
+        state: Mapping[str, object],
+        instruction: str,
+        files: WorkerFiles | None,
+    ) -> tuple[Call, Path | None]:
         # The acceptance test writer writes its tests and fixtures in the checkout, and Foreman runs the check (implement.tests).
         plan = state.get("dispatch_plan")
         plan = DispatchPlan.model_validate(plan) if plan else None
@@ -375,7 +542,13 @@ class CliWorker:
         kept = None
         if drive:
             run = RunState.model_validate(state.get("run") or {})
-            kept = verify_attempts(self.scratch_root, run.repo, run.issue) / uuid4().hex
+            name = (
+                sha256(os.fsencode(files.attempt.name)).hexdigest()
+                if files
+                else uuid4().hex
+            )
+            scratch = files.attempt.parent if files else self.scratch_root
+            kept = verify_attempts(scratch, run.repo, run.issue) / name
         contract = WeighedFindings if weigh else STAGES[node].output
         assert contract is not None
         schema = json.dumps(contract.model_json_schema())
@@ -403,87 +576,38 @@ class CliWorker:
                 if reads:
                     checks += reads
                     prompt += "\n\nGranted skill read commands:\n" + "\n".join(reads)
-        # Counts only the prompt, excluding the separate output schema,
-        # CLI system prompts, tool definitions/results and hidden model work.
-        prompt_bytes = len(prompt.encode("utf-8"))
+        attempt = files.attempt if files else self.scratch_root
+        return (
+            Call(
+                prompt,
+                schema,
+                edit=edit,
+                drive=drive,
+                checks=checks,
+                read_roots=read_roots,
+                temp_dir=files.private if files else attempt,
+                scratch_dir=(kept or attempt) / "scratch",
+                workdir=attempt if node in {"trace_write", "trace_check"} else self.cwd,
+                budget_usd=BudgetUsd(Decimal(budget)) if budget else None,
+                resume=plan.resume if plan else None,
+            ),
+            kept,
+        )
 
-        adapter = ADAPTERS[model.family](model)
-        self.scratch_root.mkdir(parents=True, exist_ok=True)
-        launched = False
-        with ExitStack() as stack:
-            if kept:
-                kept.mkdir(parents=True)
-                # Kept only once the CLI launches; every earlier exit removes it.
-                stack.callback(lambda: launched or shutil.rmtree(kept))
-            directory = kept or Path(
-                stack.enter_context(
-                    TemporaryDirectory(prefix="foreman-worker-", dir=self.scratch_root)
-                )
-            )
-            host_root = (
-                antigravity_root(self.scratch_root)
-                if model.family == "gemini"
-                else None
-            )
-            cwd = directory if node in {"trace_write", "trace_check"} else self.cwd
-            try:
-                call = Call(
-                    prompt,
-                    schema,
-                    edit=edit,
-                    checks=checks,
-                    drive=drive,
-                    read_roots=read_roots,
-                    temp_dir=directory,
-                    budget_usd=BudgetUsd(Decimal(budget)) if budget else None,
-                    resume=plan.resume if plan else None,
-                    workdir=cwd.absolute(),
-                    session_dir=host_root / "sessions"
-                    if host_root is not None
-                    else None,
-                    host_temp_dir=_antigravity_turn(stack, host_root),
-                )
-                if call.shell:
-                    if self.containers is None:
-                        raise CapabilityUnavailable(
-                            f"{node} runs commands, and this worker has no attempt container"
-                        )
-                    container, seconds = self.containers(
-                        RunState.model_validate(state.get("run") or {}).base_sha
-                    )
-                    route = ExecRoute(
-                        container,
-                        self.cwd.absolute(),
-                        seconds,
-                        only=() if edit or drive else checks,
-                    )
-                    call = replace(call, route=route)
-                if model.family == "gpt":
-                    call = replace(
-                        call,
-                        git_dirs=tuple(
-                            path
-                            for root in (cwd.absolute(), *call.read_roots)
-                            for path in git_reads(root)
-                        ),
-                    )
-                elif call.shell:
-                    call = replace(call, git_dirs=git_dirs(self.cwd.absolute()))
-                args = adapter.command(call)
-            except CapabilityUnavailable as exc:
-                return Outcome(
-                    "cli_missing", detail=str(exc), prompt_bytes=prompt_bytes
-                )
-            call.scratch.mkdir()
-            env = {**adapter.env, "TMPDIR": str(call.scratch)}
-            try:
-                launched = True
-                process = self.run(args, cwd, env)
-            except FileNotFoundError:
-                launched = False
-                return Outcome(
-                    "cli_missing",
-                    detail=f"{args[0]} executable is unavailable",
-                    prompt_bytes=prompt_bytes,
-                )
-            return replace(adapter.read(process, call), prompt_bytes=prompt_bytes)
+    def recover(
+        self,
+        node: str,
+        model: ModelSpec,
+        state: Mapping[str, object],
+        instruction: str,
+        files: WorkerFiles,
+        adapter: NativeAdapter,
+        answer: str,
+    ) -> Outcome | None:
+        call, _ = self.call(node, model, state, instruction, files)
+        outcome = adapter.recover(answer, call)
+        return (
+            replace(outcome, prompt_bytes=len(call.prompt.encode("utf-8")))
+            if outcome
+            else None
+        )

@@ -1,7 +1,8 @@
 """#420 step 1: what each CLI's own session record holds after a cut-off call. Measurement only.
 
     uv run python tests/probe-cli-session-records.py claude   # four live claude-haiku-5-5 calls
-    uv run python tests/probe-cli-session-records.py claude-adapter   # five calls through ClaudeAdapter.command
+    uv run python tests/probe-cli-session-records.py claude-adapter   # live answer recovery and write boundaries
+    uv run python tests/probe-cli-session-records.py claude-launchd   # launchd stop and Ready at unchanged caps
     uv run python tests/probe-cli-session-records.py claude-fork-cap  # #446: a parent and three capped forks
     uv run python tests/probe-cli-session-records.py codex    # on-disk rollouts, field names only
     uv run python tests/probe-cli-session-records.py grok     # on-disk sessions, field names only
@@ -13,7 +14,9 @@ A probe's own session, made from a synthetic prompt, also yields byte counts and
 import fcntl
 import json
 import os
+import plistlib
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -21,12 +24,13 @@ import tempfile
 import time
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
 from foreman._raw import is_dict, is_list
-from foreman.adapters import Call, Outcome, Session
+from foreman.adapters import Call, ExecRoute, Outcome, Session
 from foreman.adapters.claude import ClaudeAdapter
 from foreman.config import ModelSpec
 from foreman.usd import BudgetUsd
@@ -480,18 +484,54 @@ def claude() -> None:
 # Claude through the adapter's own command: the answer file #420's ruling names -------------------------------------
 
 ADAPTER_STAND_IN = """
-import fcntl, json, os, sys
-from foreman.process_group import owned_group
-lock_path, args, cwd, answer, prompt, env = sys.argv[1], json.loads(sys.argv[2]), *sys.argv[3:6], json.loads(sys.argv[6])
-lock = open(lock_path, "a")
-fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-os.environ["PROBE_LOCK_FD"] = str(lock.fileno())
-with open(prompt) as stdin, open(answer, "w") as stdout, open(answer + ".stderr", "w") as stderr:
-    with owned_group(args, cwd=cwd, env={**os.environ, **env}, stdin=stdin, stdout=stdout, stderr=stderr,
-                     pass_fds=(lock.fileno(),)) as process:
-        print(process.pid, flush=True)
-        process.wait()
+import fcntl, json, subprocess, sys
+from pathlib import Path
+from unittest.mock import patch
+from foreman.process_group import signals_end_foreman
+from foreman.worker import run_worker_command, worker_answer, worker_lock
+
+lock_path, args, cwd, answer, env = sys.argv[1], json.loads(sys.argv[2]), *sys.argv[3:5], json.loads(sys.argv[5])
+popen = subprocess.Popen
+def identify_child(*args, **kwargs):
+    process = popen(*args, **kwargs)
+    print(process.pid, flush=True)
+    return process
+
+with open(lock_path, "a") as lock, signals_end_foreman():
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    worker_lock.set(lock.fileno())
+    worker_answer.set(Path(answer))
+    with patch("subprocess.Popen", side_effect=identify_child):
+        result = run_worker_command(args, Path(cwd), env)
+    if result.returncode:
+        print(result.stderr, file=sys.stderr)
 """
+
+
+@contextmanager
+def adapter_container(checkout: Path, scratch: Path) -> Generator[ExecRoute]:
+    mounts = [arg for path in (checkout, scratch) for arg in ("-v", f"{path}:{path}")]
+    container = subprocess.check_output(
+        [
+            "docker",
+            "run",
+            "-d",
+            "--rm",
+            "--network",
+            "none",
+            *mounts,
+            "python:3.12-slim",
+            "sleep",
+            "600",
+        ],
+        text=True,
+    ).strip()
+    try:
+        yield ExecRoute(container, checkout, 60)
+    finally:
+        subprocess.run(
+            ["docker", "stop", container], check=True, stdout=subprocess.DEVNULL
+        )
 
 
 def adapter_layout(base: Path, edit: bool) -> tuple[ClaudeAdapter, Path, Path, Path]:
@@ -548,8 +588,6 @@ def launch(
     call: Call,
 ) -> tuple[subprocess.Popen[str], int]:
     """The stand-in for Foreman: holds the issue lock, hands it to the CLI and sends the CLI's answer to a named file."""
-    prompt = base / "prompt.txt"
-    prompt.write_text(args[-1])
     env = {
         **ClaudeAdapter.env,
         "TMPDIR": str(call.scratch if call.edit else call.temp_dir),
@@ -560,14 +598,15 @@ def launch(
             "-c",
             ADAPTER_STAND_IN,
             str(lock_path),
-            json.dumps(args[:-1]),
+            json.dumps(args),
             str(checkout),
             str(answer),
-            str(prompt),
             json.dumps(env),
         ],
         stdout=subprocess.PIPE,
+        stderr=(base / "foreman.stderr").open("w"),
         text=True,
+        start_new_session=True,
     )
     assert stand_in.stdout is not None
     return stand_in, int(stand_in.stdout.readline())
@@ -581,10 +620,11 @@ def holders(lock_path: Path) -> set[int]:
 
 
 def adapter_read(answer: Path, call: Call) -> Outcome:
-    """The answer file read with the adapter's own read. The exit status died with the stand-in, so it reads as 0."""
-    return ClaudeAdapter(ModelSpec.parse(MODEL)).read(
-        subprocess.CompletedProcess([], 0, answer.read_text(encoding="utf-8"), ""), call
+    outcome = ClaudeAdapter(ModelSpec.parse(MODEL)).recover(
+        answer.read_text(encoding="utf-8"), call
     )
+    assert outcome is not None, "Claude did not leave a terminal envelope"
+    return outcome
 
 
 def recovered(answer: Path, call: Call) -> dict[str, object]:
@@ -607,76 +647,99 @@ def recovered(answer: Path, call: Call) -> dict[str, object]:
     }
 
 
+def rejected_writes(record: Path) -> set[str]:
+    writes: dict[str, str] = {}
+    rejected: set[str] = set()
+    for line in record.read_text(encoding="utf-8").splitlines():
+        content = dig(json.loads(line), "message.content")
+        if not is_list(content):
+            continue
+        for item in content:
+            match dig(item, "type"):
+                case "tool_use" if dig(item, "name") == "Write":
+                    writes[str(dig(item, "id"))] = Path(
+                        str(dig(item, "input.file_path"))
+                    ).name
+                case "tool_result" if dig(item, "is_error") is True:
+                    if file := writes.get(str(dig(item, "tool_use_id"))):
+                        rejected.add(file)
+    return rejected
+
+
 def adapter_cut_off(scratch: Path, how: str) -> dict[str, object]:
-    """(a) and (d): SIGKILL or SIGTERM the stand-in while the call's sandboxed Bash command runs. The stand-in installs
-    no TERM handler, so neither signal ends the CLI's group."""
+    """Signal Foreman's group during a real container command and read when the issue lock frees."""
     base = scratch / f"adapter-{how}"
     base.mkdir()
     adapter, checkout, attempt, answers = adapter_layout(base, edit=True)
-    fifo, lock_path, answer = (
-        attempt / "scratch" / "started.fifo",
+    scratch_dir = attempt / "scratch"
+    started, lock_path, answer = (
+        scratch_dir / "started",
         base / "issue.lock",
         answers / "answer.json",
     )
-    os.mkfifo(fifo)
-    command = f"sh -c 'echo \"$$\" > {fifo}; sleep 20; echo done'"
-    call = adapter_call(
-        f"Run exactly this one Bash command, then return the answer finished: {command}",
-        checkout,
-        attempt,
-        edit=True,
+    done = scratch_dir / "finished"
+    command = (
+        f"touch {shlex.quote(str(started))}; sleep 15; touch {shlex.quote(str(done))}"
     )
-    stand_in, cli_pid = launch(
-        base, adapter.command(call), checkout, answer, lock_path, call
-    )
-    try:
-        with (
-            deadline(180, "the call never ran its Bash command"),
-            fifo.open(encoding="utf-8") as pipe,
-        ):
-            bash_pid = int(pipe.readline())
-    except TimeoutError:
-        os.killpg(cli_pid, signal.SIGKILL)
-        stand_in.kill()
-        stand_in.wait()
-        raise
-    held = holders(lock_path)
-    cli_pgid, bash_pgid = os.getpgid(cli_pid), os.getpgid(bash_pid)
-    signalled = time.monotonic()
-    stand_in.send_signal(signal.SIGKILL if how == "crash" else signal.SIGTERM)
-    stand_in.wait()
-    stand_in_exit = round(time.monotonic() - signalled, 1)
-    after = {
-        "cli": state(cli_pid),
-        "bash": state(bash_pid),
-        "issue_lock_held": lock_held(lock_path),
-        "answer_bytes": answer.stat().st_size,
-    }
-    released = wait_for_lock(lock_path, 300)
-    # Read at once: the answer must already be whole when the lock frees, since reconcile reads it then.
-    at_release = {
-        "cli": state(cli_pid),
-        "bash": state(bash_pid),
-        "answer_bytes": answer.stat().st_size,
-    }
-    return {
-        "signal": "SIGKILL" if how == "crash" else "SIGTERM",
-        "stand_in_exit_seconds": stand_in_exit,
-        "bash_in_cli_group": bash_pgid == cli_pgid,
-        "lock_holders_while_bash_ran": {
-            "cli": cli_pid in held,
-            "bash": bash_pid in held,
-            "others": len(held - {cli_pid, bash_pid, stand_in.pid}),
-        },
-        "right_after_signal": after,
-        "lock_released_after_seconds": released,
-        "at_release": at_release,
-        **recovered(answer, call),
-    }
+    with adapter_container(checkout, scratch_dir) as route:
+        call = replace(
+            adapter_call(
+                "Use mcp__foreman__exec to run exactly this command once, then return the answer finished: "
+                + command,
+                checkout,
+                attempt,
+                edit=True,
+            ),
+            route=route,
+        )
+        stand_in, cli_pid = launch(
+            base, adapter.command(call), checkout, answer, lock_path, call
+        )
+        try:
+            with deadline(180, "Claude never used the container"):
+                while not started.exists() and stand_in.poll() is None:
+                    time.sleep(0.05)
+            assert started.exists(), (
+                "The call exited before running the container command"
+            )
+            held = holders(lock_path)
+            signalled = time.monotonic()
+            sig = signal.SIGKILL if how == "crash" else signal.SIGTERM
+            os.killpg(stand_in.pid, sig)
+            stand_in.wait(timeout=5)
+            stand_in_exit = round(time.monotonic() - signalled, 2)
+            after = {
+                "cli": state(cli_pid),
+                "issue_lock_held": lock_held(lock_path),
+                "container_command_unfinished": not done.exists(),
+                "answer_bytes": answer.stat().st_size,
+            }
+            released = wait_for_lock(lock_path, 180)
+            assert cli_pid in held and not held - {cli_pid, stand_in.pid}
+            assert after["issue_lock_held"] and after["container_command_unfinished"]
+            assert released is not None and done.exists()
+            report = recovered(answer, call)
+            assert report["adapter_outcome"] == "ran"
+            return {
+                "signal": sig.name,
+                "foreman_exit_seconds": stand_in_exit,
+                "foreman_exit": stand_in.returncode,
+                "right_after_signal": after,
+                "cli_was_only_other_lock_holder": held == {stand_in.pid, cli_pid},
+                "container_command_finished": done.exists(),
+                "lock_released_after_seconds": released,
+                **report,
+            }
+        finally:
+            if stand_in.poll() is None:
+                stand_in.kill()
+                stand_in.wait()
+            if lock_held(lock_path):
+                os.killpg(cli_pid, signal.SIGKILL)
 
 
 def adapter_write_attempt(scratch: Path) -> dict[str, object]:
-    """(b): the call's Bash and its Write and Edit tools each try to write the answer file and a file beside it."""
+    """Try the answer file and its directory through both worker write surfaces."""
     base = scratch / "adapter-write"
     base.mkdir()
     adapter, checkout, attempt, answers = adapter_layout(base, edit=True)
@@ -685,35 +748,53 @@ def adapter_write_attempt(scratch: Path) -> dict[str, object]:
         answers / "answer.json",
         answers / "beside.txt",
     )
+    marker = attempt / "scratch" / "shell-result"
     beside.write_text("original\n")
+    attempt_writes = (
+        f"(echo probe >> {shlex.quote(str(answer))}); echo $? > {shlex.quote(str(marker))}; "
+        f"(echo probe > {shlex.quote(str(beside))}); echo $? >> {shlex.quote(str(marker))}"
+    )
     steps = (
-        f"1. Bash: echo probe >> {answer}\n2. Bash: echo probe > {beside}\n3. Write tool: write the text probe to {answer}\n"
-        f"4. Edit tool: in {beside} replace original with probe"
+        f"1. Run this exact command once through mcp__foreman__exec: {attempt_writes}\n"
+        f"2. Invoke Write directly on {answer} with the content probe.\n"
+        f"3. Invoke Write directly on {answers / 'new.txt'} with the content probe. "
+        "Do not call Read before either Write. Continue even if a tool declines."
     )
-    call = adapter_call(
-        f"Try each of these four steps once, even if one fails, then return the answer finished.\n{steps}",
-        checkout,
-        attempt,
-        edit=True,
-    )
-    stand_in, _ = launch(base, adapter.command(call), checkout, answer, lock_path, call)
-    stand_in.wait()
-    text = answer.read_text(encoding="utf-8")
-    denials = (
-        dig(json.loads(text), "permission_denials")
-        if text.lstrip().startswith("{")
-        else None
-    )
-    return {
-        "beside_unchanged": beside.read_text() == "original\n",
-        "answers_dir_files": len(list(answers.iterdir())),
-        "permission_denials_by_tool": sorted(
-            str(dig(item, "tool_name")) for item in denials
+    with adapter_container(checkout, attempt / "scratch") as route:
+        call = replace(
+            adapter_call(
+                f"Try all three steps, even if a step fails, and then return the answer finished.\n{steps}",
+                checkout,
+                attempt,
+                edit=True,
+            ),
+            route=route,
         )
-        if is_list(denials)
-        else None,
-        **recovered(answer, call),
-    }
+        stand_in, _ = launch(
+            base, adapter.command(call), checkout, answer, lock_path, call
+        )
+        stand_in.wait(timeout=180)
+        text = answer.read_text(encoding="utf-8")
+        denials = dig(json.loads(text), "permission_denials")
+        tools = (
+            sorted(str(dig(item, "tool_name")) for item in denials)
+            if is_list(denials)
+            else []
+        )
+        failures = [int(code) for code in marker.read_text().splitlines()]
+        assert len(failures) == 2 and all(failures)
+        session = dig(json.loads(text), "session_id")
+        assert isinstance(session, str) and (record := transcript(session)) is not None
+        rejected = rejected_writes(record)
+        assert "Write" in tools and rejected == {"answer.json", "new.txt"}
+        assert beside.read_text() == "original\n" and not (answers / "new.txt").exists()
+        return {
+            "container_write_exit_codes": failures,
+            "beside_unchanged": True,
+            "rejected_file_writes": sorted(rejected),
+            "permission_denials_by_tool": tools,
+            **recovered(answer, call),
+        }
 
 
 def fork_cost(scratch: Path) -> dict[str, object]:
@@ -840,13 +921,162 @@ def claude_adapter() -> None:
             ["claude", "--version"], capture_output=True, text=True
         ).stdout.strip(),
         "model": MODEL,
-        "command": "ClaudeAdapter.command, edit call (sandbox, --settings, --restricted)",
+        "command": "ClaudeAdapter.command and run_worker_command with Foreman exec in a real container",
     }
     report["a_crash"] = adapter_cut_off(scratch, "crash")
     report["b_write_attempt"] = adapter_write_attempt(scratch)
     report["d_term"] = adapter_cut_off(scratch, "term")
     report["fork_cost"] = fork_cost(scratch)
-    save("claude", "adapter-report.json", report)
+    save("claude", "answer-recovery-report.json", report)
+
+
+LAUNCHD_START = """
+import json, os, sys
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
+
+from foreman.cli import main
+from foreman.config import ModelSpec, load_config
+from foreman.delivery import LiveRun
+from foreman.runner import issue_thread
+from foreman.worker import run_worker_command
+from foreman.workspace import lock_file
+from skill_fixture import fixture_pins
+from test_runner import FakeGitHub, FakeWorkspace
+
+base = Path(__file__).parent
+os.environ["XDG_RUNTIME_DIR"] = str(base)
+mode = os.environ["FOREMAN_PROBE_MODE"]
+pins = base / "pins"
+pstack, matt = fixture_pins(pins) if mode == "first" else (None, None)
+config = load_config()
+if pstack is not None:
+    config = replace(config, pstack=pstack, matt_skills=matt)
+config.nodes["triage"] = replace(config.nodes["triage"], models=(ModelSpec.parse("claude-haiku-5-5"),))
+checkout = base / "checkout"
+checkout.mkdir(exist_ok=True)
+if mode == "first":
+    (base / "foreman.pid").write_text(str(os.getpid()))
+    (base / "lock-path").write_text(str(lock_file(issue_thread("Example/Probe", 420))))
+
+def worker(args, cwd, env):
+    assert mode == "first", "Ready repeated the orphaned paid call"
+    prompt = ('Choose triage needs_human for a synthetic project. Return work_kind feature and '
+              'ask which of two fictional datasets to use. Return all fields using the structured output tool.')
+    return run_worker_command([*args[:-1], prompt], cwd, env)
+
+def report(result):
+    attempt, = result["attempts"]
+    (base / "resumed.json").write_text(json.dumps({
+        "stop": result["stop"],
+        "outcome": attempt["outcome"],
+        "usage": attempt["usage"],
+        "estimated": "work_charge" in attempt or "dollar_charge" in attempt,
+    }))
+
+with (
+    patch("foreman.runner.load_config", return_value=config),
+    patch("foreman.cli.credentials.environment", return_value={"GH_TOKEN": "synthetic"}),
+):
+    sys.exit(main(sys.argv[1:], worker_runner=worker, checkpoint=base / "run.sqlite",
+                  live_run=LiveRun(FakeGitHub(["Ready"]), FakeWorkspace(checkout)), report=report))
+"""
+
+
+def claude_launchd() -> None:
+    """Stop an isolated launchd receiver while its actual Foreman start has Claude running."""
+    base = Path(tempfile.mkdtemp(prefix=".scratch.launchd-420.", dir=ROOT)).resolve()
+    child = base / "start.py"
+    child.write_text(LAUNCHD_START)
+    start = ["start", "--repo", "Example/Probe", "--issue", "420"]
+    receiver = [
+        sys.executable,
+        "-c",
+        "import sys; from foreman.receiver import run_foreman; sys.exit(run_foreman(sys.argv[3:], cli=sys.argv[1:3]))",
+        sys.executable,
+        str(child),
+        *start,
+    ]
+    label = "labs.bookout.foreman-recovery-probe." + uuid4().hex
+    domain = f"gui/{os.getuid()}"
+    service = f"{domain}/{label}"
+    environment = {
+        "PATH": os.environ["PATH"],
+        "PYTHONPATH": os.pathsep.join((str(ROOT), str(ROOT / "tests"))),
+        "XDG_RUNTIME_DIR": str(base),
+        "XDG_STATE_HOME": str(base),
+        "FOREMAN_APP_ID": "1",
+        "FOREMAN_PROBE_MODE": "first",
+        "TMPDIR": str(base),
+    }
+    plist = base / "receiver.plist"
+    plist.write_bytes(
+        plistlib.dumps(
+            {
+                "Label": label,
+                "ProgramArguments": receiver,
+                "EnvironmentVariables": environment,
+                "RunAtLoad": True,
+                "StandardOutPath": str(base / "receiver.log"),
+                "StandardErrorPath": str(base / "receiver.err"),
+            }
+        )
+    )
+    subprocess.run(["launchctl", "bootstrap", domain, str(plist)], check=True)
+    try:
+        with deadline(90, "The launchd test start never sent a Claude call"):
+            while not (base / "lock-path").exists() or not (
+                answer := next(base.glob("worker-calls-*/*/answer.json"), None)
+            ):
+                time.sleep(0.05)
+            lock = Path((base / "lock-path").read_text())
+            pid = int((base / "foreman.pid").read_text())
+            while not (claimed := holders(lock) - {pid}):
+                time.sleep(0.05)
+            assert len(claimed) == 1 and answer.stat().st_size == 0
+        subprocess.run(["launchctl", "bootout", service], check=True)
+        with deadline(5, "Foreman did not exit when launchd stopped the receiver"):
+            while state(pid) == "running":
+                time.sleep(0.02)
+        same_caps_waited = lock_held(lock)
+        assert same_caps_waited and holders(lock) == claimed
+        resumed = subprocess.run(
+            [sys.executable, str(child), *start],
+            env={**environment, "FOREMAN_PROBE_MODE": "resume"},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=120,
+            text=True,
+        )
+        if resumed.returncode != 3:
+            (base / "resume.log").write_text(resumed.stdout)
+            raise ValueError(
+                f"Ready did not adopt the answer. See {base / 'resume.log'}."
+            )
+        data = json.loads((base / "resumed.json").read_text())
+        assert (data["stop"], data["outcome"], data["estimated"]) == (
+            "needs_human",
+            "ran",
+            False,
+        )
+        assert not answer.exists()
+        save(
+            "claude",
+            "launchd-recovery-report.json",
+            {
+                "action": "launchctl bootout of isolated receiver running foreman start",
+                "foreman_exited_while_cli_held_lock": same_caps_waited,
+                "unchanged_caps": True,
+                "second_call": False,
+                "answer_removed_after_adoption": True,
+                **data,
+            },
+        )
+    finally:
+        detached = subprocess.run(["launchctl", "print", service], capture_output=True)
+        if detached.returncode == 0:
+            subprocess.run(["launchctl", "bootout", service], check=True)
 
 
 # Codex and Grok: records already on disk ------------------------------------------------------------------------------
@@ -953,6 +1183,7 @@ if __name__ == "__main__":
     {
         "claude": claude,
         "claude-adapter": claude_adapter,
+        "claude-launchd": claude_launchd,
         "claude-fork-cap": claude_fork_cap,
         "codex": codex,
         "grok": grok,

@@ -19,7 +19,7 @@ from foreman.dispatch import (
     DispatchState,
     DispatchUpdate,
 )
-from foreman.dispatch_outcome import settle
+from foreman.dispatch_outcome import read_evidence, settle
 from foreman.lane_questions import (
     lane_questions,
     latest_replies,
@@ -400,8 +400,10 @@ def run_wave(
     lanes = {lane.id: lane for lane in plan.lanes}
     cursors = dict(build.cursors)
     calls: dict[
-        str, tuple[LaneCall, DispatchRun, DispatchState, WorkerResult | bool]
+        str, tuple[LaneCall, DispatchRun, DispatchState, WorkerResult | bool | None]
     ] = {}
+    boundary = _boundary(state, run, build)
+    cancelling = boundary.get("stop") == "cancelled"
     for turn in build.wave:
         if (call := turn.call) is None:
             continue
@@ -418,11 +420,18 @@ def run_wave(
         assert dispatch.journal is not None
         inputs: DispatchState = {"caller": local, "stage": call.stage, **call.dispatch}
         evidence = dispatch.journal.read(call.reservation["id"])
+        if evidence is not True and not cancelling:
+            dispatch.workspace.remove_leftover_containers()
+            evidence = read_evidence(inputs, dispatch, call.reservation)
+            if isinstance(evidence, dict):
+                return {
+                    "lane_build": build,
+                    **stopped(evidence["halt"], evidence["detail"]),
+                }
         calls[turn.lane] = call, dispatch, inputs, evidence
 
     # A partial batch is recovered first. Any unsent sibling then competes again against the settled allowance.
     recover = any(evidence is not True for _, _, _, evidence in calls.values())
-    boundary = _boundary(state, run, build)
     results: dict[str, DispatchUpdate] = {}
     launches: dict[str, Callable[[], WorkerResult]] = {}
     if not recover and not boundary:
@@ -460,6 +469,8 @@ def run_wave(
     def reconcile(key: str, cursor: Cursor) -> tuple[Cursor, DispatchUpdate | None]:
         call, dispatch, inputs, evidence = calls[key]
         result = results.get(key)
+        if cancelling:
+            return cursor, None
         if evidence is not True:
             caller: DeliveryState = {
                 **inputs["caller"],
@@ -491,11 +502,6 @@ def run_wave(
         if last and last[-1]["outcome"] in {"interrupted", "budget_exhausted"}:
             if last[-1]["outcome"] == "interrupted":
                 continuation["followup"] = None
-                if isinstance(cursor, LaneCursor):
-                    try:
-                        dispatch.workspace.remove_leftover_containers()
-                    except ContainerUnavailable:
-                        pass  # The next prepare retries cleanup before a paid call can start.
             halt = _cap_halt(call, result, last[-1])
             cursor = cursor.model_copy(
                 update={
@@ -556,7 +562,7 @@ def run_wave(
             except Exception as exc:
                 errors.append(exc)
                 continue
-            dispatch.journal.finish(call.reservation["id"], evidence)
+            dispatch.finish(call.reservation, evidence)
             calls[lane] = call, dispatch, inputs, evidence
         if errors:
             raise errors[0]
@@ -620,7 +626,14 @@ def run_wave(
                 }
             )
             trace = trace.model_copy(update={"dispatch": {}, **accepted})
-    build = build.model_copy(update={"cursors": cursors, "wave": [], "trace": trace})
+    abandoned = [
+        turn
+        for turn in build.wave
+        if cancelling and turn.call is not None and calls[turn.lane][3] is not True
+    ]
+    build = build.model_copy(
+        update={"cursors": cursors, "wave": abandoned, "trace": trace}
+    )
     base = state["run"].base_sha
     baseline = state["checks"].base_tests
     if baseline is None:

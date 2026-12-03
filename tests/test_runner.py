@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import unittest
 from collections.abc import Callable
 from dataclasses import replace
@@ -97,6 +98,7 @@ from foreman.runner import (
     CheckpointRuns,
     RunPresentation,
     call_left_running,
+    issue_lock,
     issue_thread,
     open_run,
     ready_resumes,
@@ -1204,6 +1206,66 @@ assert dict(os.environ) == inherited
             )
             self.assertEqual(process.returncode, 0, process.stderr)
             self.assertEqual(list(checkout.iterdir()), [inherited_temp])
+
+    def test_term_during_a_sent_worker_in_a_graph_thread_leaves_it_running(self):
+        script = """
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from pathlib import Path
+import sys
+from foreman.process_group import signals_end_foreman
+from foreman.runner import issue_lock
+from foreman.worker import run_worker_command, worker_answer
+
+directory = Path(sys.argv[1])
+worker_answer.set(directory / "answer")
+program = '''
+import sys, time
+from pathlib import Path
+folder = Path(sys.argv[1])
+(folder / "started").touch()
+deadline = time.monotonic() + 10
+while not (folder / "finish").exists() and time.monotonic() < deadline:
+    time.sleep(0.02)
+assert (folder / "finish").exists()
+print("finished")
+'''
+with signals_end_foreman(), issue_lock("example/isolated-test#8"), ThreadPoolExecutor() as pool:
+    pool.submit(copy_context().run, run_worker_command, [sys.executable, "-c", program, str(directory)], directory, {}).result()
+"""
+        with TemporaryDirectory() as folder:
+            directory = Path(folder)
+            finish = directory / "finish"
+            with subprocess.Popen(
+                [sys.executable, "-c", script, folder],
+                env={**os.environ, "XDG_RUNTIME_DIR": folder},
+                start_new_session=True,
+            ) as foreman:
+                try:
+                    until = time.monotonic() + 10
+                    while (
+                        not (directory / "started").exists()
+                        and time.monotonic() < until
+                    ):
+                        time.sleep(0.02)
+                    self.assertTrue((directory / "started").exists())
+                    os.killpg(foreman.pid, signal.SIGTERM)
+                    self.assertEqual(foreman.wait(timeout=5), 128 + signal.SIGTERM)
+                    with patch.dict(os.environ, {"XDG_RUNTIME_DIR": folder}):
+                        with (
+                            self.assertRaisesRegex(ValueError, "already running"),
+                            issue_lock("example/isolated-test#8"),
+                        ):
+                            pass
+                finally:
+                    finish.touch()
+                    if foreman.poll() is None:
+                        foreman.kill()
+            with (
+                patch.dict(os.environ, {"XDG_RUNTIME_DIR": folder}),
+                issue_lock("example/isolated-test#8", wait=True),
+            ):
+                self.assertEqual((directory / "answer").read_text(), "finished\n")
 
     def test_a_worker_inherits_nothing_but_the_environment_foreman_builds(self):
         inherited = {
@@ -6955,7 +7017,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         restarted = FakeWorkspace(self.cwd)
         restarted.containers = workspace.containers
         live_at_reconcile: list[set[str]] = []
-        read = AttemptJournal.read
+        read = AttemptJournal.disposition
 
         def read_at_reconcile(journal, attempt_id):
             live_at_reconcile.append(set(restarted.containers.live))
@@ -6964,7 +7026,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         with (
             contextlib.chdir(self.cwd),
             contextlib.redirect_stdout(io.StringIO()),
-            patch.object(AttemptJournal, "read", read_at_reconcile),
+            patch.object(AttemptJournal, "disposition", read_at_reconcile),
         ):
             main(
                 command,

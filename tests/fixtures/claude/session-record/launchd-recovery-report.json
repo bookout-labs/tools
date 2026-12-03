@@ -1,0 +1,17 @@
+{
+  "action": "launchctl bootout of isolated receiver running foreman start",
+  "answer_removed_after_adoption": true,
+  "estimated": false,
+  "foreman_exited_while_cli_held_lock": true,
+  "outcome": "ran",
+  "second_call": false,
+  "stop": "needs_human",
+  "unchanged_caps": true,
+  "usage": {
+    "cache_creation": 841,
+    "cache_read": 5399,
+    "cost_usd": 0.00028439000000000003,
+    "input": 2,
+    "output": 124
+  }
+}

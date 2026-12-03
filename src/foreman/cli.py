@@ -501,7 +501,7 @@ def main(
 
         try:
             # Each worker call keeps its attempt scratch in the run's scratch directory, which the attempt container mounts.
-            scratch = workspace.scratch or store.parent
+            scratch = target.workspace.scratch or store.parent / "scratch"
             dispatcher = CliWorker(
                 target.workspace.root,
                 worker_runner,
@@ -637,7 +637,7 @@ def main(
         run.error("a live run requires a positive --issue")
     thread = issue_thread(args.repo, args.issue)
     try:
-        with issue_lock(thread):
+        with issue_lock(thread, wait=True):
             # A resume uses its checkout from start, even before admission created it.
             saved = (
                 None

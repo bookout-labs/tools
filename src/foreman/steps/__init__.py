@@ -177,6 +177,12 @@ class StageRun:
 
     def reconcile_attempt(self, state: DeliveryState) -> DeliveryUpdate:
         work, workspace = state.get("work", WorkState()), self.workspace
+        if (
+            (saved := self.resumed_step)
+            and saved.steps == tuple(state.get("steps", []))
+            and saved.dispatch.get("reservation")
+        ):
+            return {}  # Dispatch owns the saved call and checks its checkout before using it.
         # A rejected reconciliation or cut-off call leaves the edits for Edit and Dispatch to reconcile.
         if (work.built and work.candidate is None) or cut_off(
             state.get("attempts", []), "implement"

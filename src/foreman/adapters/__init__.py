@@ -138,6 +138,7 @@ class Call:
     session_dir: Path | None = None
     # The private, host-only staging directory owned by a worker call.
     host_temp_dir: Path | None = None
+    scratch_dir: Path | None = None
 
     @property
     def shell(self) -> bool:
@@ -147,7 +148,7 @@ class Call:
     @property
     def scratch(self) -> Path:
         """The attempt scratch an editing or driving worker writes besides its checkout."""
-        return self.temp_dir / "scratch"
+        return self.scratch_dir or self.temp_dir / "scratch"
 
 
 class CapabilityUnavailable(ValueError):
@@ -290,6 +291,7 @@ class NativeEnvelope(BaseModel, ABC):
 class NativeAdapter:
     model: ModelSpec
     envelope: ClassVar[type[NativeEnvelope]]
+    recovers_answer: ClassVar[bool] = False
     env: ClassVar[Mapping[str, str]] = {}
 
     def read(self, process: CompletedProcess[str], call: Call) -> Outcome:
@@ -307,6 +309,18 @@ class NativeAdapter:
                 or exc.errors(include_input=False)[0]["msg"]
             )
             return Outcome("failed", detail=detail)
+        return self._outcome(envelope, process, call)
+
+    def recover(self, text: str, call: Call) -> Outcome | None:
+        try:
+            envelope = self.envelope.model_validate_json(text)
+        except ValidationError:
+            return None
+        return self._outcome(envelope, CompletedProcess([], 0, text, ""), call)
+
+    def _outcome(
+        self, envelope: NativeEnvelope, process: CompletedProcess[str], call: Call
+    ) -> Outcome:
         outcome = envelope.outcome(process, self.model.model_id, call)
         # The attempt keeps the CLI's own report whatever it is charged (#446 condition 4); the session saves its totals.
         if (rows := envelope.read_report()) is None or (

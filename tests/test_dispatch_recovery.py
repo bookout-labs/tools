@@ -3,16 +3,20 @@
 import json
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
 import unittest
+from contextlib import closing
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 
 from foreman.adapters import Call, Outcome, Session, Usage
@@ -22,16 +26,30 @@ from foreman.budget import claude_spend, work_tokens
 from foreman.cli import run_exit_code
 from foreman.config import ModelSpec, load_config
 from foreman.delivery import DEFAULT_TOKEN_CAP, LiveRun
-from foreman.dispatch import DispatchRun, InvalidOutput
+from foreman.dispatch import DispatchRun, DispatchState, InvalidOutput, reconcile
 from foreman.dry_run import SCRIPTED_USAGE, ScriptHandler
 from foreman.runner import issue_lock, run_live_delivery
-from foreman.stage_output import DispatchPlan, TriageOutput, parse_output
+from foreman.stage_output import (
+    DispatchPlan,
+    PlanState,
+    Reservation,
+    TriageOutput,
+    parse_output,
+)
 from foreman.state import (
     CheckpointVersionError,
+    RunState,
     StartSettings,
     checkpoint_serializer,
 )
-from foreman.worker import CliWorker, assignment, run_worker_command
+from foreman.worker import (
+    AttemptJournal,
+    CliWorker,
+    WorkerFiles,
+    WorkerResult,
+    assignment,
+    run_worker_command,
+)
 from foreman.workspace import LiveWorkspace, WorkspaceError, WorktreeState
 from publication_fixture import TOTALS, PublicationFixture, resume_id
 from test_adapters import (
@@ -88,7 +106,7 @@ def crash(*args, **kwargs):
     os._exit(19)
 pin = SkillPin.model_validate_json(raw_pin)
 with patch("foreman.runner.load_config", return_value=replace(load_config(), pstack=pin, matt_skills=pin.model_copy(update={"directory": "skills"}))):
-    with patch("foreman.dispatch.Attempt.record", side_effect=crash) if mode == "quota-uncommitted" else contextlib.nullcontext():
+    with patch("foreman.dispatch_outcome.Attempt.record", side_effect=crash) if mode == "quota-uncommitted" else contextlib.nullcontext():
         with patch("foreman.delivery.stage_update", side_effect=crash) if mode in {"success", "success-cap"} else contextlib.nullcontext():
             forge = FakeGitHub()
             if limit:
@@ -474,22 +492,28 @@ class DispatchRecoveryTests(unittest.TestCase):
                     break
                 time.sleep(0.05)
             worker = int(pid_file.read_text())
-            racer = self.invoke(config, checkpoint, "recover")
-            self.assertEqual(racer.returncode, 17, racer.stderr)
-            self.assertIn("already running", json.loads(racer.stdout)["error"])
-            owner.kill()
-            owner.wait()
-            blocked = self.invoke(config, checkpoint, "recover")
-            self.assertEqual(blocked.returncode, 17, blocked.stderr)
-            self.assertEqual(json.loads(blocked.stdout)["calls"], [])
-            os.kill(worker, signal.SIGKILL)
-            for _ in range(200):
-                try:
-                    os.kill(worker, 0)
-                except ProcessLookupError:
-                    break
-                time.sleep(0.05)
-            resumed = self.invoke(config, checkpoint, "recover")
+            racers = [self.invoke(config, checkpoint, "recover", wait=False)]
+            try:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    racers[0].wait(timeout=0.3)
+                owner.kill()
+                owner.wait(timeout=5)
+                racers.append(self.invoke(config, checkpoint, "recover", wait=False))
+                for racer in racers:
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        racer.wait(timeout=0.3)
+            finally:
+                os.kill(worker, signal.SIGKILL)
+            stdout, stderr = racers[0].communicate(timeout=30)
+            resumed = subprocess.CompletedProcess(
+                (), racers[0].returncode, stdout, stderr
+            )
+            again, stderr = racers[1].communicate(timeout=30)
+            self.assertEqual(racers[1].returncode, 0, stderr)
+            self.assertEqual(
+                json.loads(again)["result"]["attempts"],
+                json.loads(stdout)["result"]["attempts"],
+            )
             self.assertEqual(resumed.returncode, 0, resumed.stderr)
             result = json.loads(resumed.stdout)["result"]
             self.assertEqual(result["stop"], "budget_exceeded")
@@ -497,6 +521,209 @@ class DispatchRecoveryTests(unittest.TestCase):
                 [a["outcome"] for a in result["attempts"] if a["stage"] == "triage"],
                 ["interrupted"],
             )
+
+
+class AnswerFileRecoveryTests(unittest.TestCase):
+    def test_dp2_each_answer_disposition_replays_through_the_journal(self):
+        model = "claude-opus-5-5-high"
+        usage = {
+            "inputTokens": 8,
+            "outputTokens": 3,
+            "cacheReadInputTokens": 0,
+            "cacheCreationInputTokens": 2,
+            "costUSD": 0.10,
+        }
+        output = {
+            "triage": "needs_human",
+            "work_kind": "feature",
+            "human_question": "Which?",
+        }
+        terminal = {
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "structured_output": output,
+            "modelUsage": {"claude-opus-5-5": usage},
+            "total_cost_usd": 0.10,
+        }
+        cases = {
+            "success": (terminal, "ran", 13, "0.1", None),
+            "resume": (terminal, "ran", 7, "0.06", None),
+            "error": (
+                {**terminal, "subtype": "error_during_execution", "is_error": True},
+                "failed",
+                13,
+                "0.1",
+                "invalid_output",
+            ),
+            "quota": (
+                {
+                    **terminal,
+                    "subtype": "error_during_execution",
+                    "is_error": True,
+                    "api_error_status": 429,
+                },
+                "quota",
+                13,
+                "0.1",
+                None,
+            ),
+            "cap": (
+                {**terminal, "subtype": "error_max_budget_usd", "is_error": True},
+                "budget_exhausted",
+                13,
+                "0.1",
+                "budget_exceeded",
+            ),
+            "missing_dollars": (
+                {**terminal, "total_cost_usd": None},
+                "ran",
+                13,
+                "0.50",
+                None,
+            ),
+            "missing_tokens": (
+                {
+                    **terminal,
+                    "modelUsage": {
+                        "claude-opus-5-5": {
+                            k: v
+                            for k, v in usage.items()
+                            if k != "cacheCreationInputTokens"
+                        }
+                    },
+                },
+                "ran",
+                40,
+                "0.1",
+                None,
+            ),
+            "empty": ("", "interrupted", 40, "0.50", "budget_exceeded"),
+            "torn": ('{"type":"result",', "interrupted", 40, "0.50", "budget_exceeded"),
+            "nonterminal": (
+                {"type": "message", "subtype": "success", "is_error": False},
+                "interrupted",
+                40,
+                "0.50",
+                "budget_exceeded",
+            ),
+            "missing": (None, "interrupted", 40, "0.50", "budget_exceeded"),
+            "unreadable": (None, "interrupted", 40, "0.50", "budget_exceeded"),
+            "saved": (terminal, "failed", 40, "0.50", "invalid_output"),
+            "codex": (terminal, "interrupted", 40, "0", "budget_exceeded"),
+            "grok": (terminal, "interrupted", 40, "0", "budget_exceeded"),
+        }
+        for name, (answer, kind, tokens, dollars, halt) in cases.items():
+            with (
+                self.subTest(name=name),
+                TemporaryDirectory() as directory,
+                closing(sqlite3.connect(":memory:")) as conn,
+            ):
+                root = Path(directory)
+                name_model = {"codex": "gpt-5.6-sol-high", "grok": "grok-4.7-high"}.get(
+                    name, model
+                )
+                plan = DispatchPlan(
+                    models=[name_model],
+                    instruction="Decide",
+                    methods=[],
+                    target=None,
+                    scope=None,
+                ).record()
+                checkout = root / "checkout"
+                workspace = LiveWorkspace(checkout, scratch=root / "scratch")
+                journal = AttemptJournal(conn, root / "calls")
+                reservation = Reservation(
+                    id="a" * 64,
+                    model=name_model,
+                    work_allowance=40,
+                    dollar_allowance="0.50",
+                    fingerprint="",
+                )
+                journal.reserve(reservation["id"])
+                journal.send(reservation["id"])
+                files = journal.files(reservation["id"], workspace.scratch)
+                assert files is not None
+                files.private.mkdir(parents=True)
+                files.attempt.mkdir(parents=True)
+                if isinstance(answer, dict):
+                    files.answer.write_text(json.dumps(answer))
+                elif isinstance(answer, str):
+                    files.answer.write_text(answer)
+                elif name == "unreadable":
+                    files.answer.mkdir()
+                if name == "saved":
+                    journal.finish(
+                        reservation["id"],
+                        WorkerResult(Outcome("failed", detail="Saved error"), ""),
+                    )
+                start = StartSettings(
+                    human_login="operator", max_tokens=40, max_budget_usd="0.50"
+                )
+                run = DispatchRun(
+                    handler=lambda *_: self.fail(
+                        "Reconcile relaunched the reserved worker."
+                    ),
+                    workspace=workspace,
+                    journal=journal,
+                    commit="",
+                    edits=False,
+                    prepare=lambda: self.fail("Recovery prepared a new plan."),
+                    validate=lambda *_: None,
+                    start=start,
+                )
+                state = DispatchState(
+                    caller={
+                        "run": RunState(repo="Example/Engine", issue=42),
+                        "plan": PlanState(),
+                    },
+                    stage="triage",
+                    plan=plan,
+                    reservation=reservation,
+                )
+                if name == "resume":
+                    state["followup"] = {
+                        "answer": "Structured repair",
+                        "session": {
+                            "id": "11111111-1111-4111-8111-111111111111",
+                            "totals": {
+                                "family": "claude",
+                                "aggregation": "cli_model_totals",
+                                "entries": {
+                                    "claude-opus-5-5": {
+                                        "input_tokens": 4,
+                                        "output_tokens": 1,
+                                        "cache_read_input_tokens": 0,
+                                        "cache_creation_input_tokens": 1,
+                                        "total_cost_usd": 0.04,
+                                    }
+                                },
+                            },
+                        },
+                    }
+                result = reconcile(state, Runtime(context=run))
+                self.assertFalse(files.private.exists())
+                self.assertFalse(files.attempt.exists())
+                self.assertIsNone(result.get("reservation"))
+                with patch.object(
+                    WorkerFiles,
+                    "read",
+                    side_effect=AssertionError("Durable evidence must win"),
+                ):
+                    self.assertEqual(reconcile(state, Runtime(context=run)), result)
+                self.assertEqual(result.get("halt"), halt)
+                (record,) = result["attempts"]
+                self.assertEqual(
+                    (
+                        record["outcome"],
+                        record.get("attempt_id"),
+                        work_tokens([record]),
+                    ),
+                    (kind, reservation["id"], tokens),
+                )
+                self.assertEqual(claude_spend([record]), Decimal(dollars))
+                if kind == "ran":
+                    self.assertEqual(result["output"], output)
 
 
 SESSIONS = [f"0000000{n}-0000-4000-8000-000000000000" for n in range(10)]
