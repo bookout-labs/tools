@@ -1318,6 +1318,24 @@ class ReviewRoundsTest(unittest.TestCase):
         )
         self.assertFalse(self.forge.merge_calls)
 
+    def test_check_evidence_is_rejected_outside_pass_b(self):
+        mislabelled = {
+            **APPROVE,
+            "findings": [
+                {
+                    **FINDING,
+                    "id": "pr-explanation",
+                    "kind": "check_evidence",
+                    "weight": {**FINDING["weight"], "path": None},
+                    "demonstration": None,
+                }
+            ],
+        }
+        result = self.run_rounds([mislabelled, mislabelled])
+        self.assertEqual(result["halt"], "invalid_output")
+        self.assertIn("pass (b)", result["halt_detail"])
+        self.assertFalse(self.forge.reviews)
+
     def test_settled_ruling_is_advisory_and_unknown_ruling_rejects(self):
         output = {**APPROVE, "findings": [{**FINDING, "ruling_id": "size"}]}
         result = self.run_rounds(

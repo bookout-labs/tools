@@ -5,6 +5,7 @@ from typing import get_args
 from pydantic import Field
 
 from foreman.contracts import InvalidOutput
+from foreman.finding import CHECK_EVIDENCE
 from foreman.stage_output import (
     Contract,
     Finding,
@@ -82,6 +83,10 @@ def accept(
         raise InvalidOutput("findings.ruling_id: unknown settled ruling")
     current = past.open_round(head, base)
     review_pass = past.next_pass(head, base)
+    if review_pass != "b" and any(
+        finding.kind == CHECK_EVIDENCE for finding in output.findings
+    ):
+        raise InvalidOutput("findings.kind: check_evidence is only valid in pass (b)")
     kept = (
         [finding for finding in current.findings if finding.review_pass != review_pass]
         if current
