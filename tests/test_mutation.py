@@ -1,12 +1,10 @@
 """implement.mutate: plain code flips a capped sample of the changed lines, and a mutation no test notices goes back to edit (IM6, IM12)."""
 
-import tests  # noqa: F401
-
-from pathlib import Path
 import subprocess
+from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 
+from container_double import HostContainers
 from foreman.adapters import Outcome
 from foreman.check_output import CheckOutput
 from foreman.config import load_config
@@ -23,11 +21,11 @@ from foreman.github import LiveForge
 from foreman.proof import standing, survived
 from foreman.review_round import PASS_LABELS, history
 from foreman.runner import run_live_delivery
-from foreman.state import ChecksState, RunState
 from foreman.stage_output import PlanState, ReviewState
+from foreman.state import ChecksState, RunState
 from foreman.workspace import LiveWorkspace, WorkState
-from container_double import HostContainers
 from publication_fixture import PublicationFixture, contract_text
+from tests import unittest
 
 # The target's pinned mutation tool: one mutation per sampled line, with an id kept across runs. Each survives until the
 # repository has kills.txt, the test that notices them.

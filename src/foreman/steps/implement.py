@@ -1,51 +1,30 @@
 """Implement: publish exactly the tree that passed the target repository's checks."""
 
-from collections.abc import Callable
 import re
+from collections.abc import Callable
 
 from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
+from foreman import lane_integration
+from foreman import proof as check_proof
+from foreman import workspace as worktrees
 from foreman.check_output import CheckOutput, ReportUnreadable
 from foreman.dispatch import DISPATCH, DispatchResult
-from foreman.lane_integration import (
-    commit_integration,
-    prepare_integration,
-    projection_failure,
-)
-from foreman.lane_wave import prepare_wave, run_wave
-from foreman.lanes import pinned_lanes
-from foreman.lane_workspace import LaneProof, slice_edit_problem
 from foreman.github import ForgeError
+from foreman.lane_wave import prepare_wave, run_wave
+from foreman.lane_workspace import LaneProof, slice_edit_problem
+from foreman.lanes import pinned_lanes
 from foreman.outcomes import Halt, stopped
-from foreman.proof import (
-    digest,
-    needs_tests,
-    protected_base_drift,
-    recorded_batch_tests,
-    red_proof,
-    survived,
-    weakened,
-    weakened_paths,
-)
+from foreman.proof import survived
 from foreman.publication import commit_message, publish_delivery
 from foreman.redaction import redact, register_public_shas
-from foreman.verify_evidence import checked_trace, pinned_rig
-from foreman.slices import active, batch, only, through
 from foreman.review_round import history
+from foreman.slices import active, batch, only, through
 from foreman.stage_output import VerifyState
 from foreman.state import FAILED, DeliveryState, DeliveryUpdate, LaneBuild, TraceCursor
 from foreman.steps import StageInput, StageRun, follow, human_stop
-from foreman.workspace import (
-    BaseMerge,
-    ContainerUnavailable,
-    ImplementationRejected,
-    TimedOut,
-    UnrecognizedCheckout,
-    WorkState,
-    WorkspaceError,
-    ended,
-)
+from foreman.verify_evidence import checked_trace, pinned_rig
 
 HALTS = [
     Halt.dirty_worktree,
@@ -74,7 +53,11 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         ):
             stop["lane_build"] = build.model_copy(update={"wave": []})
         return stop
-    work, checks, target = state.get("work", WorkState()), state["checks"], state["run"]
+    work, checks, target = (
+        state.get("work", worktrees.WorkState()),
+        state["checks"],
+        state["run"],
+    )
     if (failures := run.failed_checks(checks)) >= run.max_rounds:
         # A failed Verify criterion counted the round that reached the cap, and Implement owns it (:530, :541).
         failed = "; ".join(
@@ -140,7 +123,7 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         ):
             from foreman.lane_steps import lane_steps
 
-            parent = WorkState(branch=branch, base=target.base_branch)
+            parent = worktrees.WorkState(branch=branch, base=target.base_branch)
             state = {**state, "work": parent}
             build = state.get("lane_build", LaneBuild())
             trace = build.trace or TraceCursor()
@@ -159,7 +142,7 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                         Halt.env_unavailable,
                         f"Could not validate the pinned replay inputs: {exc}",
                     )
-                return prepare_integration(state, run, plan)
+                return lane_integration.prepare_integration(state, run, plan)
             return {
                 "work": parent,
                 **prepare_wave(state, run, plan, lane_steps(run, plan, branch)),
@@ -188,11 +171,11 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             if result := checked.exit:
                 return stopped(
                     Halt.base_check_failed,
-                    f"Check {checks.check!r} {ended(result)} at the pinned base "
+                    f"Check {checks.check!r} {worktrees.ended(result)} at the pinned base "
                     f"{target.base_sha}.\n\n{output.text}",
                 )
             checks = checks.model_copy(update={"base_tests": checked.report()})
-        attempt = WorkState(
+        attempt = worktrees.WorkState(
             branch=branch,
             base=target.base_branch,
             attempt_head=ready.head,
@@ -213,7 +196,7 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         # either stop leaves nothing half-merged.
         head = workspace.base_head(target.base_branch)
         register_public_shas((head,))
-        if detail := protected_base_drift(
+        if detail := check_proof.protected_base_drift(
             workspace, target.base_sha, head, checks, state["plan"]
         ):
             return stopped(Halt.base_protected_changed, detail)
@@ -222,7 +205,7 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         if result := checked.exit:
             return stopped(
                 Halt.base_check_failed,
-                f"Check {checks.check!r} {ended(result)} at the base head {head}. "
+                f"Check {checks.check!r} {worktrees.ended(result)} at the base head {head}. "
                 f"Nothing was merged.\n\n{output.text}",
             )
         checks = checks.model_copy(
@@ -232,18 +215,18 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         # The fingerprint is taken after the merge starts, so a resume owns the merge instead of reading it as someone else's edits.
         attempt = attempt.model_copy(
             update={
-                "base_merge": BaseMerge(head=head, unmerged=unmerged),
+                "base_merge": worktrees.BaseMerge(head=head, unmerged=unmerged),
                 "built": not unmerged,
                 "owned": run.dispatch("implement", state, "").fingerprint(),
             }
         )
-    except UnrecognizedCheckout as exc:
+    except worktrees.UnrecognizedCheckout as exc:
         return stopped(Halt.dirty_worktree, str(exc))
-    except ContainerUnavailable as exc:
+    except worktrees.ContainerUnavailable as exc:
         return stopped(Halt.env_unavailable, str(exc))
     except ReportUnreadable as exc:
         return stopped(Halt.base_check_failed, str(exc))
-    except (WorkspaceError, ForgeError) as exc:
+    except (worktrees.WorkspaceError, ForgeError) as exc:
         return stopped(Halt.git_failed, str(exc))
     if unmerged:
         # The builder resolves the named files, with GitHub's conflict as its repair evidence.
@@ -281,7 +264,7 @@ def tests(
         )
         base = checks.candidate_base(state["run"].base_sha)
         child = active(workspace, state)
-        weakness = weakened_paths(
+        weakness = check_proof.weakened_paths(
             workspace,
             prior if child else checks,
             workspace.changed_files(base, workspace.tree(None)),
@@ -299,7 +282,7 @@ def tests(
         if not weakness:
             try:
                 checked = workspace.check(base=state["run"].base_sha, log=output)
-                evidence = red_proof(
+                evidence = check_proof.red_proof(
                     workspace,
                     state,
                     checked,
@@ -311,17 +294,19 @@ def tests(
                 )
             except ReportUnreadable as exc:
                 evidence = str(exc)
-    except (ContainerUnavailable, WorkspaceError) as exc:
+    except (worktrees.ContainerUnavailable, worktrees.WorkspaceError) as exc:
         reason = (
             Halt.env_unavailable
-            if isinstance(exc, ContainerUnavailable)
+            if isinstance(exc, worktrees.ContainerUnavailable)
             else Halt.git_failed
         )
         return {**update, **stopped(reason, str(exc)), "work": work, "checks": prior}
     if not evidence:
         accepted = checks.model_copy(
             update={
-                "accepted_digest": digest(workspace.root, checks.acceptance_tests),
+                "accepted_digest": check_proof.digest(
+                    workspace.root, checks.acceptance_tests
+                ),
                 "verify": "",
                 "failure_output": "",
             }
@@ -330,7 +315,7 @@ def tests(
     if child:
         checks = prior
     ran = (
-        f"\n\nCheck {checks.check!r} {ended(checked.exit)} with the tests.\n\n{output.text}"
+        f"\n\nCheck {checks.check!r} {worktrees.ended(checked.exit)} with the tests.\n\n{output.text}"
         if checked
         else ""
     )
@@ -375,9 +360,9 @@ def edit(
                 workspace.prepare_container(
                     base=state["run"].base_sha, log=run.check_log
                 )
-        except ContainerUnavailable as exc:
+        except worktrees.ContainerUnavailable as exc:
             return finish(stopped(Halt.env_unavailable, str(exc)))
-        except WorkspaceError as exc:
+        except worktrees.WorkspaceError as exc:
             return finish(stopped(Halt.git_failed, str(exc)))
         if receipt is not None:
             consulted, owned = (
@@ -396,7 +381,7 @@ def edit(
         if update.get("stop") == "no_change":
             try:
                 unchanged = active(workspace, state) is not None
-            except WorkspaceError as exc:
+            except worktrees.WorkspaceError as exc:
                 return finish(stopped(Halt.git_failed, str(exc)))
             if unchanged:
                 update.update(stop="", halt_detail="")
@@ -414,7 +399,7 @@ def edit(
                 "built": True,
                 "candidate": None,
                 "owned": owned,
-                "head_sha": update.get("work", WorkState()).head_sha,
+                "head_sha": update.get("work", worktrees.WorkState()).head_sha,
             }
         )
         checks = checks.model_copy(
@@ -473,7 +458,7 @@ def edit(
                 workspace, lane.item, work.attempt_head, tree, checks, lane.prior.paths
             )
             if lane
-            else weakened_paths(workspace, checks, changed, state["plan"])
+            else check_proof.weakened_paths(workspace, checks, changed, state["plan"])
         )
         if not weakness and checks.verify == "pass" and checks.checked_tree == tree:
             return finish({})
@@ -490,16 +475,18 @@ def edit(
                 weakness = str(exc)
             else:
                 result = evidence.exit
-                exit_code = None if isinstance(result, TimedOut) else result
+                exit_code = None if isinstance(result, worktrees.TimedOut) else result
                 stable = workspace.tree(None) == tree
                 if exit_code == 0 and stable:
                     proof = through(state["plan"], active(workspace, state))
                     declarations = (
                         lane.current
                         if lane
-                        else recorded_batch_tests(state, dispatch.journal, proof)
+                        else check_proof.recorded_batch_tests(
+                            state, dispatch.journal, proof
+                        )
                     )
-                    weakness = weakened(
+                    weakness = check_proof.weakened(
                         workspace,
                         checks,
                         proof,
@@ -514,20 +501,20 @@ def edit(
                         and "lane_build" in state
                         and (plan := pinned_lanes(workspace, state))
                     ):
-                        weakness = projection_failure(
+                        weakness = lane_integration.projection_failure(
                             workspace, plan, state["run"].base_sha, tree, output
                         )
                         stable = workspace.tree(None) == tree
             work = work.model_copy(
                 update={"owned": before if stable else dispatch.fingerprint(checked)}
             )
-    except UnrecognizedCheckout as exc:
+    except worktrees.UnrecognizedCheckout as exc:
         return finish(stopped(Halt.dirty_worktree, str(exc)))
-    except ImplementationRejected as exc:
+    except worktrees.ImplementationRejected as exc:
         return finish(stopped(Halt.implementation_rejected, str(exc)))
-    except ContainerUnavailable as exc:
+    except worktrees.ContainerUnavailable as exc:
         return finish(stopped(Halt.env_unavailable, str(exc)))
-    except WorkspaceError as exc:
+    except worktrees.WorkspaceError as exc:
         return finish(stopped(Halt.git_failed, str(exc)))
     if exit_code == 0 and stable and not weakness:
         checks = checks.model_copy(
@@ -536,8 +523,8 @@ def edit(
         return finish({})
     # A check ended at its limit is a failed check, and Workspace removed the container it ran in.
     failure = weakness or (
-        f"Check {checks.check!r} {ended(result)}, so Foreman ended it.\n\n{output.text}"
-        if isinstance(result, TimedOut)
+        f"Check {checks.check!r} {worktrees.ended(result)}, so Foreman ended it.\n\n{output.text}"
+        if isinstance(result, worktrees.TimedOut)
         else output.text
         if exit_code
         else "The check passed but changed the candidate tree. Make the check leave the tree unchanged."
@@ -569,10 +556,10 @@ def mutate(
             output=CheckOutput(run.check_log),
             attempt_parent=attempt_parent,
         )
-    except (ContainerUnavailable, WorkspaceError) as exc:
+    except (worktrees.ContainerUnavailable, worktrees.WorkspaceError) as exc:
         return stopped(
             Halt.env_unavailable
-            if isinstance(exc, ContainerUnavailable)
+            if isinstance(exc, worktrees.ContainerUnavailable)
             else Halt.git_failed,
             str(exc),
         )
@@ -591,8 +578,8 @@ def commit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     work, checks = state["work"], state["checks"]
     if "lane_build" in state and not work.published_head:
         try:
-            return commit_integration(state, run)
-        except WorkspaceError as exc:
+            return lane_integration.commit_integration(state, run)
+        except worktrees.WorkspaceError as exc:
             return stopped(Halt.git_failed, str(exc))
     model = state.get("models_used", {}).get("implement")
     if not model:
@@ -646,7 +633,7 @@ def commit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                 "The commit differs from the checked tree. It is preserved.",
             )
         committed = follow(state, work.owned, dispatch.fingerprint(observed))
-    except WorkspaceError as exc:
+    except worktrees.WorkspaceError as exc:
         return stopped(Halt.git_failed, str(exc))
     return {
         **committed,
@@ -682,7 +669,7 @@ def compile_stage(
             if step in VERDICTS:
                 return VERDICTS[step][0].get(state["checks"].verify, VERDICTS[step][1])
             if step == "publish":
-                work = state.get("work", WorkState())
+                work = state.get("work", worktrees.WorkState())
                 if work.repair_head or not work.published_head:
                     return "owned_head_moved"
                 return "published" if work.head_sha else "slice_published"
@@ -690,7 +677,7 @@ def compile_stage(
                 return "cancelled"
             if step == "lane_wave":
                 return "lanes_advanced"
-            work = state.get("work", WorkState())
+            work = state.get("work", worktrees.WorkState())
             if step == "prepare" and "lane_build" in state and not work.published_head:
                 return "integration_checked" if work.attempt_head else "lanes_ready"
             checks = state["checks"]
@@ -703,7 +690,9 @@ def compile_stage(
             if step == "prepare":
                 child = active(run.workspace, state)
                 if (child or not checks.accepted_digest) and any(
-                    map(needs_tests, only(state["plan"], child).build_slices)
+                    map(
+                        check_proof.needs_tests, only(state["plan"], child).build_slices
+                    )
                 ):
                     return "needs_tests"
             return {"prepare": "prepared", "commit": "committed"}[step]

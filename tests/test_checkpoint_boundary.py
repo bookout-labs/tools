@@ -1,39 +1,38 @@
 """Shared owner contracts across persistence, transport, and suspension."""
 
-import tests
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
+from typing import get_type_hints
 from unittest.mock import patch
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from pydantic import BaseModel
-from typing import get_type_hints
 
+from container_double import container_route
+from foreman.config import ModelSpec, load_config
 from foreman.delivery import LiveRun, compile_delivery
 from foreman.dry_run import DryRun, ScriptHandler
 from foreman.outcomes import Halt
 from foreman.runner import run_live_delivery
 from foreman.stages import STAGES
 from foreman.state import (
+    SCHEMA_VERSION,
+    CheckpointVersionError,
     DeliveryGraphState,
     PlanState,
     ReviewState,
-    SCHEMA_VERSION,
-    CheckpointVersionError,
     checkpoint_serializer,
     require_schema_version,
 )
-from foreman.config import ModelSpec, load_config
 from foreman.worker import CliWorker, assignment
 from owner_contract import COUNTERS, OWNERS, assert_channels, historical_channels
 from test_runner import worker_reply
-from container_double import container_route
+from tests import unittest
 
 
 class CheckpointBoundaryTests(unittest.TestCase):

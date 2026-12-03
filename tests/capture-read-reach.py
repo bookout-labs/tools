@@ -1,14 +1,14 @@
 """Run on macOS with a live Codex login. Edit uses the engine contract's image."""
 
-from contextlib import ExitStack
 import json
 import os
-from pathlib import Path
 import re
-from shlex import quote
 import subprocess
 import sys
 import tempfile
+from contextlib import ExitStack
+from pathlib import Path
+from shlex import quote
 
 from foreman.adapters import Call, ExecRoute
 from foreman.adapters.codex import CodexAdapter

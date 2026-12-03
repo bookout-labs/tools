@@ -3,14 +3,9 @@
 from __future__ import annotations
 
 from typing import Literal
-from pydantic import (
-    BaseModel as PydanticModel,
-    Field,
-    RootModel,
-    AliasChoices,
-    JsonValue,
-)
 
+from pydantic import AliasChoices, Field, JsonValue, RootModel
+from pydantic import BaseModel as PydanticModel
 
 MergeMethod = Literal["MERGE", "REBASE", "SQUASH"]
 PullRequestState = Literal["OPEN", "CLOSED", "MERGED"]

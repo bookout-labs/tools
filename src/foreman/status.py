@@ -8,10 +8,6 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from foreman.budget import reservation_with_known_charges
-from foreman.lane_questions import lane_drawing, lane_questions
-from foreman.lanes import LanePlan
-from foreman.redaction import redact
-from foreman.slices import batch
 from foreman.github import (
     DOING_LABEL,
     DONE_LABEL,
@@ -22,8 +18,12 @@ from foreman.github import (
     owned_comments,
     run_label,
 )
+from foreman.lane_questions import lane_drawing, lane_questions
+from foreman.lanes import LanePlan
 from foreman.outcomes import HALTS, PAUSES, Halt, ready_step
 from foreman.readiness import MergeState, Observation
+from foreman.redaction import redact
+from foreman.slices import batch
 from foreman.stage_output import HumanPrompt
 from foreman.state import DeliveryResult, DeliveryState
 

@@ -1,18 +1,15 @@
-import tests
-
 import json
 import os
-from pathlib import Path
 import platform
 import shutil
 import socket
 import stat
 import subprocess
-from subprocess import CompletedProcess
 import sys
-from tempfile import TemporaryDirectory
 import threading
-import unittest
+from pathlib import Path
+from subprocess import CompletedProcess
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from container_double import HostContainers
@@ -24,10 +21,10 @@ from foreman.adapters import (
     Session,
 )
 from foreman.adapters.antigravity import (
-    AntigravityAdapter,
     EXEC_PERMISSION,
     ISOLATED_HOME_NAME,
     TOKEN_RELATIVE_PATH,
+    AntigravityAdapter,
     _symlink_chain,
     read_usage,
 )
@@ -42,9 +39,10 @@ from foreman.config import (
 )
 from foreman.contract import parse_contract
 from foreman.stage_output import Attempt, AttemptUsage
-from foreman.state import ChecksState, RunState
+from foreman.state import RunState
 from foreman.worker import ADAPTERS, CliWorker, run_worker_command
 from foreman.workspace import LiveWorkspace
+from tests import unittest
 
 SESSION = "2a88d933-475b-4c9c-b654-77efea77aee9"
 DIFF = "git --no-replace-objects diff --no-color a...b --"
@@ -1682,7 +1680,9 @@ class AntigravityParsingTest(unittest.TestCase):
                 binary, token = stage_env(root)
                 observed_homes: list[Path] = []
 
-                def failing_run(args, cwd, env, exc=error):
+                def failing_run(
+                    args, cwd, env, exc=error, *, observed_homes=observed_homes
+                ):
                     home = isolated_home(args)
                     staged = home / TOKEN_RELATIVE_PATH
                     self.assertEqual(stat.S_IMODE(staged.stat().st_mode), 0o600)
@@ -1699,7 +1699,7 @@ class AntigravityParsingTest(unittest.TestCase):
                     ),
                     patch(
                         "foreman.adapters.antigravity.shutil.which",
-                        side_effect=lambda n: (
+                        side_effect=lambda n, *, binary=binary: (
                             "/usr/bin/sandbox-exec"
                             if n == "sandbox-exec"
                             else (str(binary) if n == str(binary) else None)

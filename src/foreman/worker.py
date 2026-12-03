@@ -1,21 +1,21 @@
 """Run a pinned worker and read its final stage result."""
 
-from collections.abc import Mapping
-from contextlib import ExitStack
-from contextvars import ContextVar
-from dataclasses import dataclass, replace
-from decimal import Decimal
 import json
 import os
-from pathlib import Path
 import re
 import shlex
 import shutil
 import sqlite3
 import subprocess
 import tempfile
+from collections.abc import Callable, Mapping
+from contextlib import ExitStack
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
+from decimal import Decimal
+from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Callable, TypeAlias
+from typing import TypeAlias
 from uuid import uuid4
 
 from pydantic import TypeAdapter, ValidationError
@@ -33,9 +33,9 @@ from foreman.credentials import command_environment
 from foreman.finding import WeighedFindings
 from foreman.process_group import owned_group
 from foreman.skill_rules import review_skill_files
-from foreman.state import ChecksState, DeliveryState, RunState
 from foreman.stage_output import DispatchPlan, PlanState
 from foreman.stages import STAGES
+from foreman.state import ChecksState, DeliveryState, RunState
 from foreman.usd import BudgetUsd
 from foreman.workspace import ReviewScope, Workspace, antigravity_root
 
@@ -205,24 +205,19 @@ class PromptTestSelection:
         )
 
 
-class ReviewPromptState(DeliveryState):
-    review_test_selection: PromptTestSelection
-
-
 def project_worker_state(
     node: str, state: DeliveryState, workspace: Workspace
-) -> DeliveryState:
+) -> Mapping[str, object]:
     """Carry test selection context past Review's projection, only for the worker invocation."""
     projected, review = STAGES[node].project(state, workspace)
     if review is None:
         return projected
     selection = PromptTestSelection.from_plan(state["plan"])
     paths = selection.paths | review.base.changed | review.head.changed
-    prompt_state: ReviewPromptState = {
+    return {
         **projected,
         "review_test_selection": PromptTestSelection(selection.named, paths),
     }
-    return prompt_state
 
 
 def _test_file_changed(test: str, paths: frozenset[str], modules: set[str]) -> bool:

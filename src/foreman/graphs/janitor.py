@@ -1,10 +1,10 @@
 """Scan a checkout and bundle verified npm cleanups for human review."""
 
+import re
 from base64 import b64encode
 from dataclasses import dataclass, field
 from os.path import normpath
 from pathlib import Path
-import re
 from subprocess import SubprocessError
 from tempfile import TemporaryDirectory
 from textwrap import wrap

@@ -1,7 +1,7 @@
 """Decide whether a GitHub delivery starts or wakes a run. This does not call a model."""
 
-from collections.abc import Callable, Mapping
 import re
+from collections.abc import Callable, Mapping
 from typing import Literal, NamedTuple, Protocol
 
 from foreman._raw import is_dict

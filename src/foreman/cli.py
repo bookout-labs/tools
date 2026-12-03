@@ -1,34 +1,23 @@
 """Command line for the foreman tool."""
 
 import argparse
-from collections.abc import Callable
-from contextlib import closing
-from dataclasses import replace
-from importlib.resources import files
 import json
 import os
-from pathlib import Path
 import re
 import shlex
 import sqlite3
 import sys
+from collections.abc import Callable
+from contextlib import closing
+from dataclasses import replace
+from importlib.resources import files
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TextIO, assert_never
 
-from foreman.accept import AcceptError, Accepted, accept_event
+from foreman.accept import Accepted, AcceptError, accept_event
 from foreman.budget import claude_spend, token_summary, work_tokens
 from foreman.credentials import CredentialFailure, credentials
-from foreman.readiness import MergeState
-from foreman.stages import STAGES
-from foreman.receiver import PORT, answered, listener, run_foreman, webhook_secret
-from foreman.state import (
-    CheckpointVersionError,
-    ReviewState,
-    ChecksState,
-    DeliveryResult,
-    checkpoint_store,
-    state_home,
-)
 from foreman.delivery import GRAPH_NAME, LiveRun, diagram, run_delivery, run_tokens
 from foreman.diagrams import write_diagrams
 from foreman.doctor import (
@@ -36,9 +25,9 @@ from foreman.doctor import (
     QUICK,
     REQUIREMENTS,
     GreenChecks,
-    Requirement,
     NotReady,
     ReadFailed,
+    Requirement,
     contract,
     contract_digest,
     full,
@@ -46,10 +35,12 @@ from foreman.doctor import (
 )
 from foreman.dry_run import ScriptHandler
 from foreman.github import Forge, ForgeError, LiveForge, open_dependents
+from foreman.outcomes import PAUSES, Halt, exit_code
 from foreman.pointer import PointerError, load_pointer
 from foreman.process_group import signals_end_foreman
+from foreman.readiness import MergeState
+from foreman.receiver import PORT, answered, listener, run_foreman, webhook_secret
 from foreman.redaction import redact
-from foreman.outcomes import PAUSES, Halt, exit_code
 from foreman.runner import (
     AnswerError,
     CheckpointRuns,
@@ -66,6 +57,15 @@ from foreman.runner import (
     released_issues,
     run_live_delivery,
     saved_workspace,
+)
+from foreman.stages import STAGES
+from foreman.state import (
+    CheckpointVersionError,
+    ChecksState,
+    DeliveryResult,
+    ReviewState,
+    checkpoint_store,
+    state_home,
 )
 from foreman.worker import CliWorker, CommandRunner, run_worker_command
 from foreman.workspace import (

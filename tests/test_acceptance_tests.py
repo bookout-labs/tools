@@ -1,29 +1,27 @@
 """implement.tests: a verifier-role worker writes acceptance tests before the build, and plain code proves them (IM5)."""
 
-import tests  # noqa: F401
-
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 
 from foreman.adapters import Outcome
+from foreman.check_output import ReportUnreadable, check_reports
 from foreman.config import load_config
 from foreman.contract import CONTRACT_PATH
 from foreman.delivery import LiveRun
 from foreman.dry_run import SCRIPTED_USAGE, ScriptHandler
 from foreman.github import LiveForge
-from foreman.check_output import ReportUnreadable, check_reports
 from foreman.proof import needs_tests, rejected
 from foreman.runner import run_live_delivery
 from foreman.state import ChecksState
 from foreman.workspace import LiveWorkspace
 from publication_fixture import (
     EMPTY_SLICE,
-    PublicationFixture,
     TEST_REPORT,
+    PublicationFixture,
     contract_text,
 )
+from tests import unittest
 
 # The target's check: it writes a JUnit XML report with the base's own test and one test case for each accept/*.t file. A file
 # that says needs-items fails until items.txt exists, and the check exits 1 when a test case fails.

@@ -1,18 +1,18 @@
-import tests
 import json
 import re
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
-import unittest
 from unittest.mock import patch
 
 from langgraph.checkpoint.memory import InMemorySaver
-from foreman.state import ReviewState, PlanState, ChecksState, RunState
+
 from foreman.cli import _print_run_rows, main
 from foreman.contract import ContractError, parse_contract
 from foreman.delivery import compile_delivery, run_delivery
 from foreman.dry_run import DRY_CONTRACT, ScriptHandler
+from foreman.state import ChecksState, PlanState, ReviewState, RunState
 from test_delivery import walk
+from tests import unittest
 
 
 def walk_contract(contract):

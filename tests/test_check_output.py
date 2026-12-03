@@ -1,9 +1,8 @@
-import tests
-import unittest
 from unittest.mock import patch
 
 from foreman.check_output import CheckOutput
 from foreman.redaction import redact
+from tests import unittest
 
 
 class CheckOutputTest(unittest.TestCase):

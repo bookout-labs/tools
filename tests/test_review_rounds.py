@@ -1,17 +1,5 @@
 """Test review rounds."""
 
-import tests
-from publication_fixture import BRANCH
-from foreman.state import (
-    ReviewState,
-    PlanState,
-    ChecksState,
-    RunState,
-    StartSettings,
-    VerifyState,
-    checkpoint_serializer,
-    SCHEMA_VERSION,
-)
 import json
 import os
 import shlex
@@ -19,39 +7,17 @@ import shutil
 import subprocess
 from contextlib import contextmanager
 from dataclasses import replace
-import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
-from foreman.worker import (
-    CliWorker,
-    assignment,
-    project_worker_state,
-    run_worker_command,
-)
-from unittest.mock import Mock, patch
-from foreman.workspace import (
-    LiveWorkspace,
-    RelatedCheckout,
-    ReviewScope,
-    WorkState,
-    WorktreeState,
-)
-from foreman.delivery import LiveRun, compile_delivery, read_delivery_state, stage_text
-from foreman.runner import snapshot_result
-from foreman.stage_output import DispatchPlan, Finding, GateReply
-from foreman.stages import STAGES
-from foreman.review_context import ReviewContext, ReviewSide
-from foreman.review_round import PASS_LABELS, history
-from foreman.smoke import smoke_verdict
-from foreman.github import LiveForge, PublishedPullRequest, ReviewMoved
-from foreman.pr_explanation import START, END
-from foreman.config import ModelSpec
 from foreman.adapters import Outcome
 from foreman.adapters.claude import EXEC_TOOL
+from foreman.config import ModelSpec
+from foreman.delivery import LiveRun, compile_delivery, read_delivery_state, stage_text
 from foreman.dry_run import (
     CLEAR,
     SCRIPTED_SESSION_ID,
@@ -60,18 +26,51 @@ from foreman.dry_run import (
     ScriptHandler,
     scripted_weights,
 )
+from foreman.github import LiveForge, PublishedPullRequest, ReviewMoved
+from foreman.pr_explanation import END, START
+from foreman.review_context import ReviewContext, ReviewSide
+from foreman.review_round import PASS_LABELS, history
+from foreman.runner import snapshot_result
+from foreman.smoke import smoke_verdict
+from foreman.stage_output import DispatchPlan, Finding, GateReply
+from foreman.stages import STAGES
+from foreman.state import (
+    SCHEMA_VERSION,
+    ChecksState,
+    PlanState,
+    ReviewState,
+    RunState,
+    StartSettings,
+    VerifyState,
+    checkpoint_serializer,
+)
+from foreman.worker import (
+    CliWorker,
+    assignment,
+    project_worker_state,
+    run_worker_command,
+)
+from foreman.workspace import (
+    LiveWorkspace,
+    RelatedCheckout,
+    ReviewScope,
+    WorkState,
+    WorktreeState,
+)
+from publication_fixture import BRANCH
 from skill_fixture import skill_fixture
 from test_adapters import codex_events, codex_process, fixture_process, worker_process
 from test_runner import (
     APPROVE,
-    FINDING,
     BASE,
-    HEAD,
     EMPTY_SLICE,
+    FINDING,
+    HEAD,
     FakeGitHub,
     FakeWorkspace,
     WakeTest,
 )
+from tests import unittest
 
 
 @contextmanager
@@ -183,7 +182,10 @@ def rendered_patch(workspace, state):
 
 
 # The run's attempt container, as Workspace.container_route gives it.
-CONTAINER = lambda base: ("container-1", 1800)
+def CONTAINER(base):
+    return ("container-1", 1800)
+
+
 SEARCH = "git --no-replace-objects grep -n FOREMAN_REMOVED_PATH {head} -- items.txt"
 
 
@@ -620,8 +622,9 @@ class ReviewRoundsTest(unittest.TestCase):
                         workspace.current, clean=True, changed_paths=()
                     )
                 if rerun:
-                    from foreman.runner import run_live_delivery
                     from unittest.mock import patch
+
+                    from foreman.runner import run_live_delivery
 
                     with patch("foreman.runner.load_config", return_value=settings):
                         result = run_live_delivery(
@@ -694,7 +697,7 @@ class ReviewRoundsTest(unittest.TestCase):
                     patch_bytes, os.fsencode(workspace.review_diff(tip, current).patch)
                 )
 
-                def runner(args, cwd, env):
+                def runner(args, cwd, env, *, diff=diff, outside=outside, state=state):
                     permissions = json.loads(
                         Path(args[args.index("--settings") + 1]).read_text()
                     )["permissions"]
@@ -737,6 +740,7 @@ class ReviewRoundsTest(unittest.TestCase):
         self,
     ):
         from unittest.mock import MagicMock
+
         from foreman.container import ContainerUnavailable
         from foreman.steps import review
         from foreman.workspace import WorktreeInspectionFailed, WorktreeState
@@ -777,7 +781,10 @@ class ReviewRoundsTest(unittest.TestCase):
             nested.mkdir(parents=True)
             beside = Path(directory) / "state"
             beside.mkdir()
-            refuse = lambda *_: self.fail("a refused worker must start no process")
+
+            def refuse(*_):
+                return self.fail("a refused worker must start no process")
+
             for scratch_root in (checkout, nested):
                 with (
                     self.subTest(scratch_root=scratch_root),
@@ -853,7 +860,7 @@ class ReviewRoundsTest(unittest.TestCase):
                     "scope": {"command": scope.command, "inline": []},
                 }
 
-                def runner(args, cwd, env):
+                def runner(args, cwd, env, *, instruction=instruction):
                     settings = Path(args[args.index("--settings") + 1])
                     self.assertTrue(
                         settings.resolve().is_relative_to(Path(scratch).resolve())
@@ -1308,7 +1315,7 @@ class ReviewRoundsTest(unittest.TestCase):
         for review_pass in ("a", "c"):
             with self.subTest(review_pass=review_pass):
 
-                def dirty(workspace, instruction):
+                def dirty(workspace, instruction, *, review_pass=review_pass):
                     if PASS_LABELS[review_pass] in instruction:
                         workspace.current = replace(workspace.current, clean=False)
 
@@ -1571,8 +1578,9 @@ class ReviewRoundsTest(unittest.TestCase):
 class LargePlanReviewTest(unittest.TestCase):
     def test_second_completed_blocking_round_uses_the_existing_review_cap(self):
         from unittest.mock import Mock
-        from foreman.stage_output import Finding
+
         from foreman.review_round import ReviewRound
+        from foreman.stage_output import Finding
         from foreman.steps import review
 
         blocker = Finding.model_validate(FINDING).model_copy(
@@ -1657,7 +1665,16 @@ class ReviewReadyTest(WakeTest):
                     called = []
                     script = ScriptHandler(reviews=["changes"] * cap)
 
-                    def dispatch(node, model, state, instruction):
+                    def dispatch(
+                        node,
+                        model,
+                        state,
+                        instruction,
+                        *,
+                        called=called,
+                        script=script,
+                        workspace=workspace,
+                    ):
                         called.append(node)
                         if node == "implement":
                             workspace.current = replace(workspace.current, clean=False)

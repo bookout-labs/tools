@@ -34,7 +34,8 @@ class GraphOutput(Generic[Output]):
     interrupts: tuple[Interrupt, ...]
 
 class CompiledStateGraph(Generic[State, Context, Input, Output]):
-    builder: StateGraph[State, Context, Input, Output]
+    @property
+    def builder(self) -> _GraphMetadata: ...
     def get_subgraphs(self) -> Iterator[tuple[str, object]]: ...
     @overload
     def invoke(
@@ -82,6 +83,10 @@ class CompiledStateGraph(Generic[State, Context, Input, Output]):
 
 class _BranchMetadata(Protocol):
     ends: dict[Hashable, str] | None
+
+class _GraphMetadata(Protocol):
+    nodes: Mapping[str, object]
+    branches: Mapping[str, Mapping[str, _BranchMetadata]]
 
 class StateGraph(Generic[State, Context, Input, Output]):
     nodes: Mapping[str, object]

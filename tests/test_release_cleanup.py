@@ -1,9 +1,9 @@
 """Finished wakes release real managed worktrees and report scratch cleanup failures."""
 
-from contextlib import redirect_stderr, redirect_stdout
 import io
 import os
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 from uuid import UUID
 

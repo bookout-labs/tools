@@ -1,17 +1,14 @@
-import tests
-
 import json
 import os
-from pathlib import Path
 import subprocess
+from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import patch
-
-from github_transport_fixture import projected_github
 
 from foreman.github import CommandFailed
 from foreman.workspace import LiveWorkspace, WorktreeInspectionFailed
+from github_transport_fixture import projected_github
+from tests import unittest
 
 
 class BotIdentityTest(unittest.TestCase):

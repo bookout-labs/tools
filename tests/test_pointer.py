@@ -1,13 +1,11 @@
-import tests
-
-from pathlib import Path
 import json
-import unittest
 import subprocess
-import tempfile
 import sys
+import tempfile
+from pathlib import Path
 
 from foreman.pointer import KNOWN_GRAPHS, OPTIONAL, REQUIRED, PointerError, load_pointer
+from tests import unittest
 
 ROOT = Path(__file__).parents[1]
 EXAMPLES = ROOT / "examples"

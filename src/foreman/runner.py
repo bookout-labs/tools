@@ -1,15 +1,15 @@
 """Run one delivery issue against its SQLite checkpoint."""
 
-from collections.abc import Callable, Generator
+import fcntl
+import sqlite3
+from collections.abc import Callable, Generator, Mapping
 from contextlib import ExitStack, closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
-import fcntl
-from typing import Any, NamedTuple, cast
-import sqlite3
 from tempfile import TemporaryDirectory
+from typing import NamedTuple, NotRequired
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import CheckpointTuple
@@ -17,23 +17,16 @@ from langgraph.checkpoint.serde.jsonplus import EXT_PYDANTIC_V2, JsonPlusSeriali
 from langgraph.checkpoint.serde.types import INTERRUPT, RESUME
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph.state import CompiledStateGraph
-from langgraph.types import Command, StateSnapshot
+from langgraph.types import Command, Interrupt, StateSnapshot
 from pydantic import TypeAdapter
+from typing_extensions import TypedDict
 
 from foreman._raw import is_dict, is_list
 from foreman.accept import MergeRun, OpenRun
+from foreman.adapters import Outcome
 from foreman.budget import reservation_with_known_charges
 from foreman.config import ModelSpec, SkillPin, load_config
 from foreman.contracts import InvalidOutput
-from foreman.lane_questions import lane_questions, latest_replies
-from foreman.outcomes import (
-    PAUSES,
-    RELEASED_STOPS,
-    Halt,
-    ReadyAction,
-    RESUMABLE_HALTS,
-    ready_step,
-)
 from foreman.delivery import (
     LiveRun,
     compile_delivery,
@@ -41,35 +34,8 @@ from foreman.delivery import (
     read_delivery_state,
     shape,
 )
-from foreman.lane_wave import resume_lane_build
-from foreman.lane_workspace import LaneWorkspace, confirmed_heads
-from foreman.lanes import LanePlan, pinned_lanes
-from foreman.readiness import Escape, MergeState, MergeWait, Observation
-from foreman.redaction import register_public_shas
-from foreman.release import release
-from foreman.state import (
-    ReviewState,
-    PlanState,
-    ChecksState,
-    CutOffCall,
-    RunState,
-    StartSettings,
-    SCHEMA_VERSION,
-    DeliveryGraphState,
-    DeliveryGraphUpdate,
-    DeliveryResult,
-    DeliveryState,
-    DeliveryUpdate,
-    LaneBuild,
-    checkpoint_serializer,
-    pull_request_number,
-    readable,
-    require_schema_version,
-)
-from foreman.adapters import Outcome
 from foreman.dispatch import Handler
 from foreman.doctor import REFUSALS, GreenChecks, NotReady, ReadFailed, repository
-from foreman.skill_rules import SkillMissing
 from foreman.github import (
     READY_LABEL,
     Forge,
@@ -79,17 +45,55 @@ from foreman.github import (
     human_comments,
     run_label,
 )
+from foreman.lane_questions import lane_questions, latest_replies
+from foreman.lane_wave import resume_lane_build
+from foreman.lane_workspace import LaneWorkspace, confirmed_heads
+from foreman.lanes import LanePlan, pinned_lanes
+from foreman.outcomes import (
+    PAUSES,
+    RELEASED_STOPS,
+    RESUMABLE_HALTS,
+    Halt,
+    ReadyAction,
+    ready_step,
+)
+from foreman.readiness import Escape, MergeState, MergeWait, Observation
+from foreman.redaction import register_public_shas
+from foreman.release import release
 from foreman.report import Running, run_report
 from foreman.scorers import Ask, score_run
+from foreman.skill_rules import SkillMissing
+from foreman.slices import batch, prefix
 from foreman.stage_output import (
+    AttemptRecord,
+    DispatchPlanRecord,
     DispatchResume,
     GateReply,
     HumanAnswer,
     HumanPrompt,
+    Reservation,
     SpecCandidate,
     parse_output,
 )
-from foreman.slices import batch, prefix
+from foreman.state import (
+    SCHEMA_VERSION,
+    ChecksState,
+    CutOffCall,
+    DeliveryGraphState,
+    DeliveryGraphUpdate,
+    DeliveryResult,
+    DeliveryState,
+    DeliveryUpdate,
+    LaneBuild,
+    PlanState,
+    ReviewState,
+    RunState,
+    StartSettings,
+    checkpoint_serializer,
+    pull_request_number,
+    readable,
+    require_schema_version,
+)
 from foreman.status import (
     Status,
     not_continued,
@@ -110,19 +114,30 @@ from foreman.steps import (
     resumed,
     settle_cancellation,
 )
+from foreman.worker import AttemptJournal, CliWorker, worker_lock
 from foreman.workspace import (
     LargePlan,
     LiveWorkspace,
     Workspace,
-    WorkState,
     WorkspaceError,
+    WorkState,
     commit_sha,
     lock_file,
 )
-from foreman.worker import AttemptJournal, CliWorker, worker_lock
+
+
+class _ReservedDispatch(TypedDict):
+    caller: DeliveryState
+    stage: str
+    reservation: Reservation
+    plan: DispatchPlanRecord
+    attempts: NotRequired[list[AttemptRecord]]
+
 
 _CHECKPOINT_STATE = TypeAdapter(DeliveryGraphState)
 _DELIVERY_UPDATE = TypeAdapter(DeliveryGraphUpdate)
+_STAGE_STATE = TypeAdapter(DeliveryState)
+_RESERVED_DISPATCH = TypeAdapter(_ReservedDispatch)
 _DISPATCH_RESUME = TypeAdapter(DispatchResume)
 Graph = CompiledStateGraph[DeliveryState, LiveRun, DeliveryGraphState, DeliveryResult]
 
@@ -141,16 +156,14 @@ class RunPresentation:
         self.restored = snapshot_result(snapshot)
 
 
-def paused_values(snapshot: StateSnapshot) -> dict[str, Any]:
+def paused_values(snapshot: StateSnapshot) -> dict[str, object]:
     """The run's values, including what a stage paused at its gate has reached: its steps end with the paused one, which the
     pause discarded unless a restart resumed it."""
-    values: dict[str, Any] = snapshot.values
+    values: dict[str, object] = snapshot.values
     for task in snapshot.tasks:
         if task.interrupts and isinstance(nested := task.state, StateSnapshot):
-            steps, paused = (
-                nested.values.get("steps", []),
-                [f"{task.name}.{step}" for step in nested.next],
-            )
+            steps: list[str] = nested.values.get("steps", [])
+            paused = [f"{task.name}.{step}" for step in nested.next]
             values = {
                 **values,
                 **nested.values,
@@ -175,15 +188,12 @@ def snapshot_result(snapshot: StateSnapshot) -> DeliveryResult:
         question = prompt.question
         if prompt.revision:
             question += f"\n\n{prompt.reply}"
-        return read_delivery_state(
-            {
-                **values,
-                "stop": "needs_human",
-                "halt_detail": question,
-                "models_used": {**values.get("models_used", {}), **prompt.models_used},
-                "attempts": [*values.get("attempts", []), *prompt.attempts],
-            }
+        result = read_delivery_state(
+            {**values, "stop": "needs_human", "halt_detail": question}
         )
+        result["models_used"] = {**result.get("models_used", {}), **prompt.models_used}
+        result["attempts"] = [*result.get("attempts", []), *prompt.attempts]
+        return result
     result = read_delivery_state({**values, "stop": values.get("stop", "")})
     if result.get("halt_detail") == "":
         result.pop("halt_detail")
@@ -191,13 +201,13 @@ def snapshot_result(snapshot: StateSnapshot) -> DeliveryResult:
 
 
 class CallUnderWay(NamedTuple):
-    state: DeliveryState
+    state: DeliveryState | DeliveryResult
     running: Running
     reservation: str
 
 
 def _wave_calls(
-    state: DeliveryState, plan: LanePlan | None = None
+    state: DeliveryState | DeliveryResult, plan: LanePlan | None = None
 ) -> list[CallUnderWay]:
     if (build := state.get("lane_build")) is None:
         return []
@@ -237,7 +247,7 @@ def _saved_wave(snapshot: StateSnapshot) -> DeliveryState | None:
         ):
             return found
     if isinstance(build := snapshot.values.get("lane_build"), LaneBuild) and build.wave:
-        return cast(DeliveryState, snapshot.values)
+        return _STAGE_STATE.validate_python(snapshot.values, strict=True)
     return None
 
 
@@ -252,18 +262,21 @@ def calls_under_way(
             found := calls_under_way(task.state, plan)
         ):
             return found
-    values: dict[str, Any] = snapshot.values
-    if (reservation := values.get("reservation")) is None:
+    values: dict[str, object] = snapshot.values
+    if values.get("reservation") is None:
         return []
-    caller: DeliveryState = values["caller"]
+    dispatch = _RESERVED_DISPATCH.validate_python(values, strict=True)
+    caller, reservation = dispatch["caller"], dispatch["reservation"]
     state: DeliveryState = {
         **caller,
-        "attempts": [*caller.get("attempts", []), *values.get("attempts", [])],
+        "attempts": [*caller.get("attempts", []), *dispatch.get("attempts", [])],
     }
     return [
         CallUnderWay(
             state,
-            Running(values["stage"], reservation["model"], values["plan"]["methods"]),
+            Running(
+                dispatch["stage"], reservation["model"], dispatch["plan"]["methods"]
+            ),
             reservation["id"],
         )
     ]
@@ -476,12 +489,12 @@ def _saved(checkpoint: Path, thread: str) -> CheckpointTuple | None:
     return saved
 
 
-def _saved_values(checkpoint: Path, thread: str) -> dict[str, Any] | None:
+def _saved_values(checkpoint: Path, thread: str) -> dict[str, object] | None:
     saved = _saved(checkpoint, thread)
     return saved.checkpoint["channel_values"] if saved is not None else None
 
 
-def _primitive_values(checkpoint: Path, thread: str) -> dict[str, Any] | None:
+def _primitive_values(checkpoint: Path, thread: str) -> dict[str, object] | None:
     """Read the checkpoint without restoring graph models. Keep the serialized fields of a Pydantic channel."""
 
     def fields(code: int, data: bytes) -> object:
@@ -511,14 +524,16 @@ def _answered(saved: CheckpointTuple | None) -> set[str]:
     }
 
 
-def _pauses(saved: CheckpointTuple) -> list[Any]:
+def _pauses(saved: CheckpointTuple) -> list[tuple[Interrupt[object], ...]]:
     """A stage's pause at its gate or in merge's wait, which the run saves as its pending interrupt, unless it was answered."""
     answered = _answered(saved)
-    return [
-        value
-        for _, channel, value in (saved.pending_writes or [])
-        if channel == INTERRUPT and not any(pause.id in answered for pause in value)
-    ]
+    pauses: list[tuple[Interrupt[object], ...]] = []
+    for _, channel, value in saved.pending_writes or []:
+        if channel == INTERRUPT:
+            interrupts: tuple[Interrupt[object], ...] = value
+            if not any(pause.id in answered for pause in interrupts):
+                pauses.append(interrupts)
+    return pauses
 
 
 def _asked(graph: Graph, saver: SqliteSaver, config: RunnableConfig) -> StateSnapshot:
@@ -1003,7 +1018,7 @@ def _with_run_report(
     cut_off: CutOffCall | None = None,
     wave: DeliveryState | None = None,
 ) -> Status:
-    current = wave if wave is not None else cast(DeliveryState, state)
+    current = wave if wave is not None else state
     plan = (
         pinned_lanes(workspace, current)
         if current.get("lane_build") is not None
@@ -1489,7 +1504,9 @@ def run_live_delivery(
             closing(sqlite3.connect(checkpoint, check_same_thread=False))
         )
 
-        def rewrite(state: DeliveryState, call: Running | None) -> None:
+        def rewrite(
+            state: DeliveryState | DeliveryResult, call: Running | None
+        ) -> None:
             """Rewrite the admitted run's report at a moment inside the run, from the state its checkpoint holds then."""
             if state["run"].base_sha:
                 _register_run_shas(state)
@@ -1506,7 +1523,7 @@ def run_live_delivery(
         def reporting(
             node: str,
             model: ModelSpec | None,
-            state: DeliveryState,
+            state: Mapping[str, object],
             instruction: str,
             /,
         ) -> Outcome:

@@ -1,15 +1,13 @@
 """The release an install reports: the commit its installer recorded, or a clean checkout's HEAD."""
 
-import tests
-
 import json
-from pathlib import Path
 import subprocess
 import tempfile
-import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 from foreman.release import release
+from tests import unittest
 
 
 def installed(origin: dict | None) -> Mock:

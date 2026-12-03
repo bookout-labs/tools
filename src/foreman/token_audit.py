@@ -1,11 +1,11 @@
 """Measure Foreman prompt text and a saved issue ledger offline."""
 
 import argparse
+import json
+import sqlite3
 from collections import defaultdict
 from collections.abc import Sequence
-import json
 from pathlib import Path
-import sqlite3
 from typing import NotRequired
 
 from pydantic import TypeAdapter, ValidationError
