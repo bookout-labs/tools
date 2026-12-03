@@ -1,4 +1,4 @@
-"""Run a child as the leader of its own process group, which ends with the child and with Foreman."""
+"""Isolate command groups and let sent worker calls survive Foreman's exit."""
 
 import os
 import signal
