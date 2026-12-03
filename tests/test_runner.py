@@ -9796,7 +9796,6 @@ class UnreadableRunTest(WakeTest):
             ],
             "merge_pending",
         )
-        # The old run's latest record would read as halted in merge, but this release reads nothing of it but its schema.
         self.thread = issue_thread("Example/Engine", self.old)
         self.save_release("")
         self.refusal = refusal(self.thread, SCHEMA_VERSION - 1)
@@ -10083,7 +10082,7 @@ if args[0] == "accept":
             **values,
         )
 
-    def test_ready_stop_and_answer_route_or_report_according_to_the_saving_release(
+    def test_single_issue_deliveries_route_or_report_an_ended_unreadable_run(
         self,
     ):
         log = self.fake_release()
@@ -10093,13 +10092,19 @@ if args[0] == "accept":
             ("issues", self.ready, "start"),
             ("issue_comment", self.stop, "wake"),
             ("issue_comment", self.answer, "wake"),
+            ("issue_comment", comment("foreman escape", number=self.old), "escape"),
         ]
         for event, payload, command in cases:
             for commit, help_exit in ((self.SAVING, 0), (self.SAVING, 1), ("", 0)):
                 with self.subTest(
                     command=command, payload=payload, commit=commit, help_exit=help_exit
                 ):
-                    self.save_release(commit)
+                    self.save_release(
+                        commit,
+                        stop="merged",
+                        halt=None,
+                        merge=MergeState(status="merged"),
+                    )
                     before = self.checkpoint.read_bytes()
                     writes = len(self.github.status_writes)
                     log.write_text("")
@@ -10163,6 +10168,46 @@ if args[0] == "accept":
                             )
                     self.assertEqual(self.checkpoint.read_bytes(), before)
         self.assertEqual(started, [])
+
+    def test_repository_deliveries_forward_only_open_unreadable_runs_in_merge(self):
+        log = self.fake_release()
+        repo = "Example/Engine"
+        merge = MergeState()
+        cases = [
+            ("merged", None, MergeState(status="merged"), False),
+            ("none", None, merge, False),
+            ("criterion_unverified", "criterion_unverified", None, False),
+            (None, None, None, False),
+            (None, None, merge, True),
+            ("merge_pending", None, merge, True),
+            ("merge_held", "merge_held", merge, True),
+        ]
+        deliveries = [
+            ("check_suite", check_delivery()),
+            ("pull_request", pull_delivery(NumberedGitHub.number(8))),
+        ]
+        local_wake = ["wake", "--repo", repo, "--issue", "8"]
+        saving_wake = ["wake", "--repo", repo, "--issue", str(self.old)]
+        for stop, halt, saved_merge, forwards in cases:
+            self.save_release(self.SAVING, stop=stop, halt=halt, merge=saved_merge)
+            post, started = self.receiver()
+            reply = f"wake {repo}#8" + (", forwarding 1" if forwards else "")
+            for event, payload in deliveries:
+                with self.subTest(event=event, stop=stop, halt=halt, merge=saved_merge):
+                    log.write_text("")
+                    started.clear()
+                    self.assertEqual(post(event, payload), (202, reply))
+                    self.assertEqual(started, [local_wake])
+                    self.assertEqual(
+                        [json.loads(line)[1] for line in log.read_text().splitlines()],
+                        [["--help"], saving_wake] if forwards else [],
+                    )
+            with self.subTest(stop=stop, halt=halt, merge=saved_merge):
+                runs = CheckpointRuns(self.checkpoint)
+                runs.in_merge(repo)
+                self.assertEqual(
+                    runs.unreadable_in(repo), [self.old] if forwards else []
+                )
 
     def test_merge_and_check_wake_an_unreadable_run_or_log_and_continue(self):
         log = self.fake_release()
@@ -10300,7 +10345,7 @@ if args[0] == "accept":
         )
         self.save_release(
             self.SAVING,
-            stop="merged",
+            stop="merge_pending",
             halt=None,
             released=["Example/Engine#99", "Example/Other#14"],
             merge=MergeState(

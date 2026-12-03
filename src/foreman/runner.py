@@ -697,9 +697,9 @@ def runs_in_merge(
     A run is in merge when merge is its saved stage. The checkpointer lists no threads, so its table names the saved runs and
     each one's latest record, the largest checkpoint_id, as the library takes it. A run in settled whose latest record is the
     one read before is not read again; every other run is read, and settled keeps what was found for those with no step left.
-    A run saved under a schema this release cannot read is, for this release, in no stage: nothing but its schema_version is
-    read, and settled keeps it like a run with no step left. So does a thread that holds no run yet (_run_record), until its
-    run saves its next record."""
+    For an unreadable run, the scan uses the saved stop, halt, and merge channels to decide whether to forward it.
+    Repository-wide merge and check deliveries skip unreadable runs that ended or never reached merge. Settled also
+    keeps a thread that holds no run yet (_run_record) until its run saves another record."""
     if not checkpoint.exists():
         return []
     prefix, found = "" if repo is None else f"{repo.lower()}#", list[MergeRun]()
@@ -728,8 +728,20 @@ def runs_in_merge(
                 if record is None:
                     settled[thread] = (newest, None)
                     continue
-                if not readable(record.checkpoint["channel_values"]):
-                    settled[thread] = (newest, UnreadableRun(thread))
+                values = record.checkpoint["channel_values"]
+                if not readable(values):
+                    stop = values.get("stop")
+                    ended = (
+                        stop is not None
+                        and stop not in PAUSES
+                        and values.get("halt") is None
+                    )
+                    recorded = (
+                        None
+                        if values.get("merge") is None or ended
+                        else UnreadableRun(thread)
+                    )
+                    settled[thread] = (newest, recorded)
                     continue
                 graph = graph or shape(saver)
                 saved = graph.get_state(config)
