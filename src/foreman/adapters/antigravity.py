@@ -485,6 +485,11 @@ def _build_seatbelt_profile(
     sections = [
         "(version 1)",
         "(allow default)",
+        # Keep OAuth refresh on the staged token file without a Keychain dialog.
+        *(
+            f"(deny process-exec (literal {_sbpl_quote(path)}))"
+            for path in _both((Path("/usr/bin/security"),))
+        ),
         block(
             "deny file-read* file-write*",
             [f"(subpath {_sbpl_quote(root)})" for root in DENIED_ROOTS],
