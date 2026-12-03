@@ -35,8 +35,8 @@ secrets: []
 mutation:
   command: runuser -u foreman-check -- .venv/bin/python .foreman/mutate.py
   sample_cap: 1
-# A merge to main is delivery. The coordinator cuts delivery-N release tags separately.
+# Studio self-deploys and records a production receipt after release smoke passes.
 production_check:
-  command: python3 .foreman/production-check.py "$1"
+  command: python3 .foreman/studio-production-check.py "$1"
   not_deployed_exit: 3
   timeout_seconds: 60
