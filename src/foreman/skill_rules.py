@@ -5,10 +5,10 @@ import os
 import re
 import subprocess
 import tarfile
-import time
 from collections.abc import Callable, Mapping, Sequence
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
+from time import sleep
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -148,7 +148,7 @@ def _fetch_skill_pin(mirror: Path, pin: SkillPin) -> None:
             _clear_fetch_locks(mirror, pin.commit)
             if delay is None:
                 raise
-        time.sleep(delay)
+        sleep(delay)
 
 
 def _archive_cached_pin(pin: SkillPin, archive: Path) -> None:

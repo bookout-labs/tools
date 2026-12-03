@@ -347,7 +347,7 @@ class SkillRepoCacheTest(unittest.TestCase):
 
         with (
             patch("foreman.skill_rules.git", side_effect=fetch_with_rate_limit),
-            patch("time.sleep") as backoff,
+            patch("foreman.skill_rules.sleep") as backoff,
         ):
             self.assert_exported(self.export("retried"))
         self.assertTrue(rejected)
@@ -366,7 +366,7 @@ class SkillRepoCacheTest(unittest.TestCase):
 
         with (
             patch("foreman.skill_rules.git", side_effect=fetch_with_timeout),
-            patch("time.sleep") as backoff,
+            patch("foreman.skill_rules.sleep") as backoff,
         ):
             self.assert_exported(self.export("timeout-retried"))
         self.assertTrue(timed_out)
@@ -388,7 +388,7 @@ class SkillRepoCacheTest(unittest.TestCase):
 
         with (
             patch("foreman.skill_rules.git", side_effect=fail_fetch) as commands,
-            patch("time.sleep") as backoff,
+            patch("foreman.skill_rules.sleep") as backoff,
             self.assertRaises(SkillMissing) as stopped,
         ):
             self.export("disconnected")
