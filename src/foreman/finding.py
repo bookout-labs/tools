@@ -13,6 +13,7 @@ Cost = Literal[
     "wrong merge", "lost work", "halted run", "wasted spend", "misleading text"
 ]
 Disposition = Literal["blocking", "note"]
+CHECK_EVIDENCE = "check_evidence"
 PR_EXPLANATION = "pr-explanation"
 GLOSSARY_NAMING = "glossary-naming"
 
@@ -103,9 +104,13 @@ def weighing_prompt(findings: list[dict[str, object]]) -> str:
 _FINDINGS = TypeAdapter(list[dict[str, object]])
 
 
-def reported_findings(stage: str, output: dict[str, object]) -> list[dict[str, object]]:
+def findings_to_weigh(stage: str, output: dict[str, object]) -> list[dict[str, object]]:
     return (
-        _FINDINGS.validate_python(output["findings"], strict=True)
+        [
+            finding
+            for finding in _FINDINGS.validate_python(output["findings"], strict=True)
+            if finding.get("kind") != CHECK_EVIDENCE
+        ]
         if stage in ("review", "spec_check")
         else []
     )
@@ -120,13 +125,15 @@ def apply_weights(
         raise InvalidOutput(
             f"Invalid finding weights: {exc.errors(include_input=False)[0]['msg']}"
         ) from exc
-    findings = reported_findings(stage, original)
-    if len(weighed.weights) != len(findings):
+    if len(weighed.weights) != len(findings_to_weigh(stage, original)):
         raise InvalidOutput("Return one weight per finding.")
+    weights = iter(weighed.weights)
     return {
         **original,
         "findings": [
-            {**finding, "weight": weight}
-            for finding, weight in zip(findings, weighed.weights, strict=True)
+            finding
+            if finding.get("kind") == CHECK_EVIDENCE
+            else {**finding, "weight": next(weights)}
+            for finding in _FINDINGS.validate_python(original["findings"], strict=True)
         ],
     }

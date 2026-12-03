@@ -16,7 +16,7 @@ from foreman.check_output import canonical_test_id
 from foreman.config import Config, ModelSpec, contributors_for, family, order_for
 from foreman.contract import CONTRACT_PATH, parse_contract, protected
 from foreman.contracts import InvalidOutput
-from foreman.finding import PR_EXPLANATION
+from foreman.finding import CHECK_EVIDENCE, PR_EXPLANATION
 from foreman.github import (
     Forge,
     PublishedPullRequest,
@@ -729,11 +729,26 @@ def implementation_projection(
 ) -> tuple[Mapping[str, object], ReviewContext | None]:
     from foreman.lane_workspace import LaneWorkspace
 
+    review = state["review"]
+    rounds: list[dict[str, object]] = []
+    for report in review.review_findings:
+        if is_list(findings := report.get("findings")):
+            report = {
+                **report,
+                "findings": [
+                    finding
+                    for finding in findings
+                    if not is_dict(finding) or finding.get("kind") != CHECK_EVIDENCE
+                ],
+            }
+        rounds.append(report)
     plan = only(state["plan"], active(workspace, state))
     projected: dict[str, object] = {
         **state,
         "plan": PromptPlan.model_validate(plan, from_attributes=True),
-        "review": PromptReview.model_validate(state["review"], from_attributes=True),
+        "review": PromptReview.model_validate(review, from_attributes=True).model_copy(
+            update={"review_findings": rounds}
+        ),
     }
     if isinstance(workspace, LaneWorkspace):
         projected["run"] = state["run"].model_copy(

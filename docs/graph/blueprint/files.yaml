@@ -225,42 +225,7 @@ docs/graph/blueprint/prompts/review.md:
       it a fix or a patch? Does it remove the cause, or add a guard, retry, wrapper
       or flag the plan did
 
-      not name, duplicate existing code or ignore the repository''s pattern?
-
-      Give each finding a location, impact, evidence and weight. State the concrete
-      path, how often it
-
-      occurs, and what goes wrong. For pass (a) or (b), supply a demonstration that
-      fails at the head
-
-      when available. Give a command, or a test file''s path and content that Foreman
-      writes and runs.
-
-      For pass (c), cite the file:line of the existing code the change duplicates
-      or works around.
-
-      If a new test mocks a boundary named in the plan''s assumptions, cite the mock''s
-      file:line and
-
-      the assumption in pass (b). Honor applicable settled rulings by ID, including
-      choices in the admitted issue and rulings
-
-      inherited from the parent. A change that violates a settled requirement still
-      needs a finding.
-
-      Verify evidence is
-
-      context. In pass (b), rule on each mutation the builder named as equivalent.
-      If the mutation can
-
-      change behavior, report a finding that names it and the input it changes. Foreman''s
-
-      mutation run is its demonstration. Return a question about unresolved
-
-      intent that changes the verdict for the coordinator or personal agent to relay.
-      Foreman runs the
-
-      demonstrations, posts the report and routes.'
+      not name, duplicate existing code or ignore the repository''s pattern?'
   repository: bookout-labs/tools
   revision: target
   url: prompts/review.md
@@ -747,7 +712,8 @@ src/foreman/skills/review-quality.md:
   kind: skill
   description: Review quality
   summary:
-    Method steps: Cite evidence and weigh findings. (whole file)
+    Method steps: Name the checks behind accepted promises and weigh findings. (whole
+      file)
   repository: bookout-labs/tools
   revision: b96293d6e6403e854097cb8c2c3d94afe747e286
   url: https://github.com/bookout-labs/tools/blob/b96293d6e6403e854097cb8c2c3d94afe747e286/src/foreman/skills/review-quality.md

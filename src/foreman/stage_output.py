@@ -48,6 +48,7 @@ SliceKind = Literal["feature", "protected"]
 # A stored slice's kind. Only merge.revert files a revert, so the spec worker's schema never emits one.
 StoredKind = Literal["feature", "protected", "revert"]
 FindingKind = Literal["correctness", "security", "scope", "other"]
+ReviewFindingKind = Literal[FindingKind, "check_evidence"]
 # Review's three fixed questions, each answered in its own fresh session (item 17).
 ReviewPass = Literal["a", "b", "c"]
 
@@ -156,7 +157,7 @@ class DemonstrationRecord(TypedDict):
 @with_config(ConfigDict(extra="forbid"))
 class FindingRecord(TypedDict):
     id: str
-    kind: FindingKind
+    kind: ReviewFindingKind
     location: CitationRecord
     demonstration: DemonstrationRecord | None
     cites: CitationRecord | None
@@ -1247,7 +1248,7 @@ class Finding(RecordContract[FindingRecord]):
         return TypeAdapter(FindingRecord)
 
     id: TrimmedText
-    kind: FindingKind
+    kind: ReviewFindingKind
     ruling_id: str | None = Field(
         description="Give the applicable settled ruling ID, or null."
     )
@@ -1277,6 +1278,8 @@ class Finding(RecordContract[FindingRecord]):
 
     @property
     def blocking(self) -> bool:
+        if self.kind == "check_evidence":
+            return False
         if self.ruling_id is not None or not blocks(self.weight):
             return False
         if self.review_pass == "c":
