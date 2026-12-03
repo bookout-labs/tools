@@ -7,7 +7,7 @@ from foreman.smoke import SMOKE_TARGETS
 from foreman.studio.host import handoff
 from foreman.studio.journal import Envelope, Journal
 
-SMOKE_DRAIN_TIMEOUT = 5
+SMOKE_DRAIN_TIMEOUT = 60
 SWITCH_DRAIN_TIMEOUT = 1800
 
 

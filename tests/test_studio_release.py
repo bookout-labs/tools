@@ -31,7 +31,7 @@ from foreman.state import CheckpointVersionError
 from foreman.studio import PORT, PRODUCTION_PORT, TOOLS
 from foreman.studio.controller import Controller
 from foreman.studio.host import ACTIVE_PORT, CANDIDATE_PORT, Health, Host, Worker
-from foreman.studio.intake import Intake
+from foreman.studio.intake import SMOKE_DRAIN_TIMEOUT, Intake
 from foreman.studio.journal import Deployment, Envelope, Journal
 from foreman.studio.publish import Batch, Publisher, TagConflict
 from foreman.studio.server import listener, wakes_release
@@ -411,6 +411,7 @@ class ControllerTest(unittest.TestCase):
             candidate if port == CANDIDATE_PORT else self.start_worker(sha, port)
         )
         self.smoke.side_effect = run_smoke
+        self.assertGreaterEqual(SMOKE_DRAIN_TIMEOUT, 60)
         with patch("foreman.studio.intake.SMOKE_DRAIN_TIMEOUT", 0):
             self.controller.update()
 
