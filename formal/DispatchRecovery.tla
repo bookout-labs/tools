@@ -2,9 +2,9 @@
 (***************************************************************************)
 (* One stage call through src/foreman/dispatch.py, with the attempt        *)
 (* journal of src/foreman/worker.py (AttemptJournal). Foreman may crash    *)
-(* between any two steps. A crash loses the process and keeps two stores:  *)
+(* between any two steps. A crash loses the process and keeps the following:  *)
 (* the LangGraph checkpoint (committed once per node, durability "sync")   *)
-(* and the journal (committed by each journal call).                       *)
+(* the journal (committed by each journal call), and the CLI answer file. *)
 (*                                                                         *)
 (* Promise: a paid worker call is launched at most once per reservation,   *)
 (* and every launched call is charged exactly once in the checkpoint. An   *)
@@ -22,9 +22,19 @@ Ids == 1..(Models + 1 + MaxCrashes)
 
 NoId == 0
 
+NoAnswer == 0
+Ran == 10
+Invalid == 11
+Quota == 12
+Failed == 13
+Cap == 14
+Interrupted == 15
+Outcomes == {Ran, Invalid, Quota, Failed, Cap}
+
 VARIABLES
-    journal,    \* worker_attempt row per id: "none", "reserved" (NULL), "sent" (X''), "finished" (result)
-    result,     \* the WorkerResult kind stored by finish(): "none", "ran", "invalid", "quota"
+    journal,    \* worker_attempt row: absent, NULL, X'', a WorkerResult, or JSON null
+    result,     \* the outcome stored by finish(), or interrupted for JSON null
+    answer,     \* a whole recoverable CLI answer, or none
     launched,   \* worker calls made for each id (the paid effect)
     node,       \* checkpoint: next dispatch node, "reserve", "reconcile" or "done"
     reservation,\* checkpoint: state["reservation"] id, or NoId
@@ -36,11 +46,12 @@ VARIABLES
     skillsExported, \* process: DispatchRun.worker_plan has been cached
     crashes
 
-vars == <<journal, result, launched, node, reservation, index, charges, repaired, pc, local, skillsExported, crashes>>
+vars == <<journal, result, answer, launched, node, reservation, index, charges, repaired, pc, local, skillsExported, crashes>>
 
 Init ==
     /\ journal = [i \in Ids |-> "none"]
-    /\ result = [i \in Ids |-> "none"]
+    /\ result = [i \in Ids |-> NoAnswer]
+    /\ answer = [i \in Ids |-> NoAnswer]
     /\ launched = [i \in Ids |-> 0]
     /\ node = "reserve"
     /\ reservation = NoId
@@ -57,20 +68,20 @@ ReserveExport ==
     /\ pc = "reserve.export"
     /\ pc' = "reserve.insert"
     /\ skillsExported' = TRUE
-    /\ UNCHANGED <<journal, result, launched, node, reservation, index, charges, repaired, local, crashes>>
+    /\ UNCHANGED <<journal, result, answer, launched, node, reservation, index, charges, repaired, local, crashes>>
 
 (* An unavailable pin halts before insert or send. *)
 SkillMissing ==
     /\ pc \in {"reserve.export", "launch.check"}
     /\ ~skillsExported
     /\ pc' = "skill_missing"
-    /\ UNCHANGED <<journal, result, launched, node, reservation, index, charges, repaired, local, skillsExported, crashes>>
+    /\ UNCHANGED <<journal, result, answer, launched, node, reservation, index, charges, repaired, local, skillsExported, crashes>>
 
 (* On Ready, reserve() skips the export and insert if it has a saved reservation. *)
 Ready ==
     /\ pc = "skill_missing"
     /\ pc' = IF reservation = NoId THEN "reserve.export" ELSE "reconcile.read"
-    /\ UNCHANGED <<journal, result, launched, node, reservation, index, charges, repaired, local, skillsExported, crashes>>
+    /\ UNCHANGED <<journal, result, answer, launched, node, reservation, index, charges, repaired, local, skillsExported, crashes>>
 
 (* reserve(): journal.reserve(identity) runs before the node returns. *)
 ReserveInsert ==
@@ -80,7 +91,7 @@ ReserveInsert ==
         /\ journal' = [journal EXCEPT ![i] = "reserved"]
         /\ local' = i
     /\ pc' = "reserve.commit"
-    /\ UNCHANGED <<result, launched, node, reservation, index, charges, repaired, skillsExported, crashes>>
+    /\ UNCHANGED <<result, answer, launched, node, reservation, index, charges, repaired, skillsExported, crashes>>
 
 (* The reserve node's update is checkpointed with the reservation. *)
 ReserveCommit ==
@@ -89,11 +100,10 @@ ReserveCommit ==
     /\ reservation' = local
     /\ pc' = "reconcile.read"
     /\ local' = NoId
-    /\ UNCHANGED <<journal, result, launched, index, charges, repaired, skillsExported, crashes>>
+    /\ UNCHANGED <<journal, result, answer, launched, index, charges, repaired, skillsExported, crashes>>
 
-(* reconcile(): journal.read(). NULL means reserved and never sent, so launch.     *)
-(* X'' means sent with no result: charge it as interrupted, never relaunch.        *)
-(* A stored result is charged from the evidence, never relaunched.                 *)
+(* Reconcile reads the journal before opening a file. The issue lock guarantees that
+   a child which survived the crash has stopped writing. *)
 ReconcileRead ==
     /\ pc = "reconcile.read"
     /\ LET i == reservation IN
@@ -101,12 +111,18 @@ ReconcileRead ==
            /\ pc' = "launch.check"
            /\ local' = NoId
         \/ /\ journal[i] = "sent"
-           /\ pc' = "reconcile.charge"
-           /\ local' = "interrupted"
-        \/ /\ journal[i] = "finished"
-           /\ pc' = "reconcile.charge"
+           /\ pc' = "reconcile.answer"
+           /\ local' = NoId
+        \/ /\ journal[i] \in {"finished", "unresolved"}
+           /\ pc' = "reconcile.cleanup"
            /\ local' = result[i]
-    /\ UNCHANGED <<journal, result, launched, node, reservation, index, charges, repaired, skillsExported, crashes>>
+    /\ UNCHANGED <<journal, result, answer, launched, node, reservation, index, charges, repaired, skillsExported, crashes>>
+
+ReconcileAnswer ==
+    /\ pc = "reconcile.answer"
+    /\ local' = IF answer[reservation] = NoAnswer THEN Interrupted ELSE answer[reservation]
+    /\ pc' = "recover.finish"
+    /\ UNCHANGED <<journal, result, answer, launched, node, reservation, index, charges, repaired, skillsExported, crashes>>
 
 (* launch(): a moved plan or a changed worktree halts before send, uncharged. *)
 LaunchCheck ==
@@ -118,7 +134,7 @@ LaunchCheck ==
           /\ node' = "done"
           /\ reservation' = NoId
           /\ UNCHANGED skillsExported
-    /\ UNCHANGED <<journal, result, launched, index, charges, repaired, local, crashes>>
+    /\ UNCHANGED <<journal, result, answer, launched, index, charges, repaired, local, crashes>>
 
 (* journal.send(): UPDATE ... SET evidence = X'' WHERE id = ? AND evidence IS NULL. *)
 (* Any other row raises, which ends the process like a crash.                       *)
@@ -127,23 +143,36 @@ LaunchSend ==
     /\ journal[reservation] = "reserved"
     /\ journal' = [journal EXCEPT ![reservation] = "sent"]
     /\ pc' = "launch.call"
-    /\ UNCHANGED <<result, launched, node, reservation, index, charges, repaired, local, skillsExported, crashes>>
+    /\ UNCHANGED <<result, answer, launched, node, reservation, index, charges, repaired, local, skillsExported, crashes>>
 
-(* self.handler(...): the paid worker call. It returns a valid or invalid answer, or quota-stops. *)
+(* self.handler(...): model the paid effect and the answer the CLI can leave when
+   the lock becomes available. A killed CLI and an adapter without capture both
+   leave no recoverable answer. *)
 LaunchCall ==
     /\ pc = "launch.call"
     /\ launched' = [launched EXCEPT ![reservation] = @ + 1]
-    /\ \E kind \in {"ran", "invalid", "quota"} : local' = kind
+    /\ \E kind \in Outcomes :
+        /\ local' = kind
+        /\ answer' \in { [answer EXCEPT ![reservation] = kind], answer }
+                       \cup (IF kind = Failed THEN {[answer EXCEPT ![reservation] = Ran]} ELSE {})
     /\ pc' = "launch.finish"
     /\ UNCHANGED <<journal, result, node, reservation, index, charges, repaired, skillsExported, crashes>>
 
 (* journal.finish(): the result is stored before reconcile charges it. *)
 LaunchFinish ==
-    /\ pc = "launch.finish"
-    /\ journal' = [journal EXCEPT ![reservation] = "finished"]
+    /\ pc \in {"launch.finish", "recover.finish"}
+    /\ journal' = [journal EXCEPT ![reservation] =
+        IF local = Interrupted THEN "unresolved" ELSE "finished"]
     /\ result' = [result EXCEPT ![reservation] = local]
+    /\ pc' = IF pc = "recover.finish" THEN "recover.cleanup" ELSE "reconcile.cleanup"
+    /\ UNCHANGED <<answer, launched, node, reservation, index, charges, repaired, local, skillsExported, crashes>>
+
+(* File removal follows the durable result or no-result disposition. *)
+ReconcileCleanup ==
+    /\ pc \in {"reconcile.cleanup", "recover.cleanup"}
+    /\ answer' = [answer EXCEPT ![reservation] = NoAnswer]
     /\ pc' = "reconcile.charge"
-    /\ UNCHANGED <<launched, node, reservation, index, charges, repaired, local, skillsExported, crashes>>
+    /\ UNCHANGED <<journal, result, launched, node, reservation, index, charges, repaired, local, skillsExported, crashes>>
 
 (* reconcile() returns attempts [record] with reservation None in one checkpointed update. *)
 (* A quota outcome with models left falls back to reserve with index + 1. The first      *)
@@ -154,12 +183,12 @@ ReconcileCharge ==
     /\ charges' = [charges EXCEPT ![reservation] = @ + 1]
     /\ reservation' = NoId
     /\ local' = NoId
-    /\ CASE local = "quota" /\ index + 1 < Models ->
+    /\ CASE local = Quota /\ index + 1 < Models ->
              /\ node' = "reserve"
              /\ index' = index + 1
              /\ pc' = "reserve.export"
              /\ UNCHANGED repaired
-          [] local = "invalid" /\ ~repaired ->
+          [] local = Invalid /\ ~repaired ->
              /\ node' = "reserve"
              /\ repaired' = TRUE
              /\ pc' = "reserve.export"
@@ -168,7 +197,7 @@ ReconcileCharge ==
              /\ node' = "done"
              /\ pc' = "done"
              /\ UNCHANGED <<index, repaired>>
-    /\ UNCHANGED <<journal, result, launched, skillsExported, crashes>>
+    /\ UNCHANGED <<journal, result, answer, launched, skillsExported, crashes>>
 
 (* A crash drops the process. The runner resumes at the checkpointed node. *)
 Crash ==
@@ -180,7 +209,7 @@ Crash ==
     /\ pc' = CASE node = "reserve"   -> "reserve.export"
                [] node = "reconcile" -> "reconcile.read"
                [] OTHER              -> "done"
-    /\ UNCHANGED <<journal, result, launched, node, reservation, index, charges, repaired>>
+    /\ UNCHANGED <<journal, result, answer, launched, node, reservation, index, charges, repaired>>
 
 Done ==
     /\ pc = "done"
@@ -188,8 +217,8 @@ Done ==
 
 Next ==
     \/ ReserveExport \/ SkillMissing \/ Ready
-    \/ ReserveInsert \/ ReserveCommit \/ ReconcileRead \/ LaunchCheck
-    \/ LaunchSend \/ LaunchCall \/ LaunchFinish \/ ReconcileCharge
+    \/ ReserveInsert \/ ReserveCommit \/ ReconcileRead \/ ReconcileAnswer \/ LaunchCheck
+    \/ LaunchSend \/ LaunchCall \/ LaunchFinish \/ ReconcileCleanup \/ ReconcileCharge
     \/ Crash \/ Done
 
 (* Termination assumes Ready is added and the pin eventually becomes available. *)
@@ -200,7 +229,8 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Next /\ ~Crash)
 (* Properties *)
 
 TypeOK ==
-    /\ journal \in [Ids -> {"none", "reserved", "sent", "finished"}]
+    /\ journal \in [Ids -> {"none", "reserved", "sent", "finished", "unresolved"}]
+    /\ answer \in [Ids -> Outcomes \cup {NoAnswer}]
     /\ launched \in [Ids -> 0..2]
     /\ node \in {"reserve", "reconcile", "done"}
     /\ reservation \in (IF node = "reconcile" THEN Ids ELSE {NoId})
@@ -218,7 +248,17 @@ LaunchedIsCharged == pc = "done" => \A i \in Ids : launched[i] = 1 => charges[i]
 ChargedAtMostOnce == \A i \in Ids : charges[i] <= 1
 
 (* Only a launched or possibly launched call is charged: never a reservation that was not sent. *)
-ChargedWasSent == \A i \in Ids : charges[i] > 0 => journal[i] \in {"sent", "finished"}
+ChargedWasSent == \A i \in Ids : charges[i] > 0 => journal[i] \in {"finished", "unresolved"}
+
+(* Recovery journals a whole answer before discarding it. A normal return can
+   instead journal a failure even with a success envelope, using its exit status. *)
+WholeAnswerIsJournaled ==
+    pc = "recover.cleanup" /\ answer[reservation] # NoAnswer =>
+        journal[reservation] = "finished" /\ result[reservation] = answer[reservation]
+
+(* A stored receipt wins even if the remaining answer file differs. *)
+ChargeUsesJournal ==
+    pc = "reconcile.charge" => local = result[reservation]
 
 (* Halting and waking preserve the exact reservation (including NoId) and its effects. *)
 SkillHaltPreservesAttempt ==

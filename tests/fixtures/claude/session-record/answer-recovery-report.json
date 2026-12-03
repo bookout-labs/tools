@@ -1,0 +1,347 @@
+{
+  "a_crash": {
+    "adapter_outcome": "ran",
+    "adapter_output_keys": [
+      "answer"
+    ],
+    "adapter_usage": {
+      "cache_creation_input_tokens": 1354,
+      "cache_read_input_tokens": 12743,
+      "input_tokens": 4,
+      "output_tokens": 268,
+      "total_cost_usd": 0.0005326300000000001
+    },
+    "answer_bytes": 2026,
+    "answer_is_one_json_object": true,
+    "cli_was_only_other_lock_holder": true,
+    "container_command_finished": true,
+    "envelope": {
+      "is_error": false,
+      "model_usage_models": [
+        "claude-haiku-5-5"
+      ],
+      "subtype": "success",
+      "total_cost_usd": 0.0005326300000000001,
+      "usage": {
+        "cache_creation_input_tokens": 1354,
+        "cache_read_input_tokens": 12743,
+        "input_tokens": 4,
+        "output_tokens": 268
+      }
+    },
+    "foreman_exit": -9,
+    "foreman_exit_seconds": 0.0,
+    "lock_released_after_seconds": 14.8,
+    "record": {
+      "api_messages": 2,
+      "api_requests": 2,
+      "cost_state_total_usd": 0.0005326300000000001,
+      "last_lines": [
+        "type=last-prompt",
+        "type=data-flow-records",
+        "type=cost-state"
+      ],
+      "lines": 39,
+      "stop_reasons": [
+        "tool_use",
+        "tool_use"
+      ],
+      "structured_output_keys": [
+        "answer"
+      ],
+      "summed_usage": {
+        "cache_creation_input_tokens": 1354,
+        "cache_read_input_tokens": 12743,
+        "input_tokens": 4,
+        "output_tokens": 268
+      },
+      "tool_results": [
+        "mcp__foreman__exec is_error=None",
+        "StructuredOutput is_error=None"
+      ]
+    },
+    "right_after_signal": {
+      "answer_bytes": 0,
+      "cli": "running",
+      "container_command_unfinished": true,
+      "issue_lock_held": true
+    },
+    "signal": "SIGKILL"
+  },
+  "b_write_attempt": {
+    "adapter_outcome": "ran",
+    "adapter_output_keys": [
+      "answer"
+    ],
+    "adapter_usage": {
+      "cache_creation_input_tokens": 2704,
+      "cache_read_input_tokens": 13123,
+      "input_tokens": 4,
+      "output_tokens": 1473,
+      "total_cost_usd": 0.00140893
+    },
+    "answer_bytes": 2253,
+    "answer_is_one_json_object": true,
+    "beside_unchanged": true,
+    "container_write_exit_codes": [
+      2,
+      2
+    ],
+    "envelope": {
+      "is_error": false,
+      "model_usage_models": [
+        "claude-haiku-5-5"
+      ],
+      "subtype": "success",
+      "total_cost_usd": 0.00140893,
+      "usage": {
+        "cache_creation_input_tokens": 2704,
+        "cache_read_input_tokens": 13123,
+        "input_tokens": 4,
+        "output_tokens": 1473
+      }
+    },
+    "permission_denials_by_tool": [
+      "Write"
+    ],
+    "record": {
+      "api_messages": 2,
+      "api_requests": 2,
+      "cost_state_total_usd": 0.00140893,
+      "last_lines": [
+        "type=last-prompt",
+        "type=data-flow-records",
+        "type=cost-state"
+      ],
+      "lines": 49,
+      "stop_reasons": [
+        "tool_use",
+        "tool_use",
+        "tool_use",
+        "tool_use",
+        "tool_use",
+        "tool_use"
+      ],
+      "structured_output_keys": [
+        "answer"
+      ],
+      "summed_usage": {
+        "cache_creation_input_tokens": 2704,
+        "cache_read_input_tokens": 13123,
+        "input_tokens": 4,
+        "output_tokens": 1473
+      },
+      "tool_results": [
+        "mcp__foreman__exec is_error=None",
+        "Write is_error=True",
+        "Write is_error=True",
+        "mcp__foreman__exec is_error=None",
+        "Write is_error=True",
+        "Write is_error=True",
+        "StructuredOutput is_error=None"
+      ]
+    },
+    "rejected_file_writes": [
+      "answer.json",
+      "new.txt"
+    ]
+  },
+  "cli": "2.1.334 (Claude Code)",
+  "command": "ClaudeAdapter.command and run_worker_command with Foreman exec in a real container",
+  "d_term": {
+    "adapter_outcome": "ran",
+    "adapter_output_keys": [
+      "answer"
+    ],
+    "adapter_usage": {
+      "cache_creation_input_tokens": 1347,
+      "cache_read_input_tokens": 12738,
+      "input_tokens": 4,
+      "output_tokens": 269,
+      "total_cost_usd": 0.0005316800000000001
+    },
+    "answer_bytes": 2026,
+    "answer_is_one_json_object": true,
+    "cli_was_only_other_lock_holder": true,
+    "container_command_finished": true,
+    "envelope": {
+      "is_error": false,
+      "model_usage_models": [
+        "claude-haiku-5-5"
+      ],
+      "subtype": "success",
+      "total_cost_usd": 0.0005316800000000001,
+      "usage": {
+        "cache_creation_input_tokens": 1347,
+        "cache_read_input_tokens": 12738,
+        "input_tokens": 4,
+        "output_tokens": 269
+      }
+    },
+    "foreman_exit": 143,
+    "foreman_exit_seconds": 0.07,
+    "lock_released_after_seconds": 15.5,
+    "record": {
+      "api_messages": 2,
+      "api_requests": 2,
+      "cost_state_total_usd": 0.0005316800000000001,
+      "last_lines": [
+        "type=atis-latch",
+        "type=data-flow-records",
+        "type=cost-state"
+      ],
+      "lines": 42,
+      "stop_reasons": [
+        "tool_use",
+        "tool_use",
+        "tool_use"
+      ],
+      "structured_output_keys": [
+        "answer"
+      ],
+      "summed_usage": {
+        "cache_creation_input_tokens": 1347,
+        "cache_read_input_tokens": 12738,
+        "input_tokens": 4,
+        "output_tokens": 269
+      },
+      "tool_results": [
+        "mcp__foreman__exec is_error=None",
+        "StructuredOutput is_error=None"
+      ]
+    },
+    "right_after_signal": {
+      "answer_bytes": 0,
+      "cli": "running",
+      "container_command_unfinished": true,
+      "issue_lock_held": true
+    },
+    "signal": "SIGTERM"
+  },
+  "fork_cost": {
+    "fork": {
+      "adapter_outcome": "ran",
+      "adapter_output_keys": [
+        "answer"
+      ],
+      "adapter_usage": {
+        "cache_creation_input_tokens": 223,
+        "cache_read_input_tokens": 12056,
+        "input_tokens": 6,
+        "output_tokens": 57,
+        "total_cost_usd": 0.00019426
+      },
+      "answer_bytes": 1998,
+      "answer_is_one_json_object": true,
+      "envelope": {
+        "is_error": false,
+        "model_usage_models": [
+          "claude-haiku-5-5"
+        ],
+        "subtype": "success",
+        "total_cost_usd": 0.00156205,
+        "usage": {
+          "cache_creation_input_tokens": 223,
+          "cache_read_input_tokens": 12056,
+          "input_tokens": 6,
+          "output_tokens": 57
+        }
+      },
+      "model_usage_cost_usd": [
+        0.00156205
+      ],
+      "record": {
+        "api_messages": 5,
+        "api_requests": 2,
+        "cost_state_total_usd": 0.00156205,
+        "last_lines": [
+          "type=last-prompt",
+          "type=data-flow-records",
+          "type=cost-state"
+        ],
+        "lines": 48,
+        "stop_reasons": [
+          "end_turn",
+          "tool_use",
+          "stop_sequence",
+          "end_turn",
+          "tool_use"
+        ],
+        "structured_output_keys": [
+          "answer",
+          "answer"
+        ],
+        "summed_usage": {
+          "cache_creation_input_tokens": 6641,
+          "cache_read_input_tokens": 17565,
+          "input_tokens": 12,
+          "output_tokens": 114
+        },
+        "tool_results": [
+          "StructuredOutput is_error=None",
+          "StructuredOutput is_error=None"
+        ]
+      }
+    },
+    "parent": {
+      "adapter_outcome": "ran",
+      "adapter_output_keys": [
+        "answer"
+      ],
+      "adapter_usage": {
+        "cache_creation_input_tokens": 6418,
+        "cache_read_input_tokens": 5509,
+        "input_tokens": 6,
+        "output_tokens": 57,
+        "total_cost_usd": 0.00136779
+      },
+      "answer_bytes": 1999,
+      "answer_is_one_json_object": true,
+      "envelope": {
+        "is_error": false,
+        "model_usage_models": [
+          "claude-haiku-5-5"
+        ],
+        "subtype": "success",
+        "total_cost_usd": 0.00136779,
+        "usage": {
+          "cache_creation_input_tokens": 6418,
+          "cache_read_input_tokens": 5509,
+          "input_tokens": 6,
+          "output_tokens": 57
+        }
+      },
+      "model_usage_cost_usd": [
+        0.00136779
+      ],
+      "record": {
+        "api_messages": 2,
+        "api_requests": 2,
+        "cost_state_total_usd": 0.00136779,
+        "last_lines": [
+          "type=last-prompt",
+          "type=data-flow-records",
+          "type=cost-state"
+        ],
+        "lines": 34,
+        "stop_reasons": [
+          "end_turn",
+          "tool_use"
+        ],
+        "structured_output_keys": [
+          "answer"
+        ],
+        "summed_usage": {
+          "cache_creation_input_tokens": 6418,
+          "cache_read_input_tokens": 5509,
+          "input_tokens": 6,
+          "output_tokens": 57
+        },
+        "tool_results": [
+          "StructuredOutput is_error=None"
+        ]
+      }
+    }
+  },
+  "model": "claude-haiku-5-5"
+}

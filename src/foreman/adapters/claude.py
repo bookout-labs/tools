@@ -150,6 +150,7 @@ def both(paths: tuple[Path, ...]) -> list[str]:
 
 class ClaudeAdapter(NativeAdapter):
     envelope = ClaudeEnvelope
+    recovers_answer = True
     # Claude Code finds its login in the keychain under the user's account name.
     env: ClassVar[Mapping[str, str]] = {
         "CLAUDE_CODE_NO_MODEL_FALLBACK": "1",

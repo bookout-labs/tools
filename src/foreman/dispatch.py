@@ -19,16 +19,20 @@ from foreman._raw import is_dict, is_list
 from foreman.adapters import Outcome, Session
 from foreman.config import ModelDependencyMissing, ModelSpec
 from foreman.contracts import InvalidOutput as InvalidOutput
-from foreman.dispatch_outcome import settle
+from foreman.dispatch_outcome import charge, read_evidence, settle
 from foreman.finding import findings_to_weigh, weighing_prompt
 from foreman.github import ForgeError, ReviewMoved
 from foreman.outcomes import Halt
 from foreman.redaction import redact
 from foreman.skill_rules import SkillMissing
-from foreman.stage_output import Attempt
 from foreman.state import BuilderSession, DeliveryState, StartSettings
 from foreman.usd import BudgetUsd, usd_text
-from foreman.worker import AttemptJournal, WorkerResult, project_worker_state
+from foreman.worker import (
+    AttemptJournal,
+    WorkerFiles,
+    WorkerResult,
+    project_worker_state,
+)
 
 
 class Handler(Protocol):
@@ -137,38 +141,79 @@ class DispatchRun:
         state: DispatchState,
         reservation: stage_output.Reservation,
         model: ModelSpec,
+        plan: stage_output.DispatchPlanRecord | None,
     ) -> stage_output.DispatchPlanRecord:
         """Resume a follow-up or the builder's conversation on its saved checkout (D5)."""
         if (turn := state.get("followup")) and turn["session"]:
             answer = turn["answer"]
-            plan: stage_output.DispatchPlanRecord = {
-                **self.worker_plan,
+            resumed: stage_output.DispatchPlanRecord = {
+                **(self.worker_plan if plan is None else plan),
                 "resume": turn["session"],
             }
             return (
-                {**plan, "repair": answer}
+                {**resumed, "repair": answer}
                 if isinstance(answer, str)
                 else {
-                    **plan,
+                    **resumed,
                     "weigh": weighing_prompt(findings_to_weigh(state["stage"], answer)),
                 }
             )
+        if saved := self.builder_session(state, model.name, reservation["fingerprint"]):
+            if plan is None:
+                plan = self.plan
+                if self.with_skills is not None:
+                    plan = self.with_skills(plan, saved)
+            return {**plan, "resume": saved["session"]}
+        return (self.worker_plan if plan is None else plan).copy()
+
+    def builder_session(
+        self, state: DispatchState, model: str, fingerprint: str
+    ) -> BuilderSession | None:
         if (
             self.edits
-            and turn is None
-            and all(
-                attempt["outcome"] != "interrupted"
-                for attempt in state.get("attempts", [])
-            )
+            and state.get("followup") is None
+            and all(a["outcome"] != "interrupted" for a in state.get("attempts", []))
             and (saved := state["caller"].get("builder_session"))
-            and (saved["model"], saved["fingerprint"])
-            == (model.name, reservation["fingerprint"])
+            and (saved["model"], saved["fingerprint"]) == (model, fingerprint)
         ):
-            plan = self.plan
-            if self.with_skills is not None:
-                plan = self.with_skills(plan, saved)
-            return {**plan, "resume": saved["session"]}
-        return self.worker_plan.copy()
+            return saved
+        return None
+
+    def files(self, reservation: stage_output.Reservation) -> WorkerFiles | None:
+        return (
+            self.journal.files(reservation["id"], self.workspace.scratch)
+            if self.journal
+            else None
+        )
+
+    def invocation(
+        self,
+        state: DispatchState,
+        reservation: stage_output.Reservation,
+        model: ModelSpec,
+        plan: stage_output.DispatchPlanRecord | None = None,
+    ) -> tuple[Mapping[str, object], str]:
+        stage = state["stage"]
+        allowance = reservation["dollar_allowance"]
+        worker_plan: stage_output.DispatchPlanRecord = {
+            **self.resume(state, reservation, model, plan),
+            "budget_usd": allowance if allowance != "0" else None,
+        }
+        worker_state = project_worker_state(
+            stage, {**state["caller"], "dispatch_plan": worker_plan}, self.workspace
+        )
+        return (
+            {**worker_state, "worker_plan": self.files(reservation)},
+            worker_plan.get("weigh") or worker_plan["instruction"],
+        )
+
+    def finish(
+        self, reservation: stage_output.Reservation, result: WorkerResult | None
+    ) -> None:
+        if self.journal is not None:
+            self.journal.finish(reservation["id"], result)
+        if files := self.files(reservation):
+            files.discard()
 
     def prepare_launch(
         self,
@@ -187,14 +232,7 @@ class DispatchRun:
                 != (current["number"], current["headRefOid"], current["baseRefOid"])
             ):
                 raise ReviewMoved()
-            allowance = reservation["dollar_allowance"]
-            worker_plan: stage_output.DispatchPlanRecord = {
-                **self.resume(state, reservation, model),
-                "budget_usd": allowance if allowance != "0" else None,
-            }
-            worker_state = project_worker_state(
-                stage, {**state["caller"], "dispatch_plan": worker_plan}, self.workspace
-            )
+            worker_state, instruction = self.invocation(state, reservation, model)
             if reservation["fingerprint"] != self.fingerprint():
                 return {
                     "halt": Halt.dirty_worktree,
@@ -224,7 +262,7 @@ class DispatchRun:
                     stage,
                     model,
                     worker_state,
-                    worker_plan.get("weigh") or worker_plan["instruction"],
+                    instruction,
                 )
             )
             try:
@@ -247,8 +285,7 @@ class DispatchRun:
         if self.journal is not None:
             self.journal.send(reservation["id"])
         result = invoke()
-        if self.journal is not None:
-            self.journal.finish(reservation["id"], result)
+        self.finish(reservation, result)
         return result
 
     def charge(
@@ -258,53 +295,7 @@ class DispatchRun:
         model: ModelSpec,
         outcome: Outcome | None,
     ) -> stage_output.AttemptRecord:
-        plan, usage = state.get("plan"), outcome.usage if outcome else None
-        assert plan is not None
-        record = Attempt(
-            stage=state["stage"],
-            model=model.name,
-            commit=self.commit,
-            methods=plan["methods"],
-            outcome=outcome.kind if outcome else "interrupted",
-            prompt_bytes=outcome.prompt_bytes if outcome else None,
-            native_usage=outcome.native_usage if outcome else None,
-            usage=stage_output.AttemptUsage(
-                input=usage.input_tokens,
-                output=usage.output_tokens,
-                cache_read=usage.cache_read_input_tokens,
-                cache_creation=usage.cache_creation_input_tokens,
-                cost_usd=usage.total_cost_usd,
-            )
-            if usage is not None
-            else None,
-        ).record()
-        record["attempt_id"] = reservation["id"]
-        if outcome and outcome.kind in {"quota", "cli_missing"}:
-            record["detail"] = f"{model.name}: {outcome.kind}. {outcome.detail}".strip()
-        if record["outcome"] == "cli_missing":
-            return record
-        if budget_policy.work_tokens([record]) is None:
-            record["work_charge"] = max(
-                usage.input_tokens + usage.output_tokens if usage else 0,
-                reservation["work_allowance"],
-            )
-        if model.family == "claude" and (usage is None or usage.total_cost_usd is None):
-            record["dollar_charge"] = reservation["dollar_allowance"]
-        if outcome is None:
-            caps = (
-                "FOREMAN_MAX_TOKENS and FOREMAN_MAX_BUDGET_USD are"
-                if "dollar_charge" in record
-                else "FOREMAN_MAX_TOKENS is"
-            )
-            record["detail"] = (
-                f"usage_unknown: {state['stage']} {model.name} was interrupted, so its spend is unknown and it was charged "
-                f"in full, the allowance saved on its reservation. Ready makes the call again once {caps} raised."
-            )
-        elif "work_charge" in record or "dollar_charge" in record:
-            record["detail"] = (
-                f"usage_unknown: {state['stage']} {model.name} did not report usage; charged the remaining allowance."
-            )
-        return record
+        return charge(self, state, reservation, model, outcome)
 
     def quote(self, state: DispatchState) -> DispatchQuote | DispatchFailure | None:
         caller, stage = state["caller"], state["stage"]
@@ -354,12 +345,21 @@ class DispatchRun:
             }
         return DispatchQuote(plan, index, fingerprint)
 
-    def skill_quote(self, quote: DispatchQuote) -> DispatchQuote | DispatchFailure:
+    def skill_quote(
+        self, state: DispatchState, quote: DispatchQuote
+    ) -> DispatchQuote | DispatchFailure:
         try:
+            saved = self.builder_session(
+                state, quote.plan["models"][quote.index], quote.fingerprint
+            )
             return replace(
                 quote,
                 plan={
-                    **self.worker_plan,
+                    **(
+                        self.with_skills(self.plan, saved)
+                        if saved and self.with_skills
+                        else self.worker_plan
+                    ),
                     "models": quote.plan["models"],
                     "target": quote.plan["target"],
                     "scope": quote.plan["scope"],
@@ -425,9 +425,8 @@ def reserve(state: DispatchState, runtime: Runtime[DispatchRun]) -> DispatchUpda
     prepared = run.quote(state)
     if prepared is None:
         return {"reservation": None}
-    prepared = (
-        run.skill_quote(prepared) if isinstance(prepared, DispatchQuote) else prepared
-    )
+    if isinstance(prepared, DispatchQuote):
+        prepared = run.skill_quote(state, prepared)
     if not isinstance(prepared, DispatchQuote):
         return {**prepared}
     plan, index = prepared.plan, prepared.index
@@ -459,7 +458,9 @@ def reconcile(state: DispatchState, runtime: Runtime[DispatchRun]) -> DispatchUp
             "halt": Halt.worker_unavailable,
             "detail": f"No qualified worker available for {stage}. {tried}".strip(),
         }
-    evidence = run.journal.read(reservation["id"]) if run.journal is not None else True
+    evidence = read_evidence(state, run, reservation)
+    if isinstance(evidence, dict):
+        return {**evidence}
     if evidence is True:
         evidence = run.launch(state, reservation, ModelSpec.parse(reservation["model"]))
         if not isinstance(evidence, WorkerResult):

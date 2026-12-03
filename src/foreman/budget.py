@@ -120,17 +120,23 @@ def budget_stop(cap: int, limit: str, attempts: Sequence[AttemptRecord]) -> str 
     charged = f" {note}" if note.startswith("usage_unknown") else ""
     if (work := work_tokens(attempts)) is None:
         return "usage_unknown: A launched attempt has unknown work usage; the work cap cannot be enforced. Set by FOREMAN_MAX_TOKENS."
+    dollars = dollar_admission(BudgetUsd(Decimal(limit)), attempts)
     if work >= cap and last is not None:
         spent = (
             f"was charged the remaining allowance of {last['work_charge']} work tokens"
             if "work_charge" in last
             else f"used {work_tokens([last])} work tokens. Measured work overshoot: {work - cap}"
         )
+        dollar_cap = (
+            f" {dollar_detail(limit, attempts)}"
+            if isinstance(dollars, Exhausted)
+            else ""
+        )
         return (
             f"Run used {work} work tokens; cap is {cap}. Last attempt: {last['stage']} {last['model']} {spent}. "
-            f"An in-flight attempt can overshoot the cap.{charged} Set by FOREMAN_MAX_TOKENS."
+            f"An in-flight attempt can overshoot the cap.{charged} Set by FOREMAN_MAX_TOKENS.{dollar_cap}"
         )
-    match dollar_admission(BudgetUsd(Decimal(limit)), attempts):
+    match dollars:
         case CostUnknown():
             return (
                 "usage_unknown: A Claude attempt ran without a dollar cost. The allowance cannot be enforced. "
@@ -140,6 +146,30 @@ def budget_stop(cap: int, limit: str, attempts: Sequence[AttemptRecord]) -> str 
             return dollar_detail(limit, attempts) + charged
         case _:
             return None
+
+
+def estimated_figures(attempts: Sequence[AttemptRecord]) -> list[str]:
+    return [
+        figure
+        for key, figure in (
+            ("work_charge", "work tokens"),
+            ("dollar_charge", "Claude dollars"),
+        )
+        if any(key in attempt for attempt in attempts)
+    ]
+
+
+def estimate_status(cap: int, limit: str, attempts: Sequence[AttemptRecord]) -> str:
+    if not (figures := estimated_figures(attempts)):
+        return ""
+    names = " and ".join(figures)
+    reached: list[str] = []
+    if (work := work_tokens(attempts)) is not None and work >= cap:
+        reached.append("FOREMAN_MAX_TOKENS")
+    if isinstance(dollar_admission(BudgetUsd(Decimal(limit)), attempts), Exhausted):
+        reached.append("FOREMAN_MAX_BUDGET_USD")
+    caps = f" Reached {' and '.join(reached)}." if reached else ""
+    return f"Usage unknown. Charged the saved allowance for {names}.{caps}"
 
 
 def reservation_with_known_charges(

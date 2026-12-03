@@ -604,7 +604,7 @@ def antigravity_root(scratch: Path) -> Path:
     return scratch.with_name(f"{scratch.name}.antigravity")
 
 
-def _remove_scratch(path: Path | str, *, parent_fd: int | None = None) -> None:
+def remove_scratch(path: Path | str, *, parent_fd: int | None = None) -> None:
     # Open only real directories and keep child operations relative to the open
     # parent so a symlink cannot redirect traversal or chmod outside scratch.
     try:
@@ -615,6 +615,18 @@ def _remove_scratch(path: Path | str, *, parent_fd: int | None = None) -> None:
         if parent_fd is None:
             return
         raise
+    except PermissionError:
+        info = os.lstat(path, dir_fd=parent_fd)
+        if not stat.S_ISDIR(info.st_mode):
+            raise
+        mode = stat.S_IMODE(info.st_mode) | stat.S_IRWXU
+        try:
+            os.chmod(path, mode, dir_fd=parent_fd, follow_symlinks=False)
+        except NotImplementedError:
+            os.chmod(path, mode, dir_fd=parent_fd)
+        fd = os.open(
+            path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd
+        )
     try:
         with os.scandir(fd) as scan:
             entries = list(scan)
@@ -623,7 +635,7 @@ def _remove_scratch(path: Path | str, *, parent_fd: int | None = None) -> None:
             os.fchmod(fd, mode | stat.S_IWUSR | stat.S_IXUSR)
         for entry in entries:
             if entry.is_dir(follow_symlinks=False):
-                _remove_scratch(entry.name, parent_fd=fd)
+                remove_scratch(entry.name, parent_fd=fd)
             else:
                 os.unlink(entry.name, dir_fd=fd)
     finally:
@@ -1291,7 +1303,7 @@ class LiveWorkspace:
         if self.scratch is not None:
             for path in (antigravity_root(self.scratch), self.scratch):
                 try:
-                    _remove_scratch(path)
+                    remove_scratch(path)
                 except OSError as exc:
                     raise WorkspaceError(
                         f"could not remove scratch {path}: {exc}"

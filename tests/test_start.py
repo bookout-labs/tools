@@ -20,6 +20,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from foreman.budget import claude_spend, work_tokens
 from foreman.check_output import CheckEvidence
 from foreman.cli import main
+from foreman.config import ModelSpec, load_config
 from foreman.contract import CONTRACT_PATH
 from foreman.credentials import AppCredentials, credentials
 from foreman.delivery import LiveRun, shape
@@ -51,7 +52,7 @@ from foreman.state import (
 )
 from foreman.steps import CANCELLATION
 from foreman.usd import BudgetUsd
-from foreman.worker import AttemptJournal
+from foreman.worker import AttemptJournal, WorkerFiles, worker_answer
 from foreman.workspace import WorkspaceError, WorktreeState, lock_file
 from github_transport_fixture import patch_github
 from publication_fixture import (
@@ -1000,7 +1001,7 @@ class InterruptedRunTest(WakeTest):
     """TR18: a run whose process died mid-step is interrupted. Ready added again resumes it at that step, a stop ends it
     cancelled, and no other wake resumes it. A run paused at a gate, waiting in merge or halted is not interrupted."""
 
-    def killed_in_repair(self, edits=False):
+    def killed_in_repair(self, edits=False, finishes=False):
         """Walk a run whose review finds a P1, so its PR is open, and kill its process during the builder's repair call, after
         the call was sent. With edits, the builder had changed the checkout when the process died."""
         reply, repair = FakeWorkspace.reply, {"implementation": "built"}
@@ -1010,10 +1011,36 @@ class InterruptedRunTest(WakeTest):
                 self.cut = args
                 if edits:
                     workspace.current = EDITED
+                if finishes:
+                    answer = worker_answer.get()
+                    assert answer is not None
+                    self.answer = answer
+                    self.assertEqual(args[0], "claude")
+                    self.assertNotIn(answer.parent.name, args[-1])
+                    result = reply(workspace, args, output)
+                    envelope = json.loads(result.stdout)
+                    for usage in envelope["modelUsage"].values():
+                        for key in usage:
+                            usage[key] *= 2
+                    envelope["total_cost_usd"] *= 2
+                    answer.write_text(json.dumps(envelope))
                 raise KeyboardInterrupt("Foreman's process was killed.")
             return reply(workspace, args, output)
 
+        cfg = replace(
+            load_config(),
+            pstack=self.pin,
+            matt_skills=self.pin.model_copy(update={"directory": "skills"}),
+        )
+        if finishes:
+            cfg.nodes["implement"] = replace(
+                cfg.nodes["implement"],
+                models=(ModelSpec.parse("claude-opus-5-5-high"),),
+            )
         with (
+            patch("foreman.runner.load_config", return_value=cfg)
+            if finishes
+            else contextlib.nullcontext(),
             patch.object(FakeWorkspace, "reply", killed),
             self.assertRaises(KeyboardInterrupt),
         ):
@@ -1144,7 +1171,7 @@ class InterruptedRunTest(WakeTest):
             (DEFAULT_TOKEN_CAP, False, "budget_exceeded", 2),
         )
         self.assertIn(
-            "Ready makes the call again once FOREMAN_MAX_TOKENS is raised.",
+            "Set by FOREMAN_MAX_TOKENS.",
             resumed["halt_detail"],
         )
         self.assertIn(
@@ -1162,6 +1189,80 @@ class InterruptedRunTest(WakeTest):
             ("merged", 990000000, [("implement", "ran")]),
         )
         self.assertTrue(fresh(builds[0][0]))
+
+    def test_ready_adopts_the_finished_builder_repair_under_the_same_caps(self):
+        self.killed_in_repair(edits=True, finishes=True)
+        prior = saved_run(self.checkpoint, THREAD).result
+        self.assertTrue(self.answer.is_file())
+        self.assertTrue(list(self.answer.parent.parent.glob("foreman-skills-*")))
+        self.github.ready_again(8)
+        builds = self.builds()
+        removed = []
+        with (
+            self.checkout(EDITED),
+            patch.object(
+                FakeWorkspace,
+                "remove_leftover_containers",
+                lambda _: removed.append(self.answer.exists()),
+            ),
+        ):
+            _, _, result = self.start([APPROVE])
+        self.assertEqual(result["stop"], "merged", result.get("halt_detail"))
+        self.assertEqual((builds, removed[:1]), ([], [True]))
+        repaired = result["attempts"][len(prior["attempts"])]
+        original = next(a for a in prior["attempts"] if a["stage"] == "implement")
+        self.assertEqual(work_tokens([repaired]), work_tokens([original]))
+        self.assertEqual(claude_spend([repaired]), claude_spend([original]))
+        self.assertEqual(
+            (
+                repaired["stage"],
+                repaired["outcome"],
+                repaired.get("work_charge"),
+                repaired.get("dollar_charge"),
+            ),
+            ("implement", "ran", None, None),
+        )
+        self.assertEqual(result["start"], prior["start"])
+        self.assertFalse(self.answer.exists())
+        self.assertFalse(list(self.answer.parent.parent.glob("foreman-skills-*")))
+        self.start()
+        self.assertEqual(
+            saved_run(self.checkpoint, THREAD).result["attempts"], result["attempts"]
+        )
+
+    def test_stop_discards_a_finished_pending_answer_without_reading_it(self):
+        self.killed_in_repair(finishes=True)
+        prior = saved_run(self.checkpoint, THREAD).result["attempts"]
+        self.github.ruling("foreman stop")
+        with patch.object(
+            WorkerFiles, "read", side_effect=AssertionError("Stop reads no answer")
+        ):
+            _, _, cancelled = self.wake()
+        self.assertEqual(cancelled["stop"], "cancelled")
+        self.assertEqual(self.github.opened[BRANCH].state, "CLOSED")
+        self.assertEqual(cancelled["attempts"], prior)
+        self.assertIn(
+            "| interrupted | unknown | unknown |", self.github.status_writes[-1][2]
+        )
+        self.assertFalse(self.answer.exists())
+        self.assertFalse(list(self.answer.parent.parent.glob("foreman-skills-*")))
+        self.wake()
+        self.assertEqual(saved_run(self.checkpoint, THREAD).result["attempts"], prior)
+
+    def test_ready_preserves_moved_checkout_before_adopting_a_finished_repair(self):
+        self.killed_in_repair(edits=True, finishes=True)
+        builds = self.builds()
+        self.github.ready_again(8)
+        with self.checkout(MOVED):
+            _, _, halted = self.start()
+        self.assertEqual(halted["stop"], "dirty_worktree")
+        self.assertTrue(self.answer.exists())
+        self.github.ready_again(8)
+        with self.checkout(EDITED):
+            _, _, result = self.start([APPROVE])
+        self.assertEqual(result["stop"], "merged", result.get("halt_detail"))
+        self.assertEqual(builds, [])
+        self.assertFalse(self.answer.exists())
 
     def test_one_ready_after_the_caps_were_raised_makes_the_cut_off_call_again_on_its_edits(
         self,
@@ -1450,7 +1551,9 @@ class InterruptedRunTest(WakeTest):
             (cut_off["outcome"], cut_off["work_charge"]),
             ("interrupted", DEFAULT_TOKEN_CAP - work_tokens(before)),
         )
-        self.assertEqual(self.saved()[1], journal)
+        self.assertEqual(
+            dict(self.saved()[1]), {**dict(journal), cut_off["attempt_id"]: b"null"}
+        )
         skills.assert_called_once()
 
         self.github.ready_again(8)
