@@ -26,10 +26,9 @@ from foreman.outcomes import Halt
 from foreman.redaction import redact
 from foreman.skill_rules import SkillMissing
 from foreman.stage_output import Attempt
-from foreman.stages import STAGES
 from foreman.state import BuilderSession, DeliveryState, StartSettings
 from foreman.usd import BudgetUsd, usd_text
-from foreman.worker import AttemptJournal, WorkerResult
+from foreman.worker import AttemptJournal, WorkerResult, project_worker_state
 
 
 class Handler(Protocol):
@@ -193,8 +192,8 @@ class DispatchRun:
                 **self.resume(state, reservation, model),
                 "budget_usd": allowance if allowance != "0" else None,
             }
-            worker_state, _ = STAGES[stage].project(
-                {**state["caller"], "dispatch_plan": worker_plan}, self.workspace
+            worker_state = project_worker_state(
+                stage, {**state["caller"], "dispatch_plan": worker_plan}, self.workspace
             )
             if reservation["fingerprint"] != self.fingerprint():
                 return {
