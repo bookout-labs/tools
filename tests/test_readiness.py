@@ -16,10 +16,12 @@ from foreman.github import (
     MergeNotArmed,
     PublishedPullRequest,
     PullRequest,
+    QueueRejected,
 )
 from foreman.readiness import (
     MergeReceipt,
     MergeState,
+    MergeWait,
     Observation,
     Outcome,
     PullSnapshot,
@@ -152,6 +154,108 @@ def stage_run(forge, workspace=None):
 
 
 class ReadinessTest(unittest.TestCase):
+    queue_receipt = MergeReceipt(
+        repo=REPO,
+        pr=12,
+        source_head=HEAD,
+        base=BASE,
+        base_ref="main",
+        method="SQUASH",
+        queue_policy={"merge_method": "SQUASH"},
+        identity="queue-12",
+        status="QUEUED",
+    )
+    armed_state = {
+        **REVIEWED,
+        "merge": MergeState(
+            status="armed", receipt=queue_receipt.model_dump(mode="json")
+        ),
+    }
+
+    def test_armed_observe_reconciles_unknown_rest_mergeability(self):
+        observation = self.observe(
+            pr={**READINESS, "mergeable": None, "mergeable_state": "unknown"}
+        )
+        for error in (
+            None,
+            QueueRejected("Queue rejected the PR."),
+            MergeNotArmed("Queue unreadable."),
+        ):
+            with self.subTest(error=error):
+                forge = Mock()
+                forge.readiness.return_value = observation
+                forge.reconcile_merge.return_value = self.queue_receipt.model_copy(
+                    update={"status": "MERGEABLE"}
+                )
+                forge.reconcile_merge.side_effect = error
+                clock = Clock()
+                with (
+                    patch("foreman.steps.merge.time", clock),
+                    patch(
+                        "foreman.steps.merge.interrupt", side_effect=LookupError("wait")
+                    ) as interrupt,
+                ):
+                    if error is None:
+                        with self.assertRaisesRegex(LookupError, "wait"):
+                            merge.observe(self.armed_state, stage_run(forge))
+                        wait = MergeWait.model_validate(interrupt.call_args.args[0])
+                        self.assertEqual(wait.step, "observe")
+                        self.assertIn("MERGEABLE", wait.detail)
+                    else:
+                        result = merge.observe(self.armed_state, stage_run(forge))
+                        interrupt.assert_not_called()
+                        if isinstance(error, QueueRejected):
+                            self.assertEqual(result["stop"], "repair")
+                            self.assertIsNone(result["merge"].receipt)
+                            self.assertIn(str(error), result["checks"].failure_output)
+                        else:
+                            self.assertEqual(result["halt"], "readiness_unavailable")
+                            self.assertEqual(result["halt_detail"], str(error))
+                self.assertEqual(clock.sleeps, [])
+                forge.readiness.assert_called_once_with(REPO, 8, BRANCH, HEAD)
+                forge.reconcile_merge.assert_called_once_with(self.queue_receipt)
+
+    def test_armed_large_plan_needs_a_fresh_base_after_queue_rejection(self):
+        observation = self.observe(
+            pr={**READINESS, "mergeable": None, "mergeable_state": "unknown"}
+        )
+        forge = Mock()
+        forge.readiness.return_value = observation
+        forge.reconcile_merge.side_effect = QueueRejected("Queue rejected the PR.")
+        state = {
+            **self.armed_state,
+            "run": RunState(
+                repo=REPO,
+                issue=8,
+                request=f"Plan\n\nlarge plan {BASE} plans/index.yaml",
+            ),
+        }
+        with patch("foreman.steps.merge.time", Clock()):
+            halted = merge.observe(state, stage_run(forge))
+        self.assertEqual(halted["halt"], "merge_not_armed")
+        self.assertIn("reconcile a fresh base", halted["halt_detail"])
+
+    def test_unarmed_observe_polls_unknown_mergeability_then_halts(self):
+        observation = self.observe(
+            pr={**READINESS, "mergeable": None, "mergeable_state": "unknown"}
+        )
+        forge = Mock(**{"readiness.return_value": observation})
+        clock = Clock()
+        with patch("foreman.steps.merge.time", clock):
+            halted = merge.observe(REVIEWED, stage_run(forge))
+        self.assertEqual(halted["halt"], "readiness_unavailable")
+        self.assertIn(": uncomputed;", halted["halt_detail"])
+        self.assertEqual(clock.now, 60)
+        self.assertEqual(forge.readiness.call_count, len(clock.sleeps) + 1)
+        forge.reconcile_merge.assert_not_called()
+
+    def test_armed_observe_halts_when_queue_policy_is_unavailable(self):
+        forge = Mock(**{"readiness.return_value": self.observe(rules=[])})
+        halted = merge.observe(self.armed_state, stage_run(forge))
+        self.assertEqual(halted["halt"], "readiness_unavailable")
+        self.assertIn(": policy;", halted["halt_detail"])
+        forge.reconcile_merge.assert_not_called()
+
     def test_a_final_read_failure_halts_merge(self):
         unavailable = ForgeError("Bad gateway", 502)
         html_error = CommandFailed(
