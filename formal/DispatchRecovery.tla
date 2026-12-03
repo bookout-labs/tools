@@ -121,7 +121,7 @@ ReconcileRead ==
 ReconcileAnswer ==
     /\ pc = "reconcile.answer"
     /\ local' = IF answer[reservation] = NoAnswer THEN Interrupted ELSE answer[reservation]
-    /\ pc' = "launch.finish"
+    /\ pc' = "recover.finish"
     /\ UNCHANGED <<journal, result, answer, launched, node, reservation, index, charges, repaired, skillsExported, crashes>>
 
 (* launch(): a moved plan or a changed worktree halts before send, uncharged. *)
@@ -154,21 +154,22 @@ LaunchCall ==
     /\ \E kind \in Outcomes :
         /\ local' = kind
         /\ answer' \in { [answer EXCEPT ![reservation] = kind], answer }
+                       \cup (IF kind = Failed THEN {[answer EXCEPT ![reservation] = Ran]} ELSE {})
     /\ pc' = "launch.finish"
     /\ UNCHANGED <<journal, result, node, reservation, index, charges, repaired, skillsExported, crashes>>
 
 (* journal.finish(): the result is stored before reconcile charges it. *)
 LaunchFinish ==
-    /\ pc = "launch.finish"
+    /\ pc \in {"launch.finish", "recover.finish"}
     /\ journal' = [journal EXCEPT ![reservation] =
         IF local = Interrupted THEN "unresolved" ELSE "finished"]
     /\ result' = [result EXCEPT ![reservation] = local]
-    /\ pc' = "reconcile.cleanup"
+    /\ pc' = IF pc = "recover.finish" THEN "recover.cleanup" ELSE "reconcile.cleanup"
     /\ UNCHANGED <<answer, launched, node, reservation, index, charges, repaired, local, skillsExported, crashes>>
 
 (* File removal follows the durable result or no-result disposition. *)
 ReconcileCleanup ==
-    /\ pc = "reconcile.cleanup"
+    /\ pc \in {"reconcile.cleanup", "recover.cleanup"}
     /\ answer' = [answer EXCEPT ![reservation] = NoAnswer]
     /\ pc' = "reconcile.charge"
     /\ UNCHANGED <<journal, result, launched, node, reservation, index, charges, repaired, local, skillsExported, crashes>>
@@ -249,10 +250,15 @@ ChargedAtMostOnce == \A i \in Ids : charges[i] <= 1
 (* Only a launched or possibly launched call is charged: never a reservation that was not sent. *)
 ChargedWasSent == \A i \in Ids : charges[i] > 0 => journal[i] \in {"finished", "unresolved"}
 
-(* An existing whole answer must be the durable result before it can be discarded. *)
+(* Recovery journals a whole answer before discarding it. A normal return can
+   instead journal a failure even with a success envelope, using its exit status. *)
 WholeAnswerIsJournaled ==
-    pc = "reconcile.cleanup" /\ answer[reservation] # NoAnswer =>
+    pc = "recover.cleanup" /\ answer[reservation] # NoAnswer =>
         journal[reservation] = "finished" /\ result[reservation] = answer[reservation]
+
+(* A stored receipt wins even if the remaining answer file differs. *)
+ChargeUsesJournal ==
+    pc = "reconcile.charge" => local = result[reservation]
 
 (* Halting and waking preserve the exact reservation (including NoId) and its effects. *)
 SkillHaltPreservesAttempt ==
