@@ -3062,6 +3062,18 @@ class BaseMergeRecoveryTest(BaseMergeFixture):
                 self.assertTrue(self.merging())
         lock.unlink()
 
+    def test_worktree_git_commands_use_extended_timeout_for_large_checkouts(self):
+        seen: list[float | None] = []
+        real_run = subprocess.run
+
+        def capture(*args, **kwargs):
+            seen.append(kwargs.get("timeout"))
+            return real_run(*args, **kwargs)
+
+        with patch("foreman.workspace.subprocess.run", side_effect=capture):
+            LiveWorkspace(self.checkout)._git("worktree", "list")
+        self.assertEqual(seen, [120])
+
     def test_IM18_a_builder_commit_on_a_conflict_repair_stops_commit_and_publishes_nothing(
         self,
     ):

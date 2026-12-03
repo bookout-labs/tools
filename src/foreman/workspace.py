@@ -569,11 +569,12 @@ INDEX_WRITES = frozenset(
 )
 # Git's network commands get 30 seconds, and no more than an App token's command limit.
 NETWORK_TIMEOUTS: dict[str, float] = {"fetch": 30, "push": 30, "ls-remote": 30}
-# Git's reads get 10 seconds. A merge, and merge-tree making the same merge, run with no limit, as the check at the base does.
+# Git's reads get 10 seconds. Commits get 30, worktree create/remove get 120 (monorepo checkouts with dependencies), and merges run with no limit.
 GIT_TIMEOUTS: dict[str, float | None] = {
     "commit": 30,
     "merge": None,
     "merge-tree": None,
+    "worktree": 120,
 }
 # The base merge, the proof that a checkout holds exactly that merge and its abort read none of the host's Git configuration,
 # so each sees the same merge on every host. Rerere would rewrite hunks that merge-tree leaves conflicted.
