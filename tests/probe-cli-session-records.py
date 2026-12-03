@@ -327,7 +327,7 @@ def lock_held(lock_path: Path) -> bool:
 def deadline(seconds: int, reason: str) -> Generator[None]:
     """Raise TimeoutError in the block after seconds, and restore the previous SIGALRM handler however it ends."""
 
-    def expire(signum: int, frame: object) -> None:
+    def expire(signum: int, _frame: object) -> None:
         raise TimeoutError(reason)
 
     previous = signal.signal(signal.SIGALRM, expire)

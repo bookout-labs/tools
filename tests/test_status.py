@@ -476,7 +476,7 @@ class StatusTest(unittest.TestCase):
         workspace.create_branch = Mock(side_effect=WorkspaceError("#48 " + secret))
         dispatcher = CliWorker(
             root,
-            lambda args, *unused: worker_reply(
+            lambda args, *_: worker_reply(
                 args, checker_reply(args) or {"triage": "plan"}
             ),
             scratch_root=root.parent,

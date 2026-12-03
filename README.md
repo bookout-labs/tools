@@ -346,9 +346,14 @@ Pure renames add no lines. For renames across an exclusion boundary, only the ha
 ## Tests
 
 ```sh
-uv sync
+uv sync --extra dev
 uv run python -m unittest discover -s tests
 ```
+
+Install the Git hooks with `uv run pre-commit install`. Run them manually with
+`uv run pre-commit run --all-files`. The hooks use the project environment and
+run the full configured scope for Ruff, Pyright, deptry, and Vulture on every
+commit, including changes to dependency metadata alone.
 
 ### Run limits
 
