@@ -28,6 +28,7 @@ from foreman.dry_run import (
 )
 from foreman.github import LiveForge, PublishedPullRequest, ReviewMoved
 from foreman.pr_explanation import END, START
+from foreman.review_context import ReviewContext, ReviewSide
 from foreman.review_round import PASS_LABELS, history
 from foreman.runner import snapshot_result
 from foreman.smoke import smoke_verdict
@@ -43,7 +44,12 @@ from foreman.state import (
     VerifyState,
     checkpoint_serializer,
 )
-from foreman.worker import CliWorker, assignment, run_worker_command
+from foreman.worker import (
+    CliWorker,
+    assignment,
+    project_worker_state,
+    run_worker_command,
+)
 from foreman.workspace import (
     LiveWorkspace,
     RelatedCheckout,
@@ -193,7 +199,17 @@ class ReviewRoundsTest(unittest.TestCase):
         related = RelatedCheckout(
             repository="a/engine", commit="d" * 40, checkout="/pinned/engine"
         )
-        changed = {**EMPTY_SLICE, "files": ["items.txt"]}
+        removed = json.dumps(["", ["JUnit"], "Legacy", "test_removed"])
+        changed_test = json.dumps(
+            ["tests/test_changed.py", ["JUnit"], "", "test_changed"]
+        )
+        changed = {
+            **EMPTY_SLICE,
+            "files": ["items.txt"],
+            "removed_tests": [
+                {"test": removed, "reason": "Moved to the supported interface."}
+            ],
+        }
         prior = Finding.model_validate({**FINDING, "review_pass": "a"}).model_dump(
             mode="json"
         )
@@ -226,19 +242,27 @@ class ReviewRoundsTest(unittest.TestCase):
         workspace.review_scope.return_value = ReviewScope(
             "cat /scratch/review.patch", None
         )
-        workspace.review_context.return_value.base.changed = {"items.txt"}
+        workspace.review_context.return_value = ReviewContext(
+            ReviewSide(
+                BASE, frozenset(), {}, frozenset({"items.txt", "tests/test_changed.py"})
+            ),
+            ReviewSide(HEAD, frozenset(), {}, frozenset({"items.txt"})),
+        )
         forge = Mock()
         forge.review_target.return_value = pull
         forge.parent_issue.return_value = None
         claimed = {"line": "items.txt:1", "id": "mut-1", "result": "survived"}
         unrelated = {"line": "items.txt:2", "id": "mut-2", "result": "killed"}
+        passed = {"passed": 1, "failed": 0, "skipped": 0}
         check = ChecksState(
             check="make check",
             verified_head=HEAD,
             equivalent_mutations={"mut-1": "Identical at the boundary."},
             mutations=[unrelated, claimed],
             base_tests={
-                "unrelated-baseline-id": {"passed": 1, "failed": 0, "skipped": 0}
+                removed: passed,
+                changed_test: passed,
+                "unrelated-baseline-id": passed,
             },
         )
         for completed, current in (([], "a"), (["a"], "b"), (["a", "b"], "c")):
@@ -284,7 +308,7 @@ class ReviewRoundsTest(unittest.TestCase):
                     scope=prepared.scope.record(),
                     target=prepared.target,
                 ).record()
-                projected, _ = stage.project(state, workspace)
+                projected = project_worker_state("review", state, workspace)
                 prompt = assignment(
                     "review",
                     projected,
@@ -307,6 +331,15 @@ class ReviewRoundsTest(unittest.TestCase):
                     self.assertIn(fact, prompt)
                 self.assertEqual(delivered["checks"]["check"], "make check")
                 self.assertEqual(delivered["checks"]["verified_head"], HEAD)
+                self.assertEqual(
+                    delivered["checks"]["base_tests"],
+                    {removed: passed, changed_test: passed},
+                )
+                self.assertEqual(
+                    delivered["checks"]["base_test_totals"],
+                    {"passed": 3, "failed": 0, "skipped": 0},
+                )
+                self.assertNotIn("review_test_selection", delivered)
                 self.assertEqual(delivered["verify"]["tested_head"], HEAD)
                 self.assertEqual(delivered["verify"]["criteria"], [proof])
                 self.assertEqual(
@@ -1317,6 +1350,24 @@ class ReviewRoundsTest(unittest.TestCase):
             ],
         )
         self.assertFalse(self.forge.merge_calls)
+
+    def test_check_evidence_is_rejected_outside_pass_b(self):
+        mislabelled = {
+            **APPROVE,
+            "findings": [
+                {
+                    **FINDING,
+                    "id": "pr-explanation",
+                    "kind": "check_evidence",
+                    "weight": {**FINDING["weight"], "path": None},
+                    "demonstration": None,
+                }
+            ],
+        }
+        result = self.run_rounds([mislabelled, mislabelled])
+        self.assertEqual(result["halt"], "invalid_output")
+        self.assertIn("pass (b)", result["halt_detail"])
+        self.assertFalse(self.forge.reviews)
 
     def test_settled_ruling_is_advisory_and_unknown_ruling_rejects(self):
         output = {**APPROVE, "findings": [{**FINDING, "ruling_id": "size"}]}

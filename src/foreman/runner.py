@@ -10,7 +10,7 @@ from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from tempfile import mkdtemp
-from typing import NamedTuple, NotRequired
+from typing import NamedTuple, NotRequired, TypeGuard
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import CheckpointTuple
@@ -138,7 +138,6 @@ class _ReservedDispatch(TypedDict):
 
 _CHECKPOINT_STATE = TypeAdapter(DeliveryGraphState)
 _DELIVERY_UPDATE = TypeAdapter(DeliveryGraphUpdate)
-_STAGE_STATE = TypeAdapter(DeliveryState)
 _RESERVED_DISPATCH = TypeAdapter(_ReservedDispatch)
 _DISPATCH_RESUME = TypeAdapter(DispatchResume)
 Graph = CompiledStateGraph[DeliveryState, LiveRun, DeliveryGraphState, DeliveryResult]
@@ -241,6 +240,11 @@ def _wave_calls(
     return found
 
 
+def _has_saved_wave(values: Mapping[str, object]) -> TypeGuard[DeliveryState]:
+    # Only delivery state carries LaneBuild as a checkpoint channel.
+    return isinstance(build := values.get("lane_build"), LaneBuild) and bool(build.wave)
+
+
 def _saved_wave(snapshot: StateSnapshot) -> DeliveryState | None:
     for task in snapshot.tasks:
         if (
@@ -248,9 +252,8 @@ def _saved_wave(snapshot: StateSnapshot) -> DeliveryState | None:
             and (found := _saved_wave(task.state)) is not None
         ):
             return found
-    if isinstance(build := snapshot.values.get("lane_build"), LaneBuild) and build.wave:
-        return _STAGE_STATE.validate_python(snapshot.values, strict=True)
-    return None
+    values: Mapping[str, object] = snapshot.values
+    return values if _has_saved_wave(values) else None
 
 
 def calls_under_way(
@@ -869,9 +872,9 @@ def _scored(
     score: Ask,
 ) -> tuple[StateSnapshot, DeliveryResult]:
     """Save the scores the finished run is due on the run, beside its result, which they never change."""
-    if due := score_run(
-        result, load_config(model_orders=result["run"].model_orders), score
-    ):
+    run = result["run"]
+    policy = load_config(model_orders=run.model_orders, review_family=run.review_family)
+    if due := score_run(result, policy, score):
         stage = next(iter(result.get("steps", [])[-1:]), "triage.admit").partition(".")[
             0
         ]
@@ -1528,12 +1531,22 @@ def run_live_delivery(
             return result
 
         if starting and action == "fresh":
+            delivery_config = load_config(fresh_delivery=True)
             prior, channels, saved_run, saved_values = None, {}, None, None
             if latest is not None:
                 saver.delete_thread(thread)
                 saved = view.get_state(config)
-        elif starting and start is not None and saved_values is not None:
-            start = _resume_baselines(saved_values, start)
+        else:
+            if starting and start is not None and saved_values is not None:
+                start = _resume_baselines(saved_values, start)
+            delivery_config = (
+                load_config(
+                    model_orders=saved_run.model_orders,
+                    review_family=saved_run.review_family,
+                )
+                if saved_run is not None
+                else load_config()
+            )
 
         worker_root = checkpoint.parent.resolve() / (
             "worker-calls-" + sha256(thread.encode()).hexdigest()
@@ -1605,9 +1618,6 @@ def run_live_delivery(
             lane_handler=run.lane_handler or lane_handler,
             lane_workspaces={},
         )
-        delivery_config = load_config(
-            model_orders=saved_run.model_orders if saved_run is not None else None
-        )
         run_state = saved_run or RunState(
             repo=repo,
             issue=issue,
@@ -1618,6 +1628,7 @@ def run_live_delivery(
                 name: tuple(model.name for model in node.models)
                 for name, node in delivery_config.nodes.items()
             },
+            review_family=delivery_config.review_family,
         )
         saved_pin, saved_matt = (
             channels.get("pstack_pin"),

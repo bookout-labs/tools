@@ -25,10 +25,14 @@ from foreman.github import ForgeError, ReviewMoved
 from foreman.outcomes import Halt
 from foreman.redaction import redact
 from foreman.skill_rules import SkillMissing
-from foreman.stages import STAGES
-from foreman.state import DeliveryState, StartSettings
+from foreman.state import BuilderSession, DeliveryState, StartSettings
 from foreman.usd import BudgetUsd, usd_text
-from foreman.worker import AttemptJournal, WorkerFiles, WorkerResult
+from foreman.worker import (
+    AttemptJournal,
+    WorkerFiles,
+    WorkerResult,
+    project_worker_state,
+)
 
 
 class Handler(Protocol):
@@ -52,9 +56,8 @@ class DispatchResult(stage_output.DispatchContinuation, total=False):
     output: dict[str, object]
     halt: Halt
     detail: str
-    session: (
-        Session | None
-    )  # The native session of an accepted builder answer, which the builder keeps for the PR, or None to end it (D5).
+    # The native session of an accepted builder answer, kept for the PR, or None to end it (D5).
+    session: Session | None
 
 
 class DispatchState(DispatchInput, DispatchResult):
@@ -91,7 +94,10 @@ class DispatchRun:
     start: StartSettings  # The login and caps of the run's start, for every call, in-flight or new.
     owned: str = ""
     with_skills: (
-        Callable[[stage_output.DispatchPlanRecord], stage_output.DispatchPlanRecord]
+        Callable[
+            [stage_output.DispatchPlanRecord, BuilderSession | None],
+            stage_output.DispatchPlanRecord,
+        ]
         | None
     ) = None
 
@@ -101,9 +107,9 @@ class DispatchRun:
 
     @cached_property
     def worker_plan(self) -> stage_output.DispatchPlanRecord:
-        return (
-            self.with_skills(self.plan) if self.with_skills is not None else self.plan
-        )
+        if self.with_skills is None:
+            return self.plan
+        return self.with_skills(self.plan, None)
 
     def fingerprint(self, tree: worktrees.WorktreeState | None = None) -> str:
         if not self.edits:
@@ -135,13 +141,13 @@ class DispatchRun:
         state: DispatchState,
         reservation: stage_output.Reservation,
         model: ModelSpec,
-        plan: stage_output.DispatchPlanRecord,
+        plan: stage_output.DispatchPlanRecord | None,
     ) -> stage_output.DispatchPlanRecord:
         """Resume a follow-up or the builder's conversation on its saved checkout (D5)."""
         if (turn := state.get("followup")) and turn["session"]:
             answer = turn["answer"]
             resumed: stage_output.DispatchPlanRecord = {
-                **plan,
+                **(self.worker_plan if plan is None else plan),
                 "resume": turn["session"],
             }
             return (
@@ -152,19 +158,26 @@ class DispatchRun:
                     "weigh": weighing_prompt(findings_to_weigh(state["stage"], answer)),
                 }
             )
+        if saved := self.builder_session(state, model.name, reservation["fingerprint"]):
+            if plan is None:
+                plan = self.plan
+                if self.with_skills is not None:
+                    plan = self.with_skills(plan, saved)
+            return {**plan, "resume": saved["session"]}
+        return (self.worker_plan if plan is None else plan).copy()
+
+    def builder_session(
+        self, state: DispatchState, model: str, fingerprint: str
+    ) -> BuilderSession | None:
         if (
             self.edits
-            and turn is None
-            and all(
-                attempt["outcome"] != "interrupted"
-                for attempt in state.get("attempts", [])
-            )
+            and state.get("followup") is None
+            and all(a["outcome"] != "interrupted" for a in state.get("attempts", []))
             and (saved := state["caller"].get("builder_session"))
-            and (saved["model"], saved["fingerprint"])
-            == (model.name, reservation["fingerprint"])
+            and (saved["model"], saved["fingerprint"]) == (model, fingerprint)
         ):
-            return {**plan, "resume": saved["session"]}
-        return plan.copy()
+            return saved
+        return None
 
     def files(self, reservation: stage_output.Reservation) -> WorkerFiles | None:
         return (
@@ -178,7 +191,7 @@ class DispatchRun:
         state: DispatchState,
         reservation: stage_output.Reservation,
         model: ModelSpec,
-        plan: stage_output.DispatchPlanRecord,
+        plan: stage_output.DispatchPlanRecord | None = None,
     ) -> tuple[Mapping[str, object], str]:
         stage = state["stage"]
         allowance = reservation["dollar_allowance"]
@@ -186,8 +199,8 @@ class DispatchRun:
             **self.resume(state, reservation, model, plan),
             "budget_usd": allowance if allowance != "0" else None,
         }
-        worker_state, _ = STAGES[stage].project(
-            {**state["caller"], "dispatch_plan": worker_plan}, self.workspace
+        worker_state = project_worker_state(
+            stage, {**state["caller"], "dispatch_plan": worker_plan}, self.workspace
         )
         return (
             {**worker_state, "worker_plan": self.files(reservation)},
@@ -219,9 +232,7 @@ class DispatchRun:
                 != (current["number"], current["headRefOid"], current["baseRefOid"])
             ):
                 raise ReviewMoved()
-            worker_state, instruction = self.invocation(
-                state, reservation, model, self.worker_plan
-            )
+            worker_state, instruction = self.invocation(state, reservation, model)
             if reservation["fingerprint"] != self.fingerprint():
                 return {
                     "halt": Halt.dirty_worktree,
@@ -334,12 +345,21 @@ class DispatchRun:
             }
         return DispatchQuote(plan, index, fingerprint)
 
-    def skill_quote(self, quote: DispatchQuote) -> DispatchQuote | DispatchFailure:
+    def skill_quote(
+        self, state: DispatchState, quote: DispatchQuote
+    ) -> DispatchQuote | DispatchFailure:
         try:
+            saved = self.builder_session(
+                state, quote.plan["models"][quote.index], quote.fingerprint
+            )
             return replace(
                 quote,
                 plan={
-                    **self.worker_plan,
+                    **(
+                        self.with_skills(self.plan, saved)
+                        if saved and self.with_skills
+                        else self.worker_plan
+                    ),
                     "models": quote.plan["models"],
                     "target": quote.plan["target"],
                     "scope": quote.plan["scope"],
@@ -405,9 +425,8 @@ def reserve(state: DispatchState, runtime: Runtime[DispatchRun]) -> DispatchUpda
     prepared = run.quote(state)
     if prepared is None:
         return {"reservation": None}
-    prepared = (
-        run.skill_quote(prepared) if isinstance(prepared, DispatchQuote) else prepared
-    )
+    if isinstance(prepared, DispatchQuote):
+        prepared = run.skill_quote(state, prepared)
     if not isinstance(prepared, DispatchQuote):
         return {**prepared}
     plan, index = prepared.plan, prepared.index

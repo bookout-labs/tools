@@ -1,4 +1,5 @@
 """Typed delivery-facing subset of the pinned LangGraph 1.2.24 functional API."""
+
 from collections.abc import Callable
 from concurrent.futures import Future
 from typing import Generic, ParamSpec, TypeVar

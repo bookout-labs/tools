@@ -18,3 +18,15 @@ The journal and inbox are in `release.sqlite3` under `--state`. The controller w
 When the service reports recovery required, repair the worker startup and restart the controller. Leave the journal and inbox in place so it can complete recovery. The next eligible main SHA can deploy after recovery. Delivery completion, including admitted lock waiters and dependents, precedes a switch.
 
 To retry a failed SHA still on main, drain and stop the service, run its launch command once with `--retry-sha SHA` appended, then start the normal service. The controller will recheck the queue and use the same failure report if the retry fails.
+
+## Change the next run's model order
+
+Add `--settings-ui` to the Studio controller's launch arguments and restart it with a release that supports settings. Open `http://127.0.0.1:8791/settings` on the Studio. Only the active managed receiver serves the page. Keep Funnel pointed at the signed inbox on 8787.
+
+1. Select a saved profile or name a new profile and choose **Copy saved order**.
+2. Put one model slug on each line, starting with the first model to try. Set the review family preference.
+3. Choose **Save**. Confirm the **Next run** preview shows the saved order. To check repository budget caps, enter its `OWNER/NAME` and choose **Look up**.
+
+Save writes `~/.config/bookout-foreman/settings.json` on the Studio. Both managed receivers use that file for fresh delivery runs. Open runs keep their admitted policy. A stale save asks you to reload. If the file needs repair, correct it on the Studio before reloading. Keep the directory at mode `0700` and the file private to the Foreman account.
+
+To go back to the launch environment or packaged order, choose **Inherit model order** and save. To stop serving the page and opt out of the file, remove `--settings-ui` and restart the controller. If you set `FOREMAN_USE_SETTINGS` separately in the launch environment, remove it too.

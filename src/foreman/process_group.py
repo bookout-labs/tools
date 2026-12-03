@@ -16,7 +16,7 @@ _stopping = Event()
 def signals_end_foreman() -> Generator[None]:
     """Turn TERM and INT into SystemExit, so Foreman can close its resources."""
 
-    def stop(signum: int, frame: object) -> None:
+    def stop(signum: int, _frame: object) -> None:
         _stopping.set()
         raise SystemExit(128 + signum)
 

@@ -86,7 +86,10 @@ def smoke_verdict(state: DeliveryResult) -> SmokeVerdict:
             provenance = attempt.get("provenance")
             if provenance and provenance["same_family"]:
                 reason = provenance["reason"]
-                if reason != "no_other_family_configured" and (
+                if reason not in {
+                    "no_other_family_configured",
+                    "preference_disabled",
+                } and (
                     reason != "preceding_candidates_unavailable" or unavailable is None
                 ):
                     return SmokeVerdict(1, "attempt.fallback", last)

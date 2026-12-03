@@ -255,7 +255,7 @@ def prepare_wave(
                 if claude and metered == cents:
                     continue
                 metered += claude
-                offer = dispatch.skill_quote(offer)
+                offer = dispatch.skill_quote(inputs, offer)
             if not isinstance(offer, DispatchQuote):
                 halt = (
                     LaneHalt(code=offer["halt"], detail=offer["detail"])
