@@ -61,6 +61,7 @@ def worker(node, model, state, instruction):
         passes.append("weigh")
         return script(node, model, state, instruction)
     if node == "review":
+        assert not state["dispatch_plan"].get("resume"), state["dispatch_plan"]
         passes.append(next(name for name, question in PASS_LABELS.items() if question in instruction))
     if node == "review" and passes[-1] != "a":
         # Each queued outcome is pass (a)'s. Passes (b) and (c) find nothing.
@@ -98,6 +99,8 @@ def worker(node, model, state, instruction):
             return Outcome("ran", {}, usage=SCRIPTED_USAGE)
     return script(node, model, state, instruction)
 config = replace(load_config(DEFAULT_PATH), pstack=SkillPin.model_validate_json(pin), matt_skills=SkillPin.model_validate_json(pin).model_copy(update={"directory": "skills"}))
+if legacy == "configured":
+    config = replace(config, review_family="configured_order")
 if legacy == "single":
     for name, node in config.nodes.items():
         if node.models:
@@ -390,6 +393,25 @@ class ReviewerAvailabilityTest(unittest.TestCase):
                     f"Pass (a) reviewer {provenance['reviewer']}; implemented by {', '.join(provenance['contributors'])}; same-family fallback: no other family configured.",
                     result["posted"][-1]["body"],
                 )
+
+    def test_configured_order_selects_the_builder_family_before_an_available_alternative(
+        self,
+    ):
+        with TemporaryDirectory(dir=self.root) as directory:
+            result = self.invoke(Path(directory), "claude", ["ran"], 0, "configured")
+        self.assertEqual(
+            (result["calls"], result["merges"]), (["claude-opus-5-5-high"], 1)
+        )
+        provenance = result["result"]["review"].review_findings[-1]["provenance"]
+        self.assertEqual(set(provenance), {"a", "b", "c"})
+        self.assertTrue(
+            all(
+                selection["same_family"]
+                and selection["reason"] == "preference_disabled"
+                for selection in provenance.values()
+            )
+        )
+        self.assertIn("preference disabled", result["posted"][-1]["body"])
 
     def test_unusable_answers_at_the_cap_make_no_fallback_call(self):
         for outcome, halt in (

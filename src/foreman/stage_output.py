@@ -245,7 +245,9 @@ class AttemptUsageRecord(TypedDict):
 
 
 SelectionReason = Literal[
-    "no_other_family_configured", "preceding_candidates_unavailable"
+    "no_other_family_configured",
+    "preceding_candidates_unavailable",
+    "preference_disabled",
 ]
 
 

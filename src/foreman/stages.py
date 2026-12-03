@@ -43,6 +43,7 @@ from foreman.stage_output import (
     ReviewOutput,
     ReviewSelection,
     ReviewState,
+    SelectionReason,
     SettledRuling,
     SettledRulingRecord,
     SliceRecord,
@@ -583,21 +584,22 @@ def accept_review(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
             state.get("implement_models"),
         )
         same_family = model.family in families
-        other_configured = any(
-            ModelSpec.parse(candidate).family not in families
-            for candidate in state["dispatch_plan"]["models"]
-        )
+        reason: SelectionReason | None = None
+        if same_family:
+            if config.review_family == "configured_order":
+                reason = "preference_disabled"
+            elif any(
+                ModelSpec.parse(candidate).family not in families
+                for candidate in state["dispatch_plan"]["models"]
+            ):
+                reason = "preceding_candidates_unavailable"
+            else:
+                reason = "no_other_family_configured"
         provenance = ReviewSelection(
             reviewer=model.name,
             contributors=contributors,
             same_family=same_family,
-            reason=(
-                "preceding_candidates_unavailable"
-                if other_configured
-                else "no_other_family_configured"
-            )
-            if same_family
-            else None,
+            reason=reason,
         )
         accepted.provenance[review_pass] = provenance
     blockers = accepted.blockers
