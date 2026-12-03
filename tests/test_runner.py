@@ -10174,13 +10174,15 @@ if args[0] == "accept":
         repo = "Example/Engine"
         merge = MergeState()
         cases = [
-            ("merged", None, MergeState(status="merged"), False),
-            ("none", None, merge, False),
-            ("criterion_unverified", "criterion_unverified", None, False),
-            (None, None, None, False),
-            (None, None, merge, True),
-            ("merge_pending", None, merge, True),
-            ("merge_held", "merge_held", merge, True),
+            ("merged", None, MergeState(status="merged"), True, False),
+            ("cancelled", None, MergeState(status="not_armed"), True, False),
+            ("criterion_unverified", "criterion_unverified", None, False, False),
+            (None, None, None, False, False),
+            ("none", None, None, True, True),
+            ("none", None, merge, True, True),
+            (None, None, merge, True, True),
+            ("merge_pending", None, merge, True, True),
+            ("merge_held", "merge_held", merge, True, True),
         ]
         deliveries = [
             ("check_suite", check_delivery()),
@@ -10188,12 +10190,28 @@ if args[0] == "accept":
         ]
         local_wake = ["wake", "--repo", repo, "--issue", "8"]
         saving_wake = ["wake", "--repo", repo, "--issue", str(self.old)]
-        for stop, halt, saved_merge, forwards in cases:
+        for stop, halt, saved_merge, reached_merge, forwards in cases:
             self.save_release(self.SAVING, stop=stop, halt=halt, merge=saved_merge)
+            with SqliteSaver.from_conn_string(str(self.checkpoint)) as saver:
+                saver.serde = checkpoint_serializer()
+                saved = saver.get_tuple({"configurable": {"thread_id": self.thread}})
+                if reached_merge:
+                    saved.checkpoint["channel_versions"].setdefault(
+                        "branch:to:merge", "1"
+                    )
+                else:
+                    saved.checkpoint["channel_versions"].pop("branch:to:merge", None)
+                saver.put(saved.config, saved.checkpoint, saved.metadata, {})
             post, started = self.receiver()
             reply = f"wake {repo}#8" + (", forwarding 1" if forwards else "")
             for event, payload in deliveries:
-                with self.subTest(event=event, stop=stop, halt=halt, merge=saved_merge):
+                with self.subTest(
+                    event=event,
+                    stop=stop,
+                    halt=halt,
+                    merge=saved_merge,
+                    reached_merge=reached_merge,
+                ):
                     log.write_text("")
                     started.clear()
                     self.assertEqual(post(event, payload), (202, reply))
@@ -10202,7 +10220,12 @@ if args[0] == "accept":
                         [json.loads(line)[1] for line in log.read_text().splitlines()],
                         [["--help"], saving_wake] if forwards else [],
                     )
-            with self.subTest(stop=stop, halt=halt, merge=saved_merge):
+            with self.subTest(
+                stop=stop,
+                halt=halt,
+                merge=saved_merge,
+                reached_merge=reached_merge,
+            ):
                 runs = CheckpointRuns(self.checkpoint)
                 runs.in_merge(repo)
                 self.assertEqual(
