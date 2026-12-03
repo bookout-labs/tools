@@ -10,6 +10,7 @@ class BlueprintProjectionTests(unittest.TestCase):
         cls.waivers = projection.load_waivers()
 
     def test_compiled_graph_matches_blueprint_and_current_waivers(self):
+        self.assertEqual(self.waivers, {})
         errors = projection.check(
             projection.compare(self.target, projection.project()), self.waivers
         )
