@@ -841,21 +841,16 @@ def is_batch_child(author: object, body: object) -> bool:
     )
 
 
-_STATECHART = re.compile(
-    r"\r?\n\r?\n(```mermaid[ \t]*\r?\n"
-    r"(?:---[ \t]*\r?\n(?:(?!^---[ \t]*\r?$|^```)[^\n]*\n)*^---[ \t]*\r?\n)?"
-    r"stateDiagram-v2[ \t]*\r?\n(?:(?!^```)[^\n]*\n)*^```[ \t]*)\Z",
-    re.MULTILINE,
-)
-
-
 def split_slice_statechart(child: StoredSlice) -> tuple[StoredSlice, str]:
     """Take the display-only chart from the final criterion without changing the checked slice."""
-    criterion = child.criteria[-1]
-    chart = _STATECHART.search(criterion.text) if child.stateful else None
-    if chart is None:
+    from foreman.stage_output import split_criterion_statechart
+
+    if not child.stateful:
         return child, ""
-    text = criterion.text[: chart.start()].rstrip()
+    criterion = child.criteria[-1]
+    text, chart = split_criterion_statechart(criterion.text)
+    if not chart:
+        return child, ""
     return child.model_copy(
         update={
             "criteria": [
@@ -863,7 +858,7 @@ def split_slice_statechart(child: StoredSlice) -> tuple[StoredSlice, str]:
                 criterion.model_copy(update={"text": text}),
             ]
         }
-    ), redact(chart[1])
+    ), redact(chart)
 
 
 def render_slice_body(prose: str, child: StoredSlice) -> str:
