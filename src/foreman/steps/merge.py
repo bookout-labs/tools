@@ -76,7 +76,7 @@ class Reviewed:
         return LargePlan.from_request(self.state["run"].request) is not None
 
     def observe(
-        self, merge: readiness.MergeState
+        self, merge: readiness.MergeState, *, wait_uncomputed: bool = True
     ) -> tuple[readiness.Observation, readiness.MergeState]:
         repo, issue, branch, head = self.target
         assert issue is not None
@@ -89,7 +89,8 @@ class Reviewed:
             else forge.readiness(repo, issue, branch, head)
         )
         while (
-            observation.outcome == "uncomputed"
+            wait_uncomputed
+            and observation.outcome == "uncomputed"
             and (left := deadline - time.monotonic()) > 0
         ):
             time.sleep(min(REREAD_SECONDS, left))
@@ -310,7 +311,7 @@ def observe(
     if late.get("stop"):
         return {**late, "merge": merge}
     try:
-        observation, merge = pull.observe(merge)
+        observation, merge = pull.observe(merge, wait_uncomputed=merge.receipt is None)
     except github.ForgeError as exc:
         return pull.halt(
             merge,
@@ -389,7 +390,9 @@ def observe(
             or report is None
             or pr.base.sha != report.base,
         )
-    if observation.outcome in UNAVAILABLE:
+    if observation.outcome == "policy" or (
+        observation.outcome == "uncomputed" and merge.receipt is None
+    ):
         return pull.halt(merge, Halt.readiness_unavailable, observation.detail())
     if merge.receipt is None:
         if merge.status != "skipped":
