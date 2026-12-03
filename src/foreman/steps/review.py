@@ -10,7 +10,7 @@ from pydantic import TypeAdapter
 
 from foreman.contracts import InvalidOutput
 from foreman.dispatch import DISPATCH
-from foreman.finding import Weight, blocks, describe_weight
+from foreman.finding import CHECK_EVIDENCE, Weight, blocks, describe_weight
 from foreman.github import (
     CommandTimedOut,
     ForgeError,
@@ -153,7 +153,8 @@ def demonstrate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     def demonstrated(finding: Finding) -> Finding:
         demonstration = finding.demonstration
         if (
-            finding.review_pass not in ("a", "b")
+            finding.kind == CHECK_EVIDENCE
+            or finding.review_pass not in ("a", "b")
             or finding.ruling_id is not None
             or not blocks(finding.weight)
             or (finding.review_pass == "b" and finding.cites is not None)
@@ -259,11 +260,9 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     plan = state["dispatch_plan"]
     assert plan["target"] is not None and plan["scope"] is not None
     rounds = history({"rounds": review.review_findings}).rounds
-    report, target, repo = (
-        rounds[-1],
-        PullRequest.model_validate(plan["target"]),
-        state["run"].repo,
-    )
+    report = rounds[-1]
+    target = PullRequest.model_validate(plan["target"])
+    repo = state["run"].repo
     if report.reviewed_head != state["checks"].verified_head or (
         report.reviewed_head,
         report.base,
@@ -276,9 +275,7 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         f"Review route: {route}. Head: {report.reviewed_head}. Base ref: {report.base}."
     ]
     for review_pass, provenance in report.provenance.items():
-        reason = (
-            provenance.reason.replace("_", " ") if provenance.reason else "not needed"
-        )
+        reason = (provenance.reason or "not needed").replace("_", " ")
         body.append(
             f"Pass ({review_pass}) reviewer {provenance.reviewer}; implemented by {', '.join(provenance.contributors)}; "
             f"same-family fallback: {reason}."
@@ -289,6 +286,9 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         )
     comments: list[ReviewComment] = []
     for finding in sorted(report.findings, key=lambda item: not item.blocking):
+        if finding.kind == CHECK_EVIDENCE:
+            body.append(f"### Check evidence\n\n{finding.evidence}")
+            continue
         location = finding.location
         path, line = location["path"], location["line"]
         label = (

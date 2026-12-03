@@ -1022,7 +1022,8 @@
               "correctness",
               "security",
               "scope",
-              "other"
+              "other",
+              "check_evidence"
             ],
             "title": "Kind",
             "type": "string"
