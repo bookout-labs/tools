@@ -27,7 +27,7 @@ from foreman.redaction import redact
 from foreman.skill_rules import SkillMissing
 from foreman.stage_output import Attempt
 from foreman.stages import STAGES
-from foreman.state import DeliveryState, StartSettings
+from foreman.state import BuilderSession, DeliveryState, StartSettings
 from foreman.usd import BudgetUsd, usd_text
 from foreman.worker import AttemptJournal, WorkerResult
 
@@ -53,9 +53,8 @@ class DispatchResult(stage_output.DispatchContinuation, total=False):
     output: dict[str, object]
     halt: Halt
     detail: str
-    session: (
-        Session | None
-    )  # The native session of an accepted builder answer, which the builder keeps for the PR, or None to end it (D5).
+    # The native session of an accepted builder answer, kept for the PR, or None to end it (D5).
+    session: Session | None
 
 
 class DispatchState(DispatchInput, DispatchResult):
@@ -92,7 +91,10 @@ class DispatchRun:
     start: StartSettings  # The login and caps of the run's start, for every call, in-flight or new.
     owned: str = ""
     with_skills: (
-        Callable[[stage_output.DispatchPlanRecord], stage_output.DispatchPlanRecord]
+        Callable[
+            [stage_output.DispatchPlanRecord, BuilderSession | None],
+            stage_output.DispatchPlanRecord,
+        ]
         | None
     ) = None
 
@@ -102,9 +104,9 @@ class DispatchRun:
 
     @cached_property
     def worker_plan(self) -> stage_output.DispatchPlanRecord:
-        return (
-            self.with_skills(self.plan) if self.with_skills is not None else self.plan
-        )
+        if self.with_skills is None:
+            return self.plan
+        return self.with_skills(self.plan, None)
 
     def fingerprint(self, tree: worktrees.WorktreeState | None = None) -> str:
         if not self.edits:
@@ -163,7 +165,10 @@ class DispatchRun:
             and (saved["model"], saved["fingerprint"])
             == (model.name, reservation["fingerprint"])
         ):
-            return {**self.worker_plan, "resume": saved["session"]}
+            plan = self.plan
+            if self.with_skills is not None:
+                plan = self.with_skills(plan, saved)
+            return {**plan, "resume": saved["session"]}
         return self.worker_plan.copy()
 
     def prepare_launch(

@@ -9,6 +9,8 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Literal
 
+from pydantic import SerializerFunctionWrapHandler, model_serializer
+
 from foreman._raw import is_dict, is_list
 from foreman.check_output import canonical_test_id
 from foreman.config import Config, ModelSpec, contributors_for, family, order_for
@@ -41,6 +43,7 @@ from foreman.stage_output import (
     ReviewOutput,
     ReviewSelection,
     ReviewState,
+    SelectionReason,
     SettledRuling,
     SettledRulingRecord,
     SliceRecord,
@@ -581,21 +584,22 @@ def accept_review(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
             state.get("implement_models"),
         )
         same_family = model.family in families
-        other_configured = any(
-            ModelSpec.parse(candidate).family not in families
-            for candidate in state["dispatch_plan"]["models"]
-        )
+        reason: SelectionReason | None = None
+        if same_family:
+            if config.review_family == "configured_order":
+                reason = "preference_disabled"
+            elif any(
+                ModelSpec.parse(candidate).family not in families
+                for candidate in state["dispatch_plan"]["models"]
+            ):
+                reason = "preceding_candidates_unavailable"
+            else:
+                reason = "no_other_family_configured"
         provenance = ReviewSelection(
             reviewer=model.name,
             contributors=contributors,
             same_family=same_family,
-            reason=(
-                "preceding_candidates_unavailable"
-                if other_configured
-                else "no_other_family_configured"
-            )
-            if same_family
-            else None,
+            reason=reason,
         )
         accepted.provenance[review_pass] = provenance
     blockers = accepted.blockers
@@ -628,6 +632,70 @@ def accept_review(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
     return update
 
 
+def compact_evidence(
+    fields: dict[str, object], root: str, *, inline: str | None = None
+) -> dict[str, object]:
+    """Replace substantial duplicates with references to complete copies in the prompt."""
+    first: dict[str, str] = {}
+
+    def visit(value: object, path: str, inline_value: bool) -> object:
+        encoded = (
+            json.dumps(value, sort_keys=True)
+            if isinstance(value, str) or is_dict(value) or is_list(value)
+            else ""
+        )
+        # Keep identifiers, revisions and other short values inline.
+        if (
+            len(encoded) >= 80
+            and not inline_value
+            and (origin := first.get(encoded)) is not None
+        ):
+            reference = {"$ref": origin}
+            if len(json.dumps(reference)) < len(encoded):
+                return reference
+        compacted: object = value
+        if is_dict(value):
+            compacted = {
+                key: visit(
+                    item,
+                    f"{path}/{str(key).replace('~', '~0').replace('/', '~1')}",
+                    inline_value,
+                )
+                for key, item in value.items()
+            }
+        elif is_list(value):
+            compacted = [
+                visit(item, f"{path}/{index}", inline_value)
+                for index, item in enumerate(value)
+            ]
+        if len(encoded) >= 80 and compacted == value:
+            first.setdefault(encoded, path)
+        return compacted
+
+    if inline is not None and inline in fields:
+        fields = {inline: fields[inline], **fields}
+    return {
+        key: visit(value, f"{root}/{key}", key == inline)
+        for key, value in fields.items()
+    }
+
+
+class PromptPlan(PlanState, frozen=True):
+    @model_serializer(mode="wrap")
+    def prompt_dump(
+        self, serialize: SerializerFunctionWrapHandler
+    ) -> dict[str, object]:
+        return compact_evidence(serialize(self), "#/plan", inline="slice")
+
+
+class PromptReview(ReviewState, frozen=True):
+    @model_serializer(mode="wrap")
+    def prompt_dump(
+        self, serialize: SerializerFunctionWrapHandler
+    ) -> dict[str, object]:
+        return compact_evidence(serialize(self), "#/review", inline="findings")
+
+
 def implement_preparation(
     state: "DeliveryState", workspace: Workspace, forge: Forge
 ) -> Preparation:
@@ -658,7 +726,7 @@ def implement_preparation(
 
 def implementation_projection(
     state: "DeliveryState", workspace: Workspace
-) -> tuple["DeliveryState", ReviewContext | None]:
+) -> tuple[Mapping[str, object], ReviewContext | None]:
     from foreman.lane_workspace import LaneWorkspace
 
     review = state["review"]
@@ -674,10 +742,13 @@ def implementation_projection(
                 ],
             }
         rounds.append(report)
-    projected: DeliveryState = {
+    plan = only(state["plan"], active(workspace, state))
+    projected: dict[str, object] = {
         **state,
-        "plan": only(state["plan"], active(workspace, state)),
-        "review": review.model_copy(update={"review_findings": rounds}),
+        "plan": PromptPlan.model_validate(plan, from_attributes=True),
+        "review": PromptReview.model_validate(review, from_attributes=True).model_copy(
+            update={"review_findings": rounds}
+        ),
     }
     if isinstance(workspace, LaneWorkspace):
         projected["run"] = state["run"].model_copy(
@@ -927,6 +998,10 @@ def review_projection(
         # Pass (a) reads the issue text the run carries, not the plan's account of itself. Only the worker's prompt reads this state.
         worker_state.pop("plan", None)
         worker_state["review"] = ReviewState(review_run_id=review_state.review_run_id)
+    else:
+        worker_state["review"] = PromptReview.model_validate(
+            review_state, from_attributes=True
+        )
     base, head = target["baseRefOid"], target["headRefOid"]
     # A restored dispatch may have a saved plan before this process has observed the trees.
     reread_git(lambda: workspace.review_scope(base, head))
@@ -1052,7 +1127,7 @@ def spec_check_models(
 
 def spec_check_projection(
     state: "DeliveryState", workspace: Workspace
-) -> tuple["DeliveryState", ReviewContext | None]:
+) -> tuple[Mapping[str, object], ReviewContext | None]:
     plan = state["plan"]
     assert plan.spec_candidate is not None
     # A draft answer keeps its original binding as context across revisions. A checker's answer is scoped to its candidate.

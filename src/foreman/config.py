@@ -5,7 +5,7 @@ import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TypeGuard
+from typing import Literal, TypeGuard
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -14,6 +14,7 @@ from foreman._raw import is_dict, is_list
 DEFAULT_PATH = Path(__file__).with_name("models.toml")
 ROLES = {"coordinator", "builder", "reviewer", "verifier"}
 FAMILIES = {"claude", "gpt", "grok", "gemini"}
+ReviewFamily = Literal["prefer_different", "configured_order"]
 EFFORTS = {
     # Claude Code 2.1.329 --help, --effort.
     "claude": {"low", "medium", "high", "xhigh", "max"},
@@ -94,6 +95,7 @@ class Config:
     nodes: dict[str, NodeConfig]
     pstack: SkillPin = PSTACK_PIN
     matt_skills: SkillPin = MATT_SKILLS_PIN
+    review_family: ReviewFamily = "prefer_different"
 
 
 def family(model: str) -> str:
@@ -149,9 +151,22 @@ def load_config(
     path: Path | None = None,
     *,
     model_orders: Mapping[str, tuple[str, ...]] | None = None,
+    review_family: ReviewFamily = "prefer_different",
+    fresh_delivery: bool = False,
 ) -> Config:
+    if (
+        path is None
+        and model_orders is None
+        and fresh_delivery
+        and os.environ.get("FOREMAN_USE_SETTINGS") == "1"
+    ):
+        from foreman.settings import SettingsStore, resolve_settings
+
+        return resolve_settings(SettingsStore().load().settings).config
     with (path or DEFAULT_PATH).open("rb") as handle:
-        config = parse_config(tomllib.load(handle))
+        config = replace(
+            parse_config(tomllib.load(handle)), review_family=review_family
+        )
     if model_orders is None:
         if path is not None or (order := os.environ.get("FOREMAN_MODELS")) is None:
             return config
@@ -194,6 +209,8 @@ def order_for(
     models_used: dict[str, str],
     implement_models: list[str] | None = None,
 ) -> list[ModelSpec]:
+    if node == "review" and config.review_family == "configured_order":
+        return list(config.nodes[node].models)
     _, contributing = contributors_for(node, config, models_used, implement_models)
     return sorted(
         config.nodes[node].models, key=lambda model: model.family in contributing

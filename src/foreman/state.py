@@ -11,6 +11,7 @@ from typing_extensions import TypedDict
 
 from foreman.adapters import Session
 from foreman.check_output import TestReport
+from foreman.config import ReviewFamily
 from foreman.outcomes import Halt
 from foreman.proof import MutationRecord
 from foreman.readiness import MergeState
@@ -46,6 +47,7 @@ class RunState(BaseModel, frozen=True, extra="forbid"):
     # The commit of Foreman's code that started the run, saved at its first start and never replaced. Empty: that code ran no commit.
     release: str = ""
     model_orders: dict[str, tuple[str, ...]] | None = None
+    review_family: ReviewFamily = "prefer_different"
 
     def target(self) -> SpecTarget:
         """The admitted repository, issue and pinned base that every candidate binds."""
@@ -121,7 +123,7 @@ class ChecksState(BaseModel, frozen=True, extra="forbid"):
         )
 
 
-SCHEMA_VERSION = 52
+SCHEMA_VERSION = 53
 
 
 def checkpoint_serializer() -> JsonPlusSerializer:

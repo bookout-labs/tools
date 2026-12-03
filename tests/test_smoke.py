@@ -415,6 +415,7 @@ class SmokeTest(unittest.TestCase):
         self.assert_verdict(state, 1, "attempt.model_missing", "1 implement no model")
         for prior, reason, code in (
             (False, "no_other_family_configured", 0),
+            (False, "preference_disabled", 0),
             (False, "preceding_candidates_unavailable", 1),
             (True, "no_other_family_configured", 78),
             (True, "preceding_candidates_unavailable", 78),

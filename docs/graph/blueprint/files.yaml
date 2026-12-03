@@ -74,6 +74,17 @@ docs/graph/blueprint/prompts/implement.md:
 
       from the full check command. Give a specific way to stop or reverse the change.
 
+      Before returning an explanation for publication, check that all four headings
+      are on their own
+
+      lines outside code fences. Label the proof entries `Success` and `Failure`.
+      Fill in any missing
+
+      command or observed result so both examples can be checked from the text itself.
+      Close every code
+
+      fence.
+
       Write the explanation as it will appear on the published pull request, treating
       publication and the checks you ran as complete.
 

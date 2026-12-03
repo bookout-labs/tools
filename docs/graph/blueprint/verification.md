@@ -128,8 +128,18 @@ Use GitHub, the CARR record layer and T3 Code for authorized shared context (see
 | Smoke returns 0, a qualifying 78, a 78 missing evidence, or 1. | Only 0 and the T1 exceptions publish an annotated tag with the candidate schema. Other outcomes leave or restore the prior receiver and produce one report per failed SHA. |
 | The process exits during smoke or after the tag ref is created. | Startup treats the interrupted smoke as failed. A recorded pass can adopt the exact existing annotated tag without smoking again. Intake stays held if the prior receiver cannot recover. |
 | Replay finds an unreadable checkpoint. | The original delivery follows the existing saving-release route. A fresh start uses the newly active receiver. |
+| Upgrade with an open inherited run. Then roll back with an open run that pinned a settings profile. | In both directions, route the incompatible checkpoint to its saving release and preserve its bytes. The profile run continues with its saved order and review policy after the operator switches or corrupts the settings file. |
 
 Warp updates a factory from its connected production branch and retains the last valid definition if validation fails. Foreman adds an intake drain and live smoke because it replaces the running receiver. [Warp factory definition as code](https://docs.warp.dev/factories/factory-as-code/#validate-a-definition)
+
+## Host-local delivery settings
+
+| Replay | Expected trace |
+| --- | --- |
+| Start with settings disabled, with the file missing, or with no active profile. | The next run inherits the environment order or the packaged per-stage defaults, with the default reviewer family preference. |
+| Switch between saved profiles while a delivery is open. | Fresh admission picks up all six orders and the review policy of the selected profile. Wake, resume and scoring use the prior admission's checkpoint. |
+| Save invalid or stale settings, or attempt to submit an owner cap. | Preserve the prior file and revision. Report the validation or revision error. An invalid opted-in file on disk prevents fresh dispatch until repaired. |
+| Review chooses a model from a builder's family. | Both modes start a fresh session. Prefer-different tries qualified outside families first. Configured order records `preference_disabled` for the same-family selection, which smoke accepts. |
 
 ## Large-plan batches
 

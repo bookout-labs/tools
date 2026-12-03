@@ -127,6 +127,7 @@ OWNERS = (
             base_sha="a" * 40,
             release="b" * 40,
             model_orders=dict.fromkeys(MODEL_STAGES, ("gpt-test", "claude-test")),
+            review_family="configured_order",
         ),
         frozenset(RunState.model_fields),
         4,
