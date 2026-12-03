@@ -1,18 +1,28 @@
-import tests
-
 import os
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
+from unittest.mock import patch
 
 from pydantic import ValidationError
 
+from foreman.adapters import Outcome
+from foreman.config import MATT_SKILLS_PIN, PSTACK_PIN, ModelSpec
+from foreman.dispatch import DispatchRun
+from foreman.dry_run import SCRIPTED_SESSION_ID, SCRIPTED_TOTALS, SCRIPTED_USAGE, DryRun
+from foreman.skill_rules import (
+    PACKAGE_SKILLS,
+    SkillRule,
+    export_skills,
+    loaded_builder_methods,
+    stage_methods,
+)
 from foreman.stages import STAGES
-from foreman.config import MATT_SKILLS_PIN, PSTACK_PIN
-from foreman.dry_run import DryRun
-from foreman.skill_rules import PACKAGE_SKILLS, SkillRule, export_skills, stage_methods
-from foreman.state import PlanState
+from foreman.state import ChecksState, PlanState, ReviewState, RunState, StartSettings
+from foreman.worker import AttemptJournal, WorkerResult
 from skill_fixture import skill_fixture
+from tests import unittest
 
 
 class SkillRulesTest(unittest.TestCase):
@@ -63,6 +73,139 @@ class SkillRulesTest(unittest.TestCase):
                             for path in expected.values()
                         ),
                     )
+
+    def test_builder_only_reuses_pinned_methods_from_its_confirmed_session(self):
+        database = self.enterContext(closing(sqlite3.connect(":memory:")))
+        journal = AttemptJournal(database)
+        model = ModelSpec.parse("gpt-6.2-sol-high")
+        outcome = Outcome(
+            "ran",
+            session_id=SCRIPTED_SESSION_ID,
+            totals=SCRIPTED_TOTALS,
+            usage=SCRIPTED_USAGE,
+        )
+        workspace = DryRun()
+        root = Path("/pinned/skills")
+        formal = Path("/checkout/.claude/skills/formal-items/SKILL.md")
+        caller = {
+            "checks": ChecksState(),
+            "plan": PlanState(work_kind="feature"),
+            "review": ReviewState(),
+            "run": RunState(workspace="/checkout"),
+        }
+        prepared = {
+            "models": [model.name],
+            "methods": [],
+            "instruction": "",
+            "target": None,
+            "scope": None,
+        }
+        sent = []
+
+        def with_skills(plan, builder):
+            loaded_methods = (
+                loaded_builder_methods(
+                    builder, caller.get("attempts", []), PSTACK_PIN, journal
+                )
+                if builder
+                else ()
+            )
+            text, methods, roots = stage_methods(
+                "implement", caller, root, workspace, loaded_methods=loaded_methods
+            )
+            return {
+                **plan,
+                "methods": methods,
+                "read_roots": roots,
+                "instruction": text,
+            }
+
+        def handle(node, selected, state, instruction):
+            sent.append((state["dispatch_plan"], instruction))
+            return outcome
+
+        dispatch = DispatchRun(
+            handle,
+            workspace,
+            journal,
+            PSTACK_PIN.commit,
+            True,
+            lambda: prepared,
+            lambda *_: None,
+            StartSettings(human_login="ghost", max_tokens=1000, max_budget_usd="5"),
+            with_skills=with_skills,
+        )
+        fingerprint = dispatch.fingerprint()
+        reserve = {
+            "id": "next",
+            "model": model.name,
+            "work_allowance": 500,
+            "dollar_allowance": "1",
+            "fingerprint": fingerprint,
+        }
+        session = {
+            "model": model.name,
+            "session": outcome.session,
+            "fingerprint": fingerprint,
+        }
+        journal.reserve("previous")
+        journal.send("previous")
+        journal.finish("previous", WorkerResult(outcome, fingerprint))
+
+        with patch("foreman.skill_rules.target_skills", return_value=[formal]):
+            full = dispatch.worker_plan
+            prior = {
+                "stage": "implement",
+                "model": model.name,
+                "commit": PSTACK_PIN.commit,
+                "methods": full["methods"],
+                "outcome": "ran",
+                "attempt_id": "previous",
+            }
+            for label, saved, attempt, reuse in (
+                ("fresh", None, prior, False),
+                ("same conversation", session, prior, True),
+                (
+                    "changed methods",
+                    session,
+                    {**prior, "methods": full["methods"][:-1]},
+                    False,
+                ),
+                ("changed pin", session, {**prior, "commit": "f" * 40}, False),
+                ("missing receipt", session, {**prior, "attempt_id": "missing"}, False),
+                (
+                    "different conversation",
+                    {**session, "session": {**outcome.session, "id": "different"}},
+                    prior,
+                    False,
+                ),
+            ):
+                with self.subTest(label=label):
+                    caller["attempts"] = [attempt]
+                    worker = dispatch.prepare_launch(
+                        {
+                            "stage": "implement",
+                            "plan": full,
+                            "caller": {**caller, "builder_session": saved},
+                        },
+                        reserve,
+                        model,
+                    )
+                    self.assertTrue(callable(worker), worker)
+                    worker()
+                    received, text = sent.pop()
+                    self.assertEqual(received.get("resume"), saved and saved["session"])
+                    self.assertEqual(received["methods"], full["methods"])
+                    self.assertEqual(received["read_roots"], full["read_roots"])
+                    self.assertIn(f"Read {formal} in full", text)
+                    if reuse:
+                        self.assertIn("Continue applying the pinned skills", text)
+                        self.assertNotIn(str(root), text)
+                        self.assertLess(
+                            len(text.encode()), len(full["instruction"].encode())
+                        )
+                    else:
+                        self.assertEqual(text, full["instruction"])
 
     @unittest.skipUnless(
         os.environ.get("FOREMAN_PINNED_SKILL_REPO")

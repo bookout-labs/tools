@@ -1,14 +1,10 @@
-import tests
-
-from dataclasses import FrozenInstanceError, replace
 import json
-from pathlib import Path
 import shlex
 import subprocess
-from tempfile import TemporaryDirectory
 import tomllib
-import unittest
-
+from dataclasses import FrozenInstanceError, replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from foreman import glossary
@@ -16,7 +12,7 @@ from foreman.config import ModelSpec
 from foreman.delivery import stage_text
 from foreman.dry_run import DryRun, ScriptHandler
 from foreman.github import LinkedIssue, PullRequest
-from foreman.review_context import ReviewContext, ReviewSide, SCRIPTED_REVIEW_CONTEXT
+from foreman.review_context import SCRIPTED_REVIEW_CONTEXT, ReviewContext, ReviewSide
 from foreman.review_round import PASS_LABELS, history
 from foreman.stage_output import DispatchPlan
 from foreman.stages import STAGES
@@ -29,7 +25,7 @@ from foreman.workspace import (
     line_counts,
 )
 from test_adapters import fixture_process, worker_process
-
+from tests import unittest
 
 BASE_GLOSSARY = "Trusted base glossary from Foreman's installed revision (JSON):"
 
@@ -399,7 +395,9 @@ class WorkspaceReviewContextTest(unittest.TestCase):
             self.workspace.review_scope(base, small),
             self.workspace.review_scope(large_base, large),
         ]
-        for scope, (old, new) in zip(scopes, ((base, small), (large_base, large))):
+        for scope, (old, new) in zip(
+            scopes, ((base, small), (large_base, large)), strict=True
+        ):
             (diff,) = scope.commands
             executable, path = shlex.split(diff)
             self.assertEqual(executable, "cat")
@@ -611,7 +609,7 @@ class ReviewPassesTest(unittest.TestCase):
         original = DryRun.tracked_file
         for proposal in (None, b"invalid = { meaning = false, code_names = [] }"):
 
-            def tracked_file(workspace, commit, path):
+            def tracked_file(workspace, commit, path, proposal=proposal):
                 return (
                     proposal
                     if path == "glossary.toml"

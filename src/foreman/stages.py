@@ -1,69 +1,22 @@
 """Canonical worker contracts, methods and callbacks. Graph successors stay in delivery."""
 
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
-from graphlib import CycleError, TopologicalSorter
 import json
 import os
-from pathlib import Path
 import shlex
-from typing import ClassVar, Literal, TYPE_CHECKING
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from graphlib import CycleError, TopologicalSorter
+from pathlib import Path
+from typing import TYPE_CHECKING, ClassVar, Literal
 
-from foreman.contract import CONTRACT_PATH, parse_contract, protected
-from foreman.config import Config, ModelSpec, order_for, contributors_for, family
-from foreman.skill_rules import SkillMethod, SkillRule
-from foreman.outcomes import REPEATED_SPEC_REVISION, Halt, stopped
-from foreman.synthetic_trace import TraceCheck, TraceDraft
-from foreman.verify_evidence import bind_replay_dispositions, saved_replay
-from foreman.spec_check import SpecHistory, accept as accept_checked
-from foreman.slices import active, only
-from foreman.stage_output import (
-    Assumption,
-    StageOutput,
-    TriageOutput,
-    ResearchOutput,
-    SpecOutput,
-    SpecCheckOutput,
-    SpecCandidate,
-    SpecCitation,
-    SpecRejection,
-    PlanState,
-    AcceptanceTestsOutput,
-    ImplementOutput,
-    ReviewOutput,
-    UpdateContext,
-    SettledRuling,
-    SettledRulingRecord,
-    StoredSlice,
-    SliceRecord,
-    WorkKind,
-    spec_digest,
-    InvalidSlicePlan as InvalidSlicePlan,
-    AttemptRecord,
-    ReviewSelection,
-    SelectionReason,
-    ReviewState,
-    VerifyOutput,
-    VerifyState,
-    LARGE_PLAN_TRACE,
-)
+from pydantic import SerializerFunctionWrapHandler, model_serializer
 
+from foreman._raw import is_dict, is_list
 from foreman.check_output import canonical_test_id
+from foreman.config import Config, ModelSpec, contributors_for, family, order_for
+from foreman.contract import CONTRACT_PATH, parse_contract, protected
 from foreman.contracts import InvalidOutput
 from foreman.finding import PR_EXPLANATION
-from foreman.review_round import PASS_LABELS, history, accept
-from foreman.workspace import (
-    LargePlan,
-    RelatedCheckout,
-    Workspace,
-    ReviewScope,
-    UnrecognizedCheckout,
-    WorkState,
-    WorktreeInspectionFailed,
-    WorktreeState,
-    dirty_report,
-    related_path,
-)
 from foreman.github import (
     Forge,
     PublishedPullRequest,
@@ -71,12 +24,64 @@ from foreman.github import (
     ReviewMoved,
     reread_git,
 )
+from foreman.outcomes import REPEATED_SPEC_REVISION, Halt, stopped
 from foreman.pr_explanation import managed_section
 from foreman.review_context import ReviewContext
+from foreman.review_round import PASS_LABELS, accept, history
+from foreman.skill_rules import SkillMethod, SkillRule
+from foreman.slices import active, only
+from foreman.spec_check import SpecHistory
+from foreman.spec_check import accept as accept_checked
+from foreman.stage_output import (
+    LARGE_PLAN_TRACE,
+    AcceptanceTestsOutput,
+    Assumption,
+    AttemptRecord,
+    ImplementOutput,
+    PlanState,
+    ResearchOutput,
+    ReviewOutput,
+    ReviewSelection,
+    ReviewState,
+    SelectionReason,
+    SettledRuling,
+    SettledRulingRecord,
+    SliceRecord,
+    SpecCandidate,
+    SpecCheckOutput,
+    SpecCitation,
+    SpecOutput,
+    SpecRejection,
+    StageOutput,
+    StoredSlice,
+    TriageOutput,
+    UpdateContext,
+    VerifyOutput,
+    VerifyState,
+    WorkKind,
+    spec_digest,
+)
+from foreman.stage_output import (
+    InvalidSlicePlan as InvalidSlicePlan,
+)
 from foreman.studio import TOOLS
+from foreman.synthetic_trace import TraceCheck, TraceDraft
+from foreman.verify_evidence import bind_replay_dispositions, saved_replay
+from foreman.workspace import (
+    LargePlan,
+    RelatedCheckout,
+    ReviewScope,
+    UnrecognizedCheckout,
+    Workspace,
+    WorkState,
+    WorktreeInspectionFailed,
+    WorktreeState,
+    dirty_report,
+    related_path,
+)
 
 if TYPE_CHECKING:
-    from foreman.state import DeliveryState, DeliveryUpdate, WorkerState
+    from foreman.state import DeliveryState, DeliveryUpdate
 
 
 @dataclass(frozen=True)
@@ -342,7 +347,7 @@ def reject_candidate(
             "spec_rejection": reason,
         }
     )
-    update: "DeliveryUpdate" = {"plan": planning, "human_question": ""}
+    update: DeliveryUpdate = {"plan": planning, "human_question": ""}
     if planning.spec_failures - spec_rejections_at_start >= max_rounds:
         update.update(stopped(Halt.spec_cap, detail))
     return update
@@ -627,6 +632,70 @@ def accept_review(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
     return update
 
 
+def compact_evidence(
+    fields: dict[str, object], root: str, *, inline: str | None = None
+) -> dict[str, object]:
+    """Replace substantial duplicates with references to complete copies in the prompt."""
+    first: dict[str, str] = {}
+
+    def visit(value: object, path: str, inline_value: bool) -> object:
+        encoded = (
+            json.dumps(value, sort_keys=True)
+            if isinstance(value, str) or is_dict(value) or is_list(value)
+            else ""
+        )
+        # Keep identifiers, revisions and other short values inline.
+        if (
+            len(encoded) >= 80
+            and not inline_value
+            and (origin := first.get(encoded)) is not None
+        ):
+            reference = {"$ref": origin}
+            if len(json.dumps(reference)) < len(encoded):
+                return reference
+        compacted: object = value
+        if is_dict(value):
+            compacted = {
+                key: visit(
+                    item,
+                    f"{path}/{str(key).replace('~', '~0').replace('/', '~1')}",
+                    inline_value,
+                )
+                for key, item in value.items()
+            }
+        elif is_list(value):
+            compacted = [
+                visit(item, f"{path}/{index}", inline_value)
+                for index, item in enumerate(value)
+            ]
+        if len(encoded) >= 80 and compacted == value:
+            first.setdefault(encoded, path)
+        return compacted
+
+    if inline is not None and inline in fields:
+        fields = {inline: fields[inline], **fields}
+    return {
+        key: visit(value, f"{root}/{key}", key == inline)
+        for key, value in fields.items()
+    }
+
+
+class PromptPlan(PlanState, frozen=True):
+    @model_serializer(mode="wrap")
+    def prompt_dump(
+        self, serialize: SerializerFunctionWrapHandler
+    ) -> dict[str, object]:
+        return compact_evidence(serialize(self), "#/plan", inline="slice")
+
+
+class PromptReview(ReviewState, frozen=True):
+    @model_serializer(mode="wrap")
+    def prompt_dump(
+        self, serialize: SerializerFunctionWrapHandler
+    ) -> dict[str, object]:
+        return compact_evidence(serialize(self), "#/review", inline="findings")
+
+
 def implement_preparation(
     state: "DeliveryState", workspace: Workspace, forge: Forge
 ) -> Preparation:
@@ -657,12 +726,14 @@ def implement_preparation(
 
 def implementation_projection(
     state: "DeliveryState", workspace: Workspace
-) -> tuple["WorkerState", ReviewContext | None]:
+) -> tuple[Mapping[str, object], ReviewContext | None]:
     from foreman.lane_workspace import LaneWorkspace
 
-    projected: WorkerState = {
+    plan = only(state["plan"], active(workspace, state))
+    projected: dict[str, object] = {
         **state,
-        "plan": only(state["plan"], active(workspace, state)),
+        "plan": PromptPlan.model_validate(plan, from_attributes=True),
+        "review": PromptReview.model_validate(state["review"], from_attributes=True),
     }
     if isinstance(workspace, LaneWorkspace):
         projected["run"] = state["run"].model_copy(
@@ -897,12 +968,12 @@ def review_preparation(
 
 def review_projection(
     state: "DeliveryState", workspace: Workspace
-) -> tuple["WorkerState", ReviewContext | None]:
+) -> tuple[Mapping[str, object], ReviewContext | None]:
     assert "dispatch_plan" in state
     review_state, plan = state["review"], state["dispatch_plan"]
     assert plan["target"] is not None
     target = plan["target"]
-    worker_state: WorkerState = {**state}
+    worker_state: dict[str, object] = dict(state)
     if (
         history({"rounds": review_state.review_findings}).next_pass(
             target["headRefOid"], target["baseRefOid"]
@@ -912,6 +983,10 @@ def review_projection(
         # Pass (a) reads the issue text the run carries, not the plan's account of itself. Only the worker's prompt reads this state.
         worker_state.pop("plan", None)
         worker_state["review"] = ReviewState(review_run_id=review_state.review_run_id)
+    else:
+        worker_state["review"] = PromptReview.model_validate(
+            review_state, from_attributes=True
+        )
     base, head = target["baseRefOid"], target["headRefOid"]
     # A restored dispatch may have a saved plan before this process has observed the trees.
     reread_git(lambda: workspace.review_scope(base, head))
@@ -961,8 +1036,8 @@ class Stage:
     prepare: Callable[["DeliveryState", Workspace, Forge], Preparation] = no_preparation
     accept: Callable[[StageOutput, Acceptance], "DeliveryUpdate"] = accept_output
     project: Callable[
-        ["DeliveryState", Workspace], tuple["WorkerState", ReviewContext | None]
-    ] = lambda state, workspace: ({**state}, None)
+        ["DeliveryState", Workspace], tuple[Mapping[str, object], ReviewContext | None]
+    ] = lambda state, workspace: (state.copy(), None)
 
     models: Callable[[str, "DeliveryState", Config], list[ModelSpec]] = (
         lambda name, state, config: order_for(
@@ -1037,7 +1112,7 @@ def spec_check_models(
 
 def spec_check_projection(
     state: "DeliveryState", workspace: Workspace
-) -> tuple["WorkerState", ReviewContext | None]:
+) -> tuple[Mapping[str, object], ReviewContext | None]:
     plan = state["plan"]
     assert plan.spec_candidate is not None
     # A draft answer keeps its original binding as context across revisions. A checker's answer is scoped to its candidate.

@@ -1,11 +1,11 @@
 """Select, execute and settle one checkpointed Implement batch."""
 
+import os
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass, replace
 from decimal import Decimal
-import os
 from typing import TypeVar
 
 from langgraph.types import interrupt
@@ -28,6 +28,8 @@ from foreman.lane_questions import (
 )
 from foreman.lanes import BuildLane, LanePlan
 from foreman.outcomes import RESUMABLE_HALTS, Halt, stopped
+from foreman.report import no_rewrite
+from foreman.slices import only
 from foreman.stage_output import (
     AttemptRecord,
     DispatchContinuation,
@@ -48,13 +50,11 @@ from foreman.state import (
     TraceCursor,
     TraceTurn,
 )
-from foreman.report import no_rewrite
-from foreman.slices import only
 from foreman.steps import StageRun, cancel, human_stop
 from foreman.synthetic_trace import trace_dispatch
-from foreman.workspace import ContainerUnavailable, WorkspaceError
 from foreman.usd import BudgetUsd, usd_text
 from foreman.worker import WorkerResult
+from foreman.workspace import ContainerUnavailable, WorkspaceError
 
 
 @dataclass(frozen=True)

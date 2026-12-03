@@ -1,11 +1,11 @@
+import json
+import subprocess
+import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from io import StringIO
-import json
 from pathlib import Path
-import subprocess
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import Mock, patch
 
 import httpx
@@ -26,7 +26,6 @@ from foreman.scanners import (
     ScannerStatus,
     ScanStepResult,
 )
-
 
 REPO = "other-owner/other-repo"
 SECRET = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"

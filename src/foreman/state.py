@@ -1,7 +1,7 @@
 """Delivery graph state channels and their reducers."""
 
-from collections.abc import Mapping
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Literal, NotRequired
 
@@ -10,9 +10,9 @@ from pydantic import BaseModel, NonNegativeInt, PlainValidator
 from typing_extensions import TypedDict
 
 from foreman.adapters import Session
-from foreman.outcomes import Halt
 from foreman.check_output import TestReport
 from foreman.config import ReviewFamily
+from foreman.outcomes import Halt
 from foreman.proof import MutationRecord
 from foreman.readiness import MergeState
 from foreman.skill_rules import SkillFailureReason
@@ -23,11 +23,18 @@ from foreman.stage_output import (
     DispatchStage,
     Reservation,
     SpecTarget,
+)
+from foreman.stage_output import (
     PlanState as PlanState,
+)
+from foreman.stage_output import (
     ReviewState as ReviewState,
+)
+from foreman.stage_output import (
     VerifyState as VerifyState,
 )
-from foreman.workspace import BaseMerge, RelatedCheckout, WorkState as WorkState
+from foreman.workspace import BaseMerge, RelatedCheckout
+from foreman.workspace import WorkState as WorkState
 
 
 class RunState(BaseModel, frozen=True, extra="forbid"):
@@ -298,7 +305,7 @@ class DeliveryFields(TypedDict, total=False):
     # Issues the run returns to admission as OWNER/NAME#N: open dependents after its merge, or the children it filed.
     released: list[str]
     scores: list[ScoreRecord]
-    halt: Annotated[Halt, PlainValidator(lambda code: Halt(code).value)] | None
+    halt: Annotated[str, PlainValidator(lambda code: Halt(code).value)] | None
     halt_detail: str
 
 
@@ -315,16 +322,6 @@ class DeliveryState(DeliveryFields):
 
     review: ReviewState
     plan: PlanState
-    checks: ChecksState
-    run: RunState
-    stop: NotRequired[str]
-
-
-class WorkerState(DeliveryFields):
-    """The admitted state projected into a worker call. Review's first pass omits the plan."""
-
-    review: ReviewState
-    plan: NotRequired[PlanState]
     checks: ChecksState
     run: RunState
     stop: NotRequired[str]

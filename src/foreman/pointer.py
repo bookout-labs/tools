@@ -1,11 +1,11 @@
 """The file an engine repository keeps so it points at this repo."""
 
-from pathlib import Path
 import re
+from pathlib import Path
 from typing import NotRequired
-from typing_extensions import TypedDict
 
 import yaml
+from typing_extensions import TypedDict
 
 from foreman._raw import is_dict
 

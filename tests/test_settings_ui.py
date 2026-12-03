@@ -1,17 +1,17 @@
 """Exercise the private page, its API, and signed delivery on real local sockets."""
 
+import json
+import os
+import re
+import threading
+import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from hashlib import sha256
 from http.client import HTTPConnection
 from io import StringIO
-import json
-import os
 from pathlib import Path
-import re
-import threading
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import Mock, patch
 
 from foreman.cli import main

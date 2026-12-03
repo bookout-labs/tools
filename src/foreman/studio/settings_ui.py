@@ -1,11 +1,11 @@
 """The private receiver's settings routes and offline page."""
 
-from dataclasses import asdict
 import hmac
-from http.server import BaseHTTPRequestHandler
-from ipaddress import IPv4Address
 import json
 import re
+from dataclasses import asdict
+from http.server import BaseHTTPRequestHandler
+from ipaddress import IPv4Address
 from secrets import token_urlsafe
 from urllib.parse import parse_qs
 
@@ -22,8 +22,8 @@ from foreman.settings import (
     SettingsStore,
     StaleSettings,
     StoredSettings,
-    settings_caps,
     resolve_settings,
+    settings_caps,
 )
 from foreman.studio.host import LOCAL
 

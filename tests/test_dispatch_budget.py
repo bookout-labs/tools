@@ -1,21 +1,21 @@
 """Dollar limits at the delivery and subprocess boundaries."""
 
-import tests
-
+import json
 from dataclasses import replace
 from decimal import Decimal
-import json
 from pathlib import Path
 from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import patch
 
 from langgraph.checkpoint.memory import InMemorySaver
+
+from container_double import container_route
 from foreman.adapters import Outcome, Usage
 from foreman.budget import claude_spend
 from foreman.cli import run_exit_code
 from foreman.config import ModelSpec, load_config
+from foreman.contract import CONTRACT_PATH
 from foreman.delivery import MODEL_STAGES, LiveRun, compile_delivery
 from foreman.dry_run import (
     CLEAR,
@@ -27,9 +27,9 @@ from foreman.dry_run import (
 )
 from foreman.runner import run_live_delivery, snapshot_result
 from foreman.state import (
-    ReviewState,
-    PlanState,
     ChecksState,
+    PlanState,
+    ReviewState,
     RunState,
     StartSettings,
     checkpoint_serializer,
@@ -37,10 +37,9 @@ from foreman.state import (
 from foreman.usd import BudgetUsd
 from foreman.worker import CliWorker
 from foreman.workspace import WorkState
-from test_dollar_allowance import NEEDS_HUMAN, attempt
-from skill_fixture import fixture_skills, skill_fixture, verify_checkout
-from foreman.contract import CONTRACT_PATH
 from publication_fixture import contract_text
+from skill_fixture import fixture_skills, skill_fixture, verify_checkout
+from test_dollar_allowance import NEEDS_HUMAN, attempt
 from test_runner import (
     APPROVE,
     EMPTY_SLICE,
@@ -50,8 +49,7 @@ from test_runner import (
     fixture_process,
     worker_reply,
 )
-from container_double import container_route
-
+from tests import unittest
 
 CLAUDE = ModelSpec.parse("claude-opus-5-5-high")
 NEXT_CLAUDE = ModelSpec.parse("claude-opus-5-5-max")
@@ -135,7 +133,16 @@ class DispatchBudgetTests(unittest.TestCase):
                 )
                 calls = []
 
-                def handler(node, model, state, instruction):
+                def handler(
+                    node,
+                    model,
+                    state,
+                    instruction,
+                    *,
+                    calls=calls,
+                    script=script,
+                    stage=stage,
+                ):
                     if node == stage:
                         calls.append((model.name, state["dispatch_plan"]["budget_usd"]))
                         if len(calls) == 1:
@@ -220,7 +227,7 @@ class DispatchBudgetTests(unittest.TestCase):
         result = walk(worker)
         self.assertEqual(result["stop"], "needs_human")
         self.assertEqual(len(argv), 2)
-        for args, expected in zip(argv, ("0.2", "0.1")):
+        for args, expected in zip(argv, ("0.2", "0.1"), strict=True):
             self.assertEqual(args.count("--max-budget-usd"), 1)
             self.assertEqual(args[args.index("--max-budget-usd") + 1], expected)
         overshoot = True
@@ -236,7 +243,7 @@ class DispatchBudgetTests(unittest.TestCase):
             with self.subTest(model=model.name):
                 received = []
 
-                def other_runner(args, cwd, env):
+                def other_runner(args, cwd, env, *, received=received):
                     received.append(args)
                     return worker_reply(args, NEEDS_HUMAN)
 
@@ -285,7 +292,16 @@ class DispatchBudgetTests(unittest.TestCase):
                     calls = []
                     blocked = kind == "quota" and cost >= 0.2
 
-                    def handler(node, model, state, instruction):
+                    def handler(
+                        node,
+                        model,
+                        state,
+                        instruction,
+                        *,
+                        calls=calls,
+                        cost=cost,
+                        kind=kind,
+                    ):
                         calls.append(state["dispatch_plan"]["budget_usd"])
                         return Outcome(
                             kind if len(calls) == 1 else "ran",
@@ -375,7 +391,16 @@ class DispatchBudgetTests(unittest.TestCase):
             with self.subTest(kind=kind, has_usage=has_usage):
                 calls = []
 
-                def handler(node, model, state, instruction):
+                def handler(
+                    node,
+                    model,
+                    state,
+                    instruction,
+                    *,
+                    calls=calls,
+                    has_usage=has_usage,
+                    kind=kind,
+                ):
                     calls.append(model.name)
                     return Outcome(
                         kind,
@@ -415,7 +440,7 @@ class DispatchBudgetTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 calls = []
 
-                def handler(node, model, state, instruction):
+                def handler(node, model, state, instruction, *, calls=calls, kind=kind):
                     calls.append(state["dispatch_plan"]["budget_usd"])
                     usage = Usage(
                         cache_read_input_tokens=0,
@@ -497,7 +522,7 @@ class DispatchBudgetTests(unittest.TestCase):
             with self.subTest(reply=reply):
                 received = []
 
-                def handler(*args, **kwargs):
+                def handler(*args, received=received, reply=reply, **kwargs):
                     received.append(args[2]["dispatch_plan"]["budget_usd"])
                     return reply
 

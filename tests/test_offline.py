@@ -1,13 +1,12 @@
 """Exercise the offline policy through real subprocess transports."""
 
-import tests
-
-from pathlib import Path
 import socket
 import subprocess
 import sys
+from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
+
+from tests import unittest
 
 
 class OfflineSuiteTest(unittest.TestCase):

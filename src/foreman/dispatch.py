@@ -1,10 +1,10 @@
 """Durably reserve and reconcile paid worker invocations."""
 
-from collections.abc import Callable
+import operator
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from functools import cached_property
-import operator
 from typing import Annotated, Protocol, TypedDict
 from uuid import uuid4
 
@@ -12,15 +12,11 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
 
+from foreman import budget as budget_policy
+from foreman import stage_output
+from foreman import workspace as worktrees
 from foreman._raw import is_dict, is_list
 from foreman.adapters import Outcome, Session
-from foreman.budget import (
-    Remaining,
-    budget_stop,
-    cut_off,
-    dollar_admission,
-    work_tokens,
-)
 from foreman.config import ModelDependencyMissing, ModelSpec
 from foreman.contracts import InvalidOutput as InvalidOutput
 from foreman.dispatch_outcome import settle
@@ -29,28 +25,11 @@ from foreman.github import ForgeError, ReviewMoved
 from foreman.outcomes import Halt
 from foreman.redaction import redact
 from foreman.skill_rules import SkillMissing
-from foreman.stage_output import (
-    Attempt,
-    AttemptRecord,
-    AttemptUsage,
-    DispatchContinuation,
-    DispatchPlanRecord,
-    DispatchResume,
-    Reservation,
-    spec_digest,
-)
-from foreman.state import DeliveryState, StartSettings, WorkerState
+from foreman.stage_output import Attempt
 from foreman.stages import STAGES
+from foreman.state import BuilderSession, DeliveryState, StartSettings
 from foreman.usd import BudgetUsd, usd_text
 from foreman.worker import AttemptJournal, WorkerResult
-from foreman.workspace import (
-    UnrecognizedCheckout,
-    WorkState,
-    Workspace,
-    WorkspaceError,
-    WorktreeState,
-    dirty_report,
-)
 
 
 class Handler(Protocol):
@@ -58,25 +37,24 @@ class Handler(Protocol):
         self,
         node: str,
         model: ModelSpec | None,
-        state: WorkerState,
+        state: Mapping[str, object],
         instruction: str,
         /,
     ) -> Outcome: ...
 
 
-class DispatchInput(DispatchResume):
+class DispatchInput(stage_output.DispatchResume):
     caller: DeliveryState
     stage: str
 
 
-class DispatchResult(DispatchContinuation, total=False):
-    attempts: Annotated[list[AttemptRecord], operator.add]
+class DispatchResult(stage_output.DispatchContinuation, total=False):
+    attempts: Annotated[list[stage_output.AttemptRecord], operator.add]
     output: dict[str, object]
     halt: Halt
     detail: str
-    session: (
-        Session | None
-    )  # The native session of an accepted builder answer, which the builder keeps for the PR, or None to end it (D5).
+    # The native session of an accepted builder answer, kept for the PR, or None to end it (D5).
+    session: Session | None
 
 
 class DispatchState(DispatchInput, DispatchResult):
@@ -84,7 +62,7 @@ class DispatchState(DispatchInput, DispatchResult):
 
 
 class DispatchUpdate(DispatchResult, total=False):
-    reservation: Reservation | None
+    reservation: stage_output.Reservation | None
 
 
 class DispatchFailure(TypedDict):
@@ -94,7 +72,7 @@ class DispatchFailure(TypedDict):
 
 @dataclass(frozen=True)
 class DispatchQuote:
-    plan: DispatchPlanRecord
+    plan: stage_output.DispatchPlanRecord
     index: int
     fingerprint: str
 
@@ -102,33 +80,41 @@ class DispatchQuote:
 @dataclass(frozen=True)
 class DispatchRun:
     handler: Handler
-    workspace: Workspace
+    workspace: worktrees.Workspace
     journal: AttemptJournal | None
     commit: str
     edits: bool
-    prepare: Callable[[], DispatchPlanRecord]
+    prepare: Callable[[], stage_output.DispatchPlanRecord]
     validate: Callable[
-        [DispatchPlanRecord, str, dict[str, object]], None
+        [stage_output.DispatchPlanRecord, str, dict[str, object]], None
     ]  # The stage's schema and own checks of an answer.
     start: StartSettings  # The login and caps of the run's start, for every call, in-flight or new.
     owned: str = ""
-    with_skills: Callable[[DispatchPlanRecord], DispatchPlanRecord] | None = None
+    with_skills: (
+        Callable[
+            [stage_output.DispatchPlanRecord, BuilderSession | None],
+            stage_output.DispatchPlanRecord,
+        ]
+        | None
+    ) = None
 
     @cached_property
-    def plan(self) -> DispatchPlanRecord:
+    def plan(self) -> stage_output.DispatchPlanRecord:
         return self.prepare()
 
     @cached_property
-    def worker_plan(self) -> DispatchPlanRecord:
-        return (
-            self.with_skills(self.plan) if self.with_skills is not None else self.plan
-        )
+    def worker_plan(self) -> stage_output.DispatchPlanRecord:
+        if self.with_skills is None:
+            return self.plan
+        return self.with_skills(self.plan, None)
 
-    def fingerprint(self, tree: WorktreeState | None = None) -> str:
+    def fingerprint(self, tree: worktrees.WorktreeState | None = None) -> str:
         if not self.edits:
             return ""
         tree = tree or self.workspace.inspect()
-        return spec_digest([tree.branch, tree.head, self.workspace.fingerprint()])
+        return stage_output.spec_digest(
+            [tree.branch, tree.head, self.workspace.fingerprint()]
+        )
 
     @staticmethod
     def clean(outcome: Outcome) -> Outcome:
@@ -148,12 +134,18 @@ class DispatchRun:
         )
 
     def resume(
-        self, state: DispatchState, reservation: Reservation, model: ModelSpec
-    ) -> DispatchPlanRecord:
+        self,
+        state: DispatchState,
+        reservation: stage_output.Reservation,
+        model: ModelSpec,
+    ) -> stage_output.DispatchPlanRecord:
         """Resume a follow-up or the builder's conversation on its saved checkout (D5)."""
         if (turn := state.get("followup")) and turn["session"]:
             answer = turn["answer"]
-            plan: DispatchPlanRecord = {**self.worker_plan, "resume": turn["session"]}
+            plan: stage_output.DispatchPlanRecord = {
+                **self.worker_plan,
+                "resume": turn["session"],
+            }
             return (
                 {**plan, "repair": answer}
                 if isinstance(answer, str)
@@ -173,11 +165,17 @@ class DispatchRun:
             and (saved["model"], saved["fingerprint"])
             == (model.name, reservation["fingerprint"])
         ):
-            return {**self.worker_plan, "resume": saved["session"]}
+            plan = self.plan
+            if self.with_skills is not None:
+                plan = self.with_skills(plan, saved)
+            return {**plan, "resume": saved["session"]}
         return self.worker_plan.copy()
 
     def prepare_launch(
-        self, state: DispatchState, reservation: Reservation, model: ModelSpec
+        self,
+        state: DispatchState,
+        reservation: stage_output.Reservation,
+        model: ModelSpec,
     ) -> Callable[[], WorkerResult] | DispatchFailure:
         """Check a reservation before send and return the worker call without journal access."""
         stage, plan = state["stage"], state.get("plan")
@@ -191,7 +189,7 @@ class DispatchRun:
             ):
                 raise ReviewMoved()
             allowance = reservation["dollar_allowance"]
-            worker_plan: DispatchPlanRecord = {
+            worker_plan: stage_output.DispatchPlanRecord = {
                 **self.resume(state, reservation, model),
                 "budget_usd": allowance if allowance != "0" else None,
             }
@@ -201,7 +199,7 @@ class DispatchRun:
             if reservation["fingerprint"] != self.fingerprint():
                 return {
                     "halt": Halt.dirty_worktree,
-                    "detail": dirty_report(
+                    "detail": worktrees.dirty_report(
                         self.workspace.root,
                         "The checkout differs from the tree saved on the reservation of a call never sent. Restore it to that tree, then add Ready.",
                         (),
@@ -211,12 +209,12 @@ class DispatchRun:
             return {"halt": Halt.invalid_output, "detail": str(exc)}
         except ReviewMoved:
             raise
-        except (SkillMissing, ForgeError, WorkspaceError) as exc:
+        except (SkillMissing, ForgeError, worktrees.WorkspaceError) as exc:
             return {
                 "halt": Halt.skill_missing
                 if isinstance(exc, SkillMissing)
                 else Halt.dirty_worktree
-                if isinstance(exc, UnrecognizedCheckout)
+                if isinstance(exc, worktrees.UnrecognizedCheckout)
                 else Halt.git_failed,
                 "detail": str(exc),
             }
@@ -232,14 +230,17 @@ class DispatchRun:
             )
             try:
                 fingerprint: str | None = self.fingerprint()
-            except WorkspaceError:
+            except worktrees.WorkspaceError:
                 fingerprint = None
             return WorkerResult(outcome, fingerprint)
 
         return invoke
 
     def launch(
-        self, state: DispatchState, reservation: Reservation, model: ModelSpec
+        self,
+        state: DispatchState,
+        reservation: stage_output.Reservation,
+        model: ModelSpec,
     ) -> WorkerResult | DispatchFailure:
         invoke = self.prepare_launch(state, reservation, model)
         if not callable(invoke):
@@ -254,10 +255,10 @@ class DispatchRun:
     def charge(
         self,
         state: DispatchState,
-        reservation: Reservation,
+        reservation: stage_output.Reservation,
         model: ModelSpec,
         outcome: Outcome | None,
-    ) -> AttemptRecord:
+    ) -> stage_output.AttemptRecord:
         plan, usage = state.get("plan"), outcome.usage if outcome else None
         assert plan is not None
         record = Attempt(
@@ -268,7 +269,7 @@ class DispatchRun:
             outcome=outcome.kind if outcome else "interrupted",
             prompt_bytes=outcome.prompt_bytes if outcome else None,
             native_usage=outcome.native_usage if outcome else None,
-            usage=AttemptUsage(
+            usage=stage_output.AttemptUsage(
                 input=usage.input_tokens,
                 output=usage.output_tokens,
                 cache_read=usage.cache_read_input_tokens,
@@ -283,7 +284,7 @@ class DispatchRun:
             record["detail"] = f"{model.name}: {outcome.kind}. {outcome.detail}".strip()
         if record["outcome"] == "cli_missing":
             return record
-        if work_tokens([record]) is None:
+        if budget_policy.work_tokens([record]) is None:
             record["work_charge"] = max(
                 usage.input_tokens + usage.output_tokens if usage else 0,
                 reservation["work_allowance"],
@@ -328,11 +329,11 @@ class DispatchRun:
                 saved := {state.get("fingerprint"), self.owned} - {None, ""}
             ):
                 worktree = self.workspace.inspect()
-                if detail := caller.get("work", WorkState()).misplaced(
+                if detail := caller.get("work", worktrees.WorkState()).misplaced(
                     self.workspace.root, worktree
                 ):
                     return {"halt": Halt.dirty_worktree, "detail": detail}
-                if not worktree.clean and not cut_off(attempts, stage):
+                if not worktree.clean and not budget_policy.cut_off(attempts, stage):
                     detail = (
                         "The worktree edits differ from the saved attempt."
                         if saved
@@ -345,10 +346,10 @@ class DispatchRun:
             return {"halt": Halt.invalid_output, "detail": str(exc)}
         except ReviewMoved:
             raise
-        except (ForgeError, WorkspaceError) as exc:
+        except (ForgeError, worktrees.WorkspaceError) as exc:
             return {
                 "halt": Halt.dirty_worktree
-                if isinstance(exc, UnrecognizedCheckout)
+                if isinstance(exc, worktrees.UnrecognizedCheckout)
                 else Halt.git_failed,
                 "detail": str(exc),
             }
@@ -365,7 +366,7 @@ class DispatchRun:
                     "scope": quote.plan["scope"],
                 },
             )
-        except (SkillMissing, WorkspaceError) as exc:
+        except (SkillMissing, worktrees.WorkspaceError) as exc:
             return {
                 "halt": Halt.skill_missing
                 if isinstance(exc, SkillMissing)
@@ -376,15 +377,15 @@ class DispatchRun:
     def reserve_share(
         self,
         state: DispatchState,
-        plan: DispatchPlanRecord,
+        plan: stage_output.DispatchPlanRecord,
         index: int,
         fingerprint: str,
         tokens: int,
         budget: str,
-    ) -> Reservation:
+    ) -> stage_output.Reservation:
         caller, model = state["caller"], plan["models"][index]
         limits = caller["run"]
-        identity = spec_digest(
+        identity = stage_output.spec_digest(
             [
                 uuid4().hex,
                 limits.repo.lower(),
@@ -402,7 +403,7 @@ class DispatchRun:
         )
         if self.journal is not None:
             self.journal.reserve(identity)
-        return Reservation(
+        return stage_output.Reservation(
             id=identity,
             model=model,
             work_allowance=tokens,
@@ -418,7 +419,9 @@ def reserve(state: DispatchState, runtime: Runtime[DispatchRun]) -> DispatchUpda
     charged = (state["caller"].get("attempts", []) + state.get("attempts", []))[
         caps.budget_attempt_offset :
     ]
-    if detail := budget_stop(caps.max_tokens, caps.max_budget_usd, charged):
+    if detail := budget_policy.budget_stop(
+        caps.max_tokens, caps.max_budget_usd, charged
+    ):
         return {"halt": Halt.budget_exceeded, "detail": detail}
     prepared = run.quote(state)
     if prepared is None:
@@ -429,9 +432,11 @@ def reserve(state: DispatchState, runtime: Runtime[DispatchRun]) -> DispatchUpda
     if not isinstance(prepared, DispatchQuote):
         return {**prepared}
     plan, index = prepared.plan, prepared.index
-    assert (work := work_tokens(charged)) is not None
-    dollars = dollar_admission(BudgetUsd(Decimal(caps.max_budget_usd)), charged)
-    assert isinstance(dollars, Remaining)
+    assert (work := budget_policy.work_tokens(charged)) is not None
+    dollars = budget_policy.dollar_admission(
+        BudgetUsd(Decimal(caps.max_budget_usd)), charged
+    )
+    assert isinstance(dollars, budget_policy.Remaining)
     reservation = run.reserve_share(
         state,
         plan,

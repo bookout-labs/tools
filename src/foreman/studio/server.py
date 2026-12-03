@@ -2,11 +2,12 @@
 
 import argparse
 import fcntl
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-from pathlib import Path
 import sqlite3
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from threading import Thread
+
 from typing_extensions import override
 
 from foreman._raw import is_dict
@@ -23,7 +24,7 @@ from foreman.studio.controller import Controller
 from foreman.studio.host import LOCAL, Host
 from foreman.studio.intake import Intake
 from foreman.studio.journal import Deployment, Envelope, Journal
-from foreman.studio.publish import Publisher, TAG
+from foreman.studio.publish import TAG, Publisher
 from foreman.workspace import commit_sha
 
 

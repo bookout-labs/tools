@@ -1,6 +1,3 @@
-import tests
-
-from dataclasses import dataclass, field
 import hashlib
 import hmac
 import io
@@ -8,18 +5,18 @@ import json
 import os
 import socket
 import threading
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-import unittest
 from unittest.mock import patch
-from contextlib import redirect_stderr, redirect_stdout
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from foreman.accept import AcceptError, Accepted, MergeRun, OpenRun, accept_event
+from foreman.accept import Accepted, AcceptError, MergeRun, OpenRun, accept_event
 from foreman.cli import main, started_by
 from foreman.github import BATCH_CHILD, BOT_LOGIN, ForgeError
 from foreman.receiver import MAX_BODY, listener
@@ -49,6 +46,7 @@ from test_runner import (
     slice_body,
     worker_reply,
 )
+from tests import unittest
 
 
 def delivery(label="Ready", action="labeled", **issue):
@@ -150,7 +148,10 @@ class AcceptTest(unittest.TestCase):
     ):
         """S26: an issues closed delivery on a real issue with no open run answers recheck from the delivery alone, for any
         sender, Foreman's App included. A closed issue an open run owns, or a closed pull request, is ignored."""
-        closed = lambda login: {**delivery(action="closed"), "sender": {"login": login}}
+
+        def closed(login):
+            return {**delivery(action="closed"), "sender": {"login": login}}
+
         for login in ("octocat", "bookout-labs-foreman[bot]"):
             with self.subTest(login=login):
                 self.assertEqual(
@@ -230,9 +231,9 @@ class AcceptTest(unittest.TestCase):
                 "Other/Engine": [MergeRun(8, 12)],
             }
         )
-        wake = lambda *issues: [
-            Accepted("wake", "Example/Engine", issue) for issue in issues
-        ]
+
+        def wake(*issues):
+            return [Accepted("wake", "Example/Engine", issue) for issue in issues]
 
         def pull(event, number, action="closed", repo="Example/Engine"):
             return accept_event(

@@ -1,15 +1,15 @@
 """Shared dispatch recovery across killed processes (DP2-DP4)."""
 
-from dataclasses import replace
 import json
 import os
-from pathlib import Path
 import signal
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 import time
 import unittest
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -24,19 +24,16 @@ from foreman.config import ModelSpec, load_config
 from foreman.delivery import DEFAULT_TOKEN_CAP, LiveRun
 from foreman.dispatch import DispatchRun, InvalidOutput
 from foreman.dry_run import SCRIPTED_USAGE, ScriptHandler
-from foreman.github import LiveForge
 from foreman.runner import issue_lock, run_live_delivery
+from foreman.stage_output import DispatchPlan, TriageOutput, parse_output
 from foreman.state import (
-    SCHEMA_VERSION,
     CheckpointVersionError,
     StartSettings,
     checkpoint_serializer,
 )
-from foreman.stage_output import DispatchPlan, TriageOutput, parse_output
 from foreman.worker import CliWorker, assignment, run_worker_command
 from foreman.workspace import LiveWorkspace, WorkspaceError, WorktreeState
-from tests.skill_fixture import skill_fixture, verify_checkout
-from test_delivery import EMPTY_SLICE, walk
+from publication_fixture import TOTALS, PublicationFixture, resume_id
 from test_adapters import (
     STARTED,
     codex_events,
@@ -44,9 +41,9 @@ from test_adapters import (
     fixture_process,
     rollout_count,
 )
-from publication_fixture import REPO, TOTALS, PublicationFixture, resume_id
+from test_delivery import EMPTY_SLICE, walk
 from test_runner import APPROVE, FakeGitHub, FakeWorkspace, refusal
-
+from tests.skill_fixture import skill_fixture, verify_checkout
 
 SCRIPT = r"""
 import contextlib, json, os, sys
@@ -672,7 +669,16 @@ class RepairTurnTests(unittest.TestCase):
                 script = ScriptHandler()
                 triage = []
 
-                def answer(node, model, state, instruction):
+                def answer(
+                    node,
+                    model,
+                    state,
+                    instruction,
+                    *,
+                    script=script,
+                    triage=triage,
+                    valid=valid,
+                ):
                     outcome = replace(
                         script(node, model, state, instruction),
                         session_id=SESSIONS[len(triage)],
@@ -758,7 +764,7 @@ class RepairTurnTests(unittest.TestCase):
             with self.subTest(kind=outcome.kind):
                 script = ScriptHandler()
                 result, calls = self.run_script(
-                    lambda node, *args: (
+                    lambda node, *args, outcome=outcome, script=script: (
                         outcome if node == "triage" else script(node, *args)
                     )
                 )
@@ -1119,7 +1125,7 @@ class BuilderSessionTests(PublicationFixture):
                 self.reset_fixture()
                 builds = []
 
-                def edit(model, state, instruction):
+                def edit(model, state, instruction, *, builds=builds):
                     builds.append(model.name)
                     self.edit()
                     return Outcome("ran", VALID, usage=spent)
@@ -1196,7 +1202,7 @@ class BuilderSessionTests(PublicationFixture):
                 self.reset_fixture()
                 failed, builds = [], []
 
-                def inspect(run, tree=None):
+                def inspect(run, tree=None, *, failed=failed):
                     if (
                         run.edits
                         and not failed
@@ -1206,7 +1212,7 @@ class BuilderSessionTests(PublicationFixture):
                         raise WorkspaceError("The index is locked.")
                     return original(run, tree)
 
-                def edit(model, state, instruction):
+                def edit(model, state, instruction, *, builds=builds):
                     builds.append(model.name)
                     self.edit()
                     return Outcome("ran", VALID, usage=SCRIPTED_USAGE)
@@ -1255,7 +1261,7 @@ class BuilderSessionTests(PublicationFixture):
                 self.reset_fixture()
                 builds = []
 
-                def edit(model, state, instruction):
+                def edit(model, state, instruction, *, builds=builds):
                     builds.append(model.name)
                     if len(builds) == 1:
                         (self.checkout / "items.txt").write_text("partial\n")
@@ -1269,7 +1275,7 @@ class BuilderSessionTests(PublicationFixture):
                 if edited:
                     (self.checkout / "items.txt").write_text("edited while halted\n")
 
-                def ready(model, state, instruction):
+                def ready(model, state, instruction, *, builds=builds):
                     builds.append(model.name)
                     self.edit()
                     return Outcome("ran", VALID, usage=SCRIPTED_USAGE)
@@ -1306,7 +1312,7 @@ class BuilderSessionTests(PublicationFixture):
                 self.reset_fixture()
                 seen = []
 
-                def edit(model, state, instruction):
+                def edit(model, state, instruction, *, ending=ending, seen=seen):
                     seen.append((model.name, resume_id(self.plan(state))))
                     if len(seen) == 1:
                         return Outcome(
@@ -1340,7 +1346,7 @@ class BuilderSessionTests(PublicationFixture):
                 self.assertEqual(halted["halt"], stop, halted.get("halt_detail"))
                 calls = len(seen)
 
-                def ready(model, state, instruction):
+                def ready(model, state, instruction, *, seen=seen):
                     seen.append((model.name, resume_id(self.plan(state))))
                     self.edit()
                     return Outcome("ran", VALID, usage=SCRIPTED_USAGE)
@@ -1444,7 +1450,18 @@ class OtherProcedureSessionTests(unittest.TestCase):
                 script, seen, ready, github = ScriptHandler(), [], [], FakeGitHub()
                 workspace = FakeWorkspace(Path(folder))
 
-                def handler(node, model, state, instruction):
+                def handler(
+                    node,
+                    model,
+                    state,
+                    instruction,
+                    *,
+                    ready=ready,
+                    script=script,
+                    seen=seen,
+                    stage=stage,
+                    workspace=workspace,
+                ):
                     if node == stage:
                         seen.append(
                             (
@@ -1471,7 +1488,7 @@ class OtherProcedureSessionTests(unittest.TestCase):
                         totals=TOTALS,
                     )
 
-                def walk_live():
+                def walk_live(*, github=github, workspace=workspace):
                     return run_live_delivery(
                         repo="Example/Engine",
                         issue=8,

@@ -127,6 +127,6 @@ def apply_weights(
         **original,
         "findings": [
             {**finding, "weight": weight}
-            for finding, weight in zip(findings, weighed.weights)
+            for finding, weight in zip(findings, weighed.weights, strict=True)
         ],
     }

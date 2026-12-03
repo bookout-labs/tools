@@ -1,10 +1,10 @@
 """A handler that walks the graph without calling a model."""
 
+import json
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
-import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import quote
@@ -14,58 +14,57 @@ from foreman.check_output import CheckEvidence
 from foreman.config import ModelSpec
 from foreman.credentials import Subscription
 from foreman.doctor import EVENTS
-from foreman.skill_rules import git
-from foreman.stage_output import (
-    PlanState,
-    DispatchPlan,
-    SpecCheckOutput,
-    StoredSlice,
-    WorkKind,
-)
 from foreman.github import (
     BOT_LOGIN,
     CLOSE_MARKER,
     AppInstallation,
-    Permission,
-    PullRequest,
-    PublishedPullRequest,
+    GitRead,
     Issue,
+    IssueBlocker,
     IssueComment,
     LinkedIssue,
-    IssueBlocker,
+    Permission,
+    PublishedPullRequest,
+    PullRequest,
     ReviewComment,
     ReviewReceipt,
-    GitRead,
     marked,
     pull_request_payload,
     render_slice_body,
     status_body,
 )
-from foreman.redaction import redact
 from foreman.readiness import MergeReceipt, Observation, PullSnapshot, QueuePolicy, Ref
-from foreman.review_context import ReviewContext, SCRIPTED_REVIEW_CONTEXT
+from foreman.redaction import redact
+from foreman.review_context import SCRIPTED_REVIEW_CONTEXT, ReviewContext
 from foreman.review_round import PASS_LABELS
+from foreman.skill_rules import git
+from foreman.stage_output import (
+    DispatchPlan,
+    PlanState,
+    SpecCheckOutput,
+    StoredSlice,
+    WorkKind,
+)
 from foreman.workspace import (
-    WorkState,
-    WorktreeState,
-    ReviewDiff,
+    CheckLog,
+    DetachedContainer,
     ImplementationCandidate,
     LiveWorkspace,
+    PathKind,
+    RelatedCheckout,
+    ReviewDiff,
+    ReviewScope,
+    WorkspaceError,
+    WorkState,
+    WorktreeState,
     branch_command,
     commit_commands,
     push_command,
-    CheckLog,
-    PathKind,
-    DetachedContainer,
-    RelatedCheckout,
-    ReviewScope,
-    WorkspaceError,
     repository_parts,
 )
 
 if TYPE_CHECKING:
     from foreman.dispatch import Handler
-    from foreman.state import WorkerState
 
 SCRIPTED_USAGE = Usage(
     cache_read_input_tokens=0,
@@ -377,7 +376,7 @@ class DryRun:
         def call(
             node: str,
             model: ModelSpec | None,
-            state: "WorkerState",
+            state: Mapping[str, object],
             instruction: str,
             /,
         ) -> Outcome:

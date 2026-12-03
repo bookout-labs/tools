@@ -1,9 +1,8 @@
-import tests
 import contextlib
 import io
+import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import patch
 
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -17,20 +16,20 @@ from foreman.delivery import (
     run_delivery,
     run_tokens,
 )
+from foreman.doctor import NotReady, operator_variables
 from foreman.dry_run import DryRun, ScriptHandler
 from foreman.runner import run_live_delivery, snapshot_result
 from foreman.state import (
-    ReviewState,
-    PlanState,
+    CheckpointVersionError,
     ChecksState,
+    PlanState,
+    ReviewState,
     RunState,
     StartSettings,
     checkpoint_serializer,
-    CheckpointVersionError,
 )
-from foreman.doctor import NotReady, operator_variables
-from tests.skill_fixture import skill_fixture
 from test_runner import FakeGitHub, FakeWorkspace
+from tests.skill_fixture import skill_fixture
 
 
 class TokenCapTests(unittest.TestCase):
@@ -52,7 +51,9 @@ class TokenCapTests(unittest.TestCase):
                 invocation = {"configurable": {"thread_id": "cap"}}
                 calls, outcomes = [], iter(replies)
 
-                def handler(node, model, state, instruction):
+                def handler(
+                    node, model, state, instruction, *, calls=calls, outcomes=outcomes
+                ):
                     calls.append(model.name)
                     kind, tokens = next(outcomes)
                     return Outcome(

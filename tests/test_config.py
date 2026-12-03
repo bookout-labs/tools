@@ -1,10 +1,7 @@
-import tests
-
-from dataclasses import replace
 import os
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import patch
 
 from foreman.config import (
@@ -16,6 +13,7 @@ from foreman.config import (
 )
 from foreman.settings import SettingsError, SettingsStore
 from test_settings import document, encode
+from tests import unittest
 
 
 def policy():

@@ -1,18 +1,12 @@
 """Redaction behavior and the permitted output boundaries."""
 
-import tests
-
-from github_transport_fixture import patch_github
-
 import json
+import subprocess
 from contextlib import redirect_stderr, redirect_stdout
 from functools import partial
 from importlib.metadata import version
 from io import StringIO
-from pathlib import Path
 from re import Pattern
-import subprocess
-import unittest
 from unittest.mock import patch
 
 from detect_secrets.core.scan import scan_line
@@ -22,9 +16,10 @@ from foreman.cli import main
 from foreman.delivery import run_delivery
 from foreman.github import LiveForge
 from foreman.redaction import redact, register_public_shas, register_test_values
-from foreman.stage_output import load_stored_slice as _load_slice
 from foreman.stage_output import StoredSlice
-
+from foreman.stage_output import load_stored_slice as _load_slice
+from github_transport_fixture import patch_github
+from tests import unittest
 
 # Synthetic credential shapes assembled at runtime. None have been issued.
 SYNTHETIC_GITHUB = "ghp_" + "a" * 36
@@ -327,7 +322,7 @@ class RedactionTest(unittest.TestCase):
 
     @patch_github()
     def test_commit_sha_is_preserved_in_live_and_dry_merge_arguments(self, gh):
-        from test_merge_receipt import OBSERVATION, SNAPSHOT, QUEUED, REPO, BRANCH
+        from test_merge_receipt import BRANCH, OBSERVATION, QUEUED, REPO, SNAPSHOT
 
         observation = OBSERVATION.model_copy(deep=True)
         observation.pr.head.sha = SYNTHETIC_SHA

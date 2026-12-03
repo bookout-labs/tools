@@ -1,15 +1,15 @@
 """The approved large-plan assignment and its exact write sets."""
 
+import re
+import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
-from itertools import accumulate
-import re
-import shlex
-from typing import TYPE_CHECKING
+from itertools import accumulate, pairwise
+from typing import TYPE_CHECKING, NotRequired
 
 from pydantic import Field, TypeAdapter, ValidationError
-from typing_extensions import NotRequired, TypedDict
+from typing_extensions import TypedDict
 
 from foreman.contract import FOREMAN_DIRECTORY, protected
 from foreman.contracts import Contract, InvalidOutput, Text
@@ -187,7 +187,7 @@ def resolve_lanes(
                             f"{path} is owned by both lane {owner} and lane {lane.id}."
                         )
         dependencies[lane.slices[0]].update(upstream)
-        for previous, title in zip(lane.slices, lane.slices[1:]):
+        for previous, title in pairwise(lane.slices):
             dependencies[title].add(previous)
         lanes.append(
             BuildLane(

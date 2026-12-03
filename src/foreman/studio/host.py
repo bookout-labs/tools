@@ -1,10 +1,10 @@
 """Local processes and Git history used by Studio releases."""
 
-from dataclasses import dataclass
 import http.client
 import os
-from pathlib import Path
 import subprocess
+from dataclasses import dataclass
+from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryFile
 from threading import Event, Thread
 

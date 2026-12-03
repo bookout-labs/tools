@@ -1,10 +1,10 @@
 """The section Foreman owns in a pull request body."""
 
-from collections.abc import Iterable
-from functools import partial
 import json
 import re
 import shlex
+from collections.abc import Iterable
+from functools import partial
 from typing import TYPE_CHECKING
 
 from pydantic import TypeAdapter, ValidationError
@@ -25,7 +25,9 @@ HEADINGS = (
     "How you can check it",
     "How to stop or reverse it",
 )
-HEADING = re.compile(r"^#{1,6} (" + "|".join(HEADINGS) + r")\s*$", re.MULTILINE)
+HEADING = re.compile(
+    r" {0,3}#{1,6}[ \t]+(" + "|".join(HEADINGS) + r")(?:[ \t]+#+)?[ \t]*"
+)
 BLUEPRINT = "docs/graph/blueprint"
 
 
@@ -53,6 +55,7 @@ def replace_section(body: str, section: str) -> str:
 
 _OPEN_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _CLOSE_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
+_LIST_ITEM = re.compile(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)])( +|$)")
 _BLANK_LINE = re.compile(r"(\n(?:[ \t]*\n)+)")
 _BACKTICKS = re.compile(r"`+")
 _PROSE_TOKEN = re.compile(
@@ -61,6 +64,41 @@ _PROSE_TOKEN = re.compile(
 _PROSE_ESCAPES = {"#": "&#35;", "<": "&lt;", ">": "&gt;"}
 _ESCAPED_START = START.replace("<", "&lt;").replace(">", "&gt;")
 _ESCAPED_END = END.replace("<", "&lt;").replace(">", "&gt;")
+
+
+class _FenceTracker:
+    def __init__(self) -> None:
+        self._indents = [0]
+        self._marker: str | None = None
+
+    @property
+    def closing_line(self) -> str | None:
+        return (
+            " " * self._indents[-1] + self._marker if self._marker is not None else None
+        )
+
+    def consume(self, line: str) -> bool:
+        expanded = line.expandtabs(4)
+        content = expanded.lstrip(" ")
+        if content:
+            indent = len(expanded) - len(content)
+            while indent < self._indents[-1]:
+                self._indents.pop()
+                self._marker = None
+        if self._marker is not None:
+            close = _CLOSE_FENCE.match(expanded[self._indents[-1] :])
+            if close and close[1].startswith(self._marker):
+                self._marker = None
+            return True
+
+        while item := _LIST_ITEM.match(expanded, self._indents[-1]):
+            # Five or more spaces after a marker begin indented code within the item.
+            padding = item.end() - item.start(1)
+            self._indents.append(item.end() if 1 <= padding <= 4 else item.start(1) + 1)
+        opening = _OPEN_FENCE.match(expanded[self._indents[-1] :])
+        if opening and not (opening[1][0] == "`" and "`" in opening[2]):
+            self._marker = opening[1]
+        return self._marker is not None
 
 
 def _escape_prose_text(text: str) -> str:
@@ -109,40 +147,38 @@ def prose(text: str, *, allow_shas: Iterable[str] = ()) -> str:
         return ""
     output: list[str] = []
     prose_lines: list[str] = []
-    fence: tuple[str, int] | None = None
+    fences = _FenceTracker()
     for line in redacted.split("\n"):
-        if fence is not None:
-            output.append(line)
-            close = _CLOSE_FENCE.match(line)
-            if (
-                close
-                and close.group(1)[0] == fence[0]
-                and len(close.group(1)) >= fence[1]
-            ):
-                fence = None
-            continue
-        opening = _OPEN_FENCE.match(line)
-        if opening and not (opening.group(1)[0] == "`" and "`" in opening.group(2)):
+        if fences.consume(line):
             if prose_lines:
                 output.append(_format_prose("\n".join(prose_lines)))
                 prose_lines.clear()
             output.append(line)
-            fence = (opening.group(1)[0], len(opening.group(1)))
-            continue
-        prose_lines.append(line)
+        else:
+            prose_lines.append(line)
     if prose_lines:
         output.append(_format_prose("\n".join(prose_lines)))
     return "\n".join(output).replace(START, _ESCAPED_START).replace(END, _ESCAPED_END)
 
 
 def _implementation_sections(text: str) -> dict[str, str]:
-    parts = HEADING.split(text.strip())
-    sections = {
-        name: body.strip() for name, body in zip(parts[1::2], parts[2::2], strict=True)
-    }
-    if not sections.get(HEADINGS[0]):
-        sections[HEADINGS[0]] = parts[0].strip()
-    return sections
+    preamble: list[str] = []
+    sections: dict[str, list[str]] = {}
+    lines = preamble
+    fences = _FenceTracker()
+    for line in text.replace("\r\n", "\n").split("\n"):
+        match = None if fences.consume(line) else HEADING.fullmatch(line)
+        if match:
+            lines = sections.setdefault(match[1], [])
+            lines.append("")
+        else:
+            lines.append(line)
+    if closing := fences.closing_line:
+        lines.append(closing)
+    parsed = {heading: "\n".join(body).strip() for heading, body in sections.items()}
+    if not parsed.get(HEADINGS[0]):
+        parsed[HEADINGS[0]] = "\n".join(preamble).strip()
+    return parsed
 
 
 def combine_implementations(texts: Iterable[str]) -> str:

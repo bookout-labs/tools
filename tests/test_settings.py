@@ -1,14 +1,14 @@
 """Host settings are validated before an atomic, revision-checked replacement."""
 
+import json
+import os
+import stat
+import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import FrozenInstanceError
 from hashlib import sha256
-import json
-import os
 from pathlib import Path
-import stat
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import Mock, patch
 
 from foreman.config import DEFAULT_PATH, load_config

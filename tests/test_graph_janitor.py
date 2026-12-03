@@ -1,25 +1,25 @@
-from base64 import b64decode
 import json
-from pathlib import Path
 import subprocess
+import unittest
+from base64 import b64decode
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-import unittest
 from unittest.mock import patch
 
 import httpx
 from pydantic import ValidationError
 
+from foreman.github import ForgeError
 from foreman.graphs import load_graph
 from foreman.graphs.janitor import JanitorCommand, LiveJanitorForge
 from foreman.graphs.runtime import Invocation
-from foreman.github import ForgeError
 from foreman.scanners import (
-    ScanStepResult,
     ScannerFinding,
     ScannerName,
     ScannerResult,
     ScannerStatus,
+    ScanStepResult,
 )
 from foreman.worker import run_worker_command
 
