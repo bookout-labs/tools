@@ -615,6 +615,18 @@ def remove_scratch(path: Path | str, *, parent_fd: int | None = None) -> None:
         if parent_fd is None:
             return
         raise
+    except PermissionError:
+        info = os.lstat(path, dir_fd=parent_fd)
+        if not stat.S_ISDIR(info.st_mode):
+            raise
+        mode = stat.S_IMODE(info.st_mode) | stat.S_IRWXU
+        try:
+            os.chmod(path, mode, dir_fd=parent_fd, follow_symlinks=False)
+        except NotImplementedError:
+            os.chmod(path, mode, dir_fd=parent_fd)
+        fd = os.open(
+            path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd
+        )
     try:
         with os.scandir(fd) as scan:
             entries = list(scan)

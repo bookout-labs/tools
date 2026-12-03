@@ -725,6 +725,30 @@ class AnswerFileRecoveryTests(unittest.TestCase):
                 if kind == "ran":
                     self.assertEqual(result["output"], output)
 
+    def test_discard_removes_mode_000_scratch_child_without_following_symlinks(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            outside = root / "outside"
+            outside.mkdir()
+            kept = outside / "keep.txt"
+            kept.write_text("keep\n", encoding="utf-8")
+            files = WorkerFiles(root / "private", root / "attempt")
+            files.private.mkdir(mode=0o700)
+            (files.private / "answer.json").write_text("{}\n", encoding="utf-8")
+            locked = files.attempt / "scratch" / "locked"
+            locked.mkdir(parents=True)
+            (locked / "temp.txt").write_text("temp\n", encoding="utf-8")
+            (locked / "escape").symlink_to(outside)
+            locked.chmod(0o000)
+            try:
+                files.discard()
+            finally:
+                if locked.exists():
+                    locked.chmod(0o700)
+            self.assertFalse(files.private.exists())
+            self.assertFalse(files.attempt.exists())
+            self.assertEqual(kept.read_text(encoding="utf-8"), "keep\n")
+
 
 SESSIONS = [f"0000000{n}-0000-4000-8000-000000000000" for n in range(10)]
 # The check passes at the base, which has no items.txt, as prepare's check at the base requires, and on a candidate only when
