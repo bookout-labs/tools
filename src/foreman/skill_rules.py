@@ -1,10 +1,14 @@
 """Worker methods selected by delivery state."""
 
+import fcntl
+import os
 import re
 import subprocess
 import tarfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from hashlib import sha256
 from pathlib import Path, PurePosixPath
+from time import sleep
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -26,6 +30,15 @@ SkillFailureReason = Literal["pin_unavailable", "method_missing"]
 PACKAGE_SKILLS = Path(__file__).resolve().with_name("skills")
 # pstack create-verification-skill writes the target repository's own skill under one of these.
 TARGET_SKILL_DIRECTORIES = (".cursor/skills", ".claude/skills")
+REMOTE_SCHEME = re.compile(r"^(?!file://)[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+TRANSIENT_FETCH_ERROR = re.compile(
+    r"returned error: (?:408|429|500|502|503|504)\b"
+    r"|curl (?:6|7|18|28|35|52|55|56|92)\b"
+    r"|could not resolve (?:host|proxy)|failed to connect|couldn't connect"
+    r"|connection (?:reset|refused|timed out)|operation timed out"
+    r"|remote end hung up unexpectedly|early eof",
+    re.IGNORECASE,
+)
 
 
 class SkillMethod(BaseModel):
@@ -85,13 +98,88 @@ class SkillMissing(ValueError):
         )
 
 
-def git(root: Path, *args: str) -> str:
+def git(
+    root: Path,
+    *args: str,
+    env: Mapping[str, str] | None = None,
+    timeout: float | None = None,
+) -> str:
     return subprocess.run(
         ["git", "-C", str(root), *args],
         check=True,
         capture_output=True,
         text=True,
+        env=env,
+        timeout=timeout,
     ).stdout.strip()
+
+
+def _clear_fetch_locks(mirror: Path, commit: str) -> None:
+    (mirror / "shallow.lock").unlink(missing_ok=True)
+    (mirror / "refs" / "foreman" / "pins" / f"{commit}.lock").unlink(missing_ok=True)
+
+
+def _fetch_skill_pin(mirror: Path, pin: SkillPin) -> None:
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C")
+    for delay in (1, 2, None):
+        _clear_fetch_locks(mirror, pin.commit)
+        try:
+            git(
+                mirror,
+                "--git-dir=.",
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "--no-auto-maintenance",
+                "--no-write-fetch-head",
+                "--depth=1",
+                "--",
+                pin.repository,
+                f"{pin.commit}:refs/foreman/pins/{pin.commit}",
+                env=env,
+                timeout=30,
+            )
+            return
+        except subprocess.CalledProcessError as exc:
+            if delay is None or not TRANSIENT_FETCH_ERROR.search(exc.stderr):
+                raise
+        except subprocess.TimeoutExpired:
+            _clear_fetch_locks(mirror, pin.commit)
+            if delay is None:
+                raise
+        sleep(delay)
+
+
+def _archive_cached_pin(pin: SkillPin, archive: Path) -> None:
+    cache_home = Path(os.environ.get("XDG_CACHE_HOME", ""))
+    if not cache_home.is_absolute():
+        cache_home = Path.home() / ".cache"
+    cache = cache_home / "bookout-foreman" / "skill-repos"
+    cache.mkdir(parents=True, exist_ok=True)
+    key = sha256(pin.repository.encode()).hexdigest()
+    mirror = cache / key
+    with (cache / f"{key}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not (mirror / "HEAD").is_file():
+            mirror.mkdir(exist_ok=True)
+            git(mirror, "--git-dir=.", "init", "--quiet", "--bare")
+        bare = ("--git-dir=.", "--no-replace-objects")
+        try:
+            kind = git(mirror, *bare, "cat-file", "-t", pin.commit)
+        except subprocess.CalledProcessError:
+            _fetch_skill_pin(mirror, pin)
+            kind = git(mirror, *bare, "cat-file", "-t", pin.commit)
+        if kind != "commit":
+            raise ValueError(f"Skill pin {pin.commit} is a {kind}, expected a commit")
+        git(
+            mirror,
+            *bare,
+            "archive",
+            "--format=tar",
+            f"--output={archive.resolve()}",
+            f"{pin.commit}:{pin.directory}",
+        )
 
 
 def export_skills(pin: SkillPin, matt_skills: SkillPin, scratch: Path) -> Path:
@@ -101,32 +189,41 @@ def export_skills(pin: SkillPin, matt_skills: SkillPin, scratch: Path) -> Path:
     root = (scratch / "skills").resolve()
     pins: dict[Repository, SkillPin] = {"pstack": pin, "matt_skills": matt_skills}
     for name, source in pins.items():
-        checkout, archive = scratch / f"{name}-source", scratch / f"{name}.tar"
+        archive = scratch / f"{name}.tar"
         destination = root if name == "pstack" else root / name
         try:
-            checkout.mkdir()
             destination.mkdir(exist_ok=True)
-            git(checkout, "init", "--quiet")
-            git(
-                checkout,
-                "fetch",
-                "--quiet",
-                "--no-tags",
-                "--depth=1",
-                "--",
-                source.repository,
-                source.commit,
-            )
-            git(
-                checkout,
-                "archive",
-                "--format=tar",
-                f"--output={archive.resolve()}",
-                f"FETCH_HEAD:{source.directory}",
-            )
+            if REMOTE_SCHEME.match(source.repository):
+                _archive_cached_pin(source, archive)
+            else:
+                checkout = scratch / f"{name}-source"
+                checkout.mkdir()
+                git(checkout, "init", "--quiet")
+                git(
+                    checkout,
+                    "fetch",
+                    "--quiet",
+                    "--no-tags",
+                    "--depth=1",
+                    "--",
+                    source.repository,
+                    source.commit,
+                )
+                git(
+                    checkout,
+                    "archive",
+                    "--format=tar",
+                    f"--output={archive.resolve()}",
+                    f"FETCH_HEAD:{source.directory}",
+                )
             with tarfile.open(archive) as bundle:
                 bundle.extractall(destination, filter="data")
-        except (OSError, subprocess.CalledProcessError, tarfile.TarError) as exc:
+        except (
+            OSError,
+            subprocess.SubprocessError,
+            tarfile.TarError,
+            ValueError,
+        ) as exc:
             raise SkillMissing(source, source=name) from exc
 
     for rule in (
