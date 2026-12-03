@@ -10,9 +10,8 @@ from langgraph.types import interrupt
 
 from foreman.budget import cut_off
 from foreman.container import ContainerUnavailable
-from foreman.doctor import GreenChecks
 from foreman.dispatch import DispatchInput, DispatchResult, DispatchRun, DispatchState
-from foreman.report import Rewrite, no_rewrite
+from foreman.doctor import GreenChecks
 from foreman.github import (
     Forge,
     ForgeError,
@@ -21,9 +20,10 @@ from foreman.github import (
 )
 from foreman.outcomes import Halt, stopped
 from foreman.readiness import Escape, MergeState, MergeWait, Observation
-from foreman.verify_evidence import replay_summary, saved_replay
+from foreman.report import Rewrite, no_rewrite
 from foreman.review_round import ReviewRound
 from foreman.stage_output import (
+    LARGE_PLAN_TRACE,
     AttemptRecord,
     DispatchResume,
     DispatchStage,
@@ -31,7 +31,6 @@ from foreman.stage_output import (
     GateStage,
     HumanAnswer,
     HumanPrompt,
-    LARGE_PLAN_TRACE,
     PlanState,
     ReviewState,
     VerifyState,
@@ -45,12 +44,13 @@ from foreman.state import (
     RunState,
     StartSettings,
 )
+from foreman.verify_evidence import replay_summary, saved_replay
 from foreman.workspace import (
     CheckLog,
     UnrecognizedCheckout,
-    WorkState,
     Workspace,
     WorkspaceError,
+    WorkState,
 )
 
 DispatchGraph = CompiledStateGraph[

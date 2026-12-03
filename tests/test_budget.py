@@ -1,20 +1,8 @@
-import tests
-
-from foreman.state import (
-    ReviewState,
-    PlanState,
-    ChecksState,
-    RunState,
-    StartSettings,
-    checkpoint_serializer,
-    SCHEMA_VERSION,
-)
-
+import unittest
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import patch
 
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -27,9 +15,18 @@ from foreman.config import ModelSpec
 from foreman.delivery import LiveRun, compile_delivery
 from foreman.dry_run import ScriptHandler
 from foreman.runner import checkpoint_state
+from foreman.state import (
+    SCHEMA_VERSION,
+    ChecksState,
+    PlanState,
+    ReviewState,
+    RunState,
+    StartSettings,
+    checkpoint_serializer,
+)
 from foreman.usd import BudgetUsd, usd_text
-from tests.skill_fixture import skill_fixture
 from test_runner import EMPTY_SLICE, FakeGitHub, FakeWorkspace
+from tests.skill_fixture import skill_fixture
 
 
 class DollarBudgetTests(unittest.TestCase):
@@ -84,7 +81,19 @@ class DollarBudgetTests(unittest.TestCase):
                     total_cost_usd=0.1,
                 )
 
-                def handler(node, model, state, instruction):
+                def handler(
+                    node,
+                    model,
+                    state,
+                    instruction,
+                    *,
+                    calls=calls,
+                    root=root,
+                    script=script,
+                    stage=stage,
+                    usage=usage,
+                    workspace=workspace,
+                ):
                     calls.append((node, model.name))
                     if node != stage:
                         return script(node, model, state, instruction)

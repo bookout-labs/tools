@@ -18,19 +18,19 @@ from foreman.github import (
     ReviewComment,
     ReviewMoved,
 )
-from foreman.outcomes import Halt, stopped
 from foreman.lanes import pinned_lanes
+from foreman.outcomes import Halt, stopped
 from foreman.proof import is_test_file
 from foreman.redaction import register_public_shas
-from foreman.verify_evidence import review_dispatch
 from foreman.review_round import history
 from foreman.stage_output import Finding, names_mutation
 from foreman.stages import HEAD_MOVED, review_checkout, review_head_moved
 from foreman.state import DeliveryState, DeliveryUpdate
 from foreman.steps import StageInput, StageRun, human_stop
+from foreman.verify_evidence import review_dispatch
 from foreman.workspace import (
-    LargePlan,
     ContainerUnavailable,
+    LargePlan,
     ReviewScope,
     TimedOut,
     UnrecognizedCheckout,

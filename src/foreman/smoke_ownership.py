@@ -1,11 +1,11 @@
 """GitHub ownership and process exclusion for smoke fixtures."""
 
-from collections.abc import Generator
-from contextlib import contextmanager
 import fcntl
 import os
 import re
 import subprocess
+from collections.abc import Generator
+from contextlib import contextmanager
 from uuid import uuid4
 
 from foreman.github import (

@@ -11,13 +11,15 @@ from foreman.stage_output import (
     Contract,
     PlanState,
     SettledRuling,
+    SliceFinding,
+    SliceRecord,
     SpecCandidate,
-    SpecRound as SpecRound,
     SpecCheckOutput,
     SpecCitation,
     SpecFinding,
-    SliceFinding,
-    SliceRecord,
+)
+from foreman.stage_output import (
+    SpecRound as SpecRound,
 )
 
 

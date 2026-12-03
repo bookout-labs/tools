@@ -1,26 +1,36 @@
 """Local checkout operations used by delivery runs."""
 
-from collections.abc import Callable, Collection, Generator, Mapping, Sequence
-from contextlib import AbstractContextManager, contextmanager, nullcontext
-from dataclasses import dataclass
 import fcntl
 import hashlib
-from io import BytesIO
 import json
 import os
-from pathlib import Path, PurePosixPath
 import re
 import shlex
 import shutil
 import stat
 import subprocess
 import tarfile
-from tempfile import TemporaryDirectory
 import time
-from typing import TYPE_CHECKING, Annotated, Literal, NewType, Protocol, TextIO
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext
+from dataclasses import dataclass
+from io import BytesIO
+from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Literal,
+    NewType,
+    NotRequired,
+    Protocol,
+    Self,
+    TextIO,
+)
 from unicodedata import normalize
 from uuid import uuid4
-from typing_extensions import NotRequired, Self, TypedDict
+
+import yaml
 from pydantic import (
     BaseModel,
     BeforeValidator,
@@ -30,28 +40,28 @@ from pydantic import (
     ValidationError,
     with_config,
 )
+from typing_extensions import TypedDict
 from unidiff.errors import UnidiffParseError
 from unidiff.patch import PatchSet
-import yaml
 
 from foreman.check_output import CheckEvidence, CheckOutput, check_reports
 from foreman.container import (
-    CheckLog as CheckLog,
+    SETUP_SECONDS,
     ContainerHost,
     ContainerSpec,
-    ContainerUnavailable as ContainerUnavailable,
     DockerHost,
     Mount,
-    SETUP_SECONDS,
-    SetupFailed as SetupFailed,
-    TimedOut as TimedOut,
-    ended as ended,
 )
+from foreman.container import CheckLog as CheckLog
+from foreman.container import ContainerUnavailable as ContainerUnavailable
+from foreman.container import SetupFailed as SetupFailed
+from foreman.container import TimedOut as TimedOut
+from foreman.container import ended as ended
 from foreman.contract import CONTRACT_PATH, Contract, parse_contract, verify_directory
 from foreman.contracts import InvalidOutput
 from foreman.credentials import (
-    CredentialFailure,
     COMMAND_TIMEOUT,
+    CredentialFailure,
     credentials,
     failure,
     git_auth,

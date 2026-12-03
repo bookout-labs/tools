@@ -1,14 +1,14 @@
 """Spec: clear one repository-bound candidate with an independent check, then build it or file its children."""
 
 from collections.abc import Callable
+from functools import partial
 from typing import TypeVar
 
 import yaml
-from pydantic import TypeAdapter, ValidationError
-
 from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import interrupt
+from pydantic import TypeAdapter, ValidationError
 
 from foreman.config import family
 from foreman.contracts import InvalidOutput
@@ -471,8 +471,8 @@ def file_children(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                     f"Issue #{number} carries the marker for {child.title} with a different repository or body."
                 )
             link = ensure(
-                lambda: forge.parent_issue(repo, number),
-                lambda: forge.add_sub_issue(repo, parent, number),
+                lambda number=number: forge.parent_issue(repo, number),
+                lambda number=number: forge.add_sub_issue(repo, parent, number),
             )
             if link is None or link.number != parent or not link.in_repo(repo):
                 return unreconciled(
@@ -480,7 +480,7 @@ def file_children(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                 )
             for blocker in child.blocker_numbers:
                 if not ensure(
-                    lambda: (
+                    lambda blocker=blocker, number=number: (
                         blocker
                         in {
                             link.number
@@ -488,7 +488,7 @@ def file_children(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                             if link.in_repo(repo)
                         }
                     ),
-                    lambda: forge.add_blocker(repo, number, blocker),
+                    partial(forge.add_blocker, repo, number, blocker),
                 ):
                     return unreconciled(
                         f"GitHub does not show #{blocker} blocking #{number}."
@@ -501,12 +501,14 @@ def file_children(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                 post_plan_comment(forge, repo, number, "", chart)
         for number in released:
 
-            def release() -> None:
+            def release(number: int = number) -> None:
                 forge.ensure_label(repo, READY_LABEL, RUN_LABELS[READY_LABEL])
                 forge.edit_labels(repo, number, [READY_LABEL], [])
 
             if not ensure(
-                lambda: any(map(run_label, forge.load_issue(repo, number)["labels"])),
+                lambda number=number: any(
+                    map(run_label, forge.load_issue(repo, number)["labels"])
+                ),
                 release,
             ):
                 return unreconciled(f"GitHub does not show #{number} released.")

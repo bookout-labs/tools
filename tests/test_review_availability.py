@@ -1,20 +1,15 @@
 """Reviewer eligibility and checkpoint recovery across independent processes."""
 
-import tests
-
 import json
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 
-from langgraph.checkpoint.sqlite import SqliteSaver
-
-from foreman.state import ReviewState, checkpoint_serializer
 from foreman.config import order_for, parse_config
+from foreman.state import ReviewState
 from skill_fixture import fixture_pin
-
+from tests import unittest
 
 SCRIPT = r"""
 import json
@@ -243,7 +238,7 @@ class ReviewerAvailabilityTest(unittest.TestCase):
                     else ["claude-opus-5-5-high", "gpt-6.2-sol-high"]
                 )
                 self.assertEqual(first["calls"], expected)
-                for model, kind in zip(expected, outcomes):
+                for model, kind in zip(expected, outcomes, strict=True):
                     self.assertIn(
                         f"{model}: {kind}. review fixture",
                         first["result"]["halt_detail"],
@@ -338,7 +333,7 @@ class ReviewerAvailabilityTest(unittest.TestCase):
                     self.assertEqual(
                         [
                             (name, a["model"])
-                            for a, name in zip(every, result["passes"])
+                            for a, name in zip(every, result["passes"], strict=True)
                             if name != "a"
                         ],
                         [("b", "claude-opus-5-5-high"), ("c", "claude-opus-5-5-high")],

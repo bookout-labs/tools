@@ -1,7 +1,7 @@
 """Bind, publish and hand off exact-head Verify evidence."""
 
-from dataclasses import replace
 import json
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from foreman.container import ContainerUnavailable

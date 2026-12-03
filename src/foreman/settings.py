@@ -1,15 +1,15 @@
 """The host-local profiles for fresh delivery admissions."""
 
+import fcntl
+import json
+import os
+import re
+import stat
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
-import fcntl
 from hashlib import sha256
-import json
-import os
 from pathlib import Path
-import re
-import stat
 from typing import Annotated, Literal
 from uuid import uuid4
 

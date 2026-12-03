@@ -2,19 +2,19 @@
 the smoke files its issue, adds Ready under the human login, and GitHub's deliveries start and wake the run through the host's
 receiver and accept. The smoke reads the saved run each time the run saves it and never moves it on itself."""
 
-from decimal import Decimal
 import fcntl
 import http.client
 import json
-import re
 import os
-from pathlib import Path
+import re
 import signal
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
+from decimal import Decimal
+from pathlib import Path
 from typing import NoReturn
 
 from watchfiles._rust_notify import RustNotify
@@ -31,13 +31,11 @@ from foreman.github import (
     LiveForge,
 )
 from foreman.process_group import owned_group, signals_end_foreman
+from foreman.readiness import MergeReceipt
 from foreman.receiver import PORT
 from foreman.redaction import redact
-from foreman.readiness import MergeReceipt
 from foreman.release import release
 from foreman.runner import SavedRun, issue_thread, saved_run
-from foreman.state import CheckpointVersionError, checkpoint_store
-from foreman.status import shows
 from foreman.smoke import (
     RELEASE_PROOF,
     SMOKE_TARGETS,
@@ -54,6 +52,8 @@ from foreman.smoke_ownership import (
     smoke_lock,
     studio_smoke_lock,
 )
+from foreman.state import CheckpointVersionError, checkpoint_store
+from foreman.status import shows
 from foreman.usd import BudgetUsd
 from foreman.workspace import WorktreeInspectionFailed, changed_paths, lock_file
 
@@ -357,7 +357,9 @@ def _run_smoke(
                 (
                     name
                     for name, valid in zip(
-                        ("identity.pr", "identity.commit", "identity.review"), observed
+                        ("identity.pr", "identity.commit", "identity.review"),
+                        observed,
+                        strict=True,
                     )
                     if not valid
                 ),

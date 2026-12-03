@@ -7,13 +7,6 @@ from foreman.dispatch import DISPATCH
 from foreman.github import ForgeError
 from foreman.outcomes import Halt, stopped
 from foreman.redaction import register_public_shas
-from foreman.verify_evidence import (
-    checked_trace,
-    pinned_rig,
-    post_evidence,
-    replay_mode,
-    replay_summary,
-)
 from foreman.stage_output import (
     LARGE_PLAN_TRACE,
     SyntheticReceipt,
@@ -22,7 +15,14 @@ from foreman.stage_output import (
 )
 from foreman.state import DeliveryState, DeliveryUpdate
 from foreman.steps import StageInput, StageRun, hand_fixes, human_stop
-from foreman.workspace import LargePlan, ContainerUnavailable, WorkState, WorkspaceError
+from foreman.verify_evidence import (
+    checked_trace,
+    pinned_rig,
+    post_evidence,
+    replay_mode,
+    replay_summary,
+)
+from foreman.workspace import ContainerUnavailable, LargePlan, WorkspaceError, WorkState
 
 HALTS = [
     Halt.dirty_worktree,

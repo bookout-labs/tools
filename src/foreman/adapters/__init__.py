@@ -1,5 +1,6 @@
 """CLI subprocess contracts."""
 
+import sys
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -7,10 +8,7 @@ from decimal import Decimal
 from math import isfinite
 from pathlib import Path
 from subprocess import CompletedProcess
-import sys
 from typing import Annotated, ClassVar, Literal, Protocol
-
-from typing_extensions import TypedDict
 
 from pydantic import (
     BaseModel,
@@ -22,6 +20,7 @@ from pydantic import (
     field_validator,
     with_config,
 )
+from typing_extensions import TypedDict
 
 from foreman.config import ModelSpec
 from foreman.usd import BudgetUsd, CostUsd

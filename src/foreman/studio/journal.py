@@ -1,10 +1,10 @@
 """The durable webhook inbox and deployment journal."""
 
+import sqlite3
 from collections.abc import Generator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-import sqlite3
 from typing import Literal
 
 from pydantic import BaseModel

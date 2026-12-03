@@ -1,15 +1,15 @@
 import json
-from pathlib import Path
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
+import test_review_rounds
 from foreman.dispatch import InvalidOutput
 from foreman.outcomes import Halt
-from foreman.review_context import ReviewContext, ReviewSide, SCRIPTED_REVIEW_CONTEXT
+from foreman.review_context import SCRIPTED_REVIEW_CONTEXT, ReviewContext, ReviewSide
 from foreman.stage_output import ReviewOutput, parse_output
 from foreman.workspace import WorktreeInspectionFailed
-import test_review_rounds
-from test_runner import APPROVE, FakeWorkspace, FINDING
+from test_runner import APPROVE, FINDING, FakeWorkspace
 
 
 def report(side, path, line):

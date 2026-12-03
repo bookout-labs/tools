@@ -1,32 +1,27 @@
 """Live runner behavior with offline workers and forge doubles."""
 
-import tests
-
-from github_transport_fixture import projected_github
-from foreman.stages import STAGES
-
-from collections.abc import Callable
 import contextlib
 import hashlib
 import hmac
-from dataclasses import replace
-from datetime import UTC, datetime, timedelta
-from decimal import Decimal
-from inspect import signature
 import io
 import itertools
 import json
 import os
-import signal
-from pathlib import Path
 import re
-import subprocess
 import shlex
-import shutil
+import signal
+import subprocess
 import sys
 import threading
-from tempfile import TemporaryDirectory
 import unittest
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from inspect import signature
+from itertools import pairwise
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -36,6 +31,123 @@ import httpx
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.pregel import Pregel
 
+import tests
+from container_double import container_route
+from foreman.accept import MergeRun
+from foreman.adapters import Outcome, Usage
+from foreman.adapters.claude import ClaudeAdapter
+from foreman.adapters.codex import CodexAdapter
+from foreman.budget import work_tokens
+from foreman.check_output import CheckEvidence
+from foreman.cli import _write_check_log, main, run_exit_code, started_by
+from foreman.config import ConfigError, ModelSpec, NodeConfig, load_config
+from foreman.contract import CONTRACT_PATH, parse_contract
+from foreman.credentials import (
+    TOKEN_MARGIN,
+    AppCredentials,
+    CredentialFailure,
+    command_environment,
+)
+from foreman.delivery import (
+    LiveRun,
+    compile_delivery,
+    halted,
+    run_delivery,
+    shape,
+    stage_text,
+)
+from foreman.dispatch import InvalidOutput
+from foreman.dry_run import CLEAR, SCRIPTED_USAGE, ScriptHandler
+from foreman.github import (
+    BOT_LOGIN,
+    RUN_LABELS,
+    CommandTimedOut,
+    ForgeError,
+    HandoffChanged,
+    Issue,
+    IssueBlocker,
+    IssueComment,
+    LinkedIssue,
+    LiveForge,
+    MergeNotArmed,
+    Permission,
+    PublishedPullRequest,
+    PullRequest,
+    QueueRejected,
+    VariablesUnreadable,
+    marked,
+    render_slice_body,
+    status_body,
+)
+from foreman.outcomes import Halt
+from foreman.readiness import (
+    Escape,
+    MergeReceipt,
+    MergeState,
+    Observation,
+    ProductionCheckRun,
+    PullSnapshot,
+    QueuePolicy,
+)
+from foreman.receiver import listener, run_foreman
+from foreman.redaction import redact
+from foreman.review_context import SCRIPTED_REVIEW_CONTEXT
+from foreman.runner import (
+    AnswerError,
+    CheckpointRuns,
+    RunPresentation,
+    call_left_running,
+    issue_thread,
+    open_run,
+    ready_resumes,
+    run_live_delivery,
+    runs_in_merge,
+    saved_run,
+    saved_stage,
+    saved_workspace,
+    snapshot_result,
+)
+from foreman.settings import SettingsError, SettingsStore
+from foreman.skill_rules import SkillMissing, export_skills, git
+from foreman.stage_output import (
+    GateReply,
+    HumanPrompt,
+    ImplementOutput,
+    ReviewOutput,
+    SpecOutput,
+    StoredSlice,
+    parse_output,
+)
+from foreman.stage_output import load_stored_slice as _load_slice
+from foreman.stages import STAGES
+from foreman.state import (
+    SCHEMA_VERSION,
+    CheckpointVersionError,
+    ChecksState,
+    PlanState,
+    ReviewState,
+    RunState,
+    StartSettings,
+    checkpoint_serializer,
+)
+from foreman.status import STATUS_MARKER, Status, running, shows, write_status
+from foreman.steps import CANCELLATION, TOO_LATE, StageRun, implement, review, verify
+from foreman.studio import PRODUCTION_COMMAND
+from foreman.worker import AttemptJournal, CliWorker, run_worker_command
+from foreman.workspace import (
+    ContainerUnavailable,
+    DetachedContainer,
+    LiveWorkspace,
+    RelatedCheckout,
+    ReviewDiff,
+    Workspace,
+    WorkspaceError,
+    WorkState,
+    WorktreeInspectionFailed,
+    WorktreeState,
+)
+from github_transport_fixture import projected_github
+from owner_contract import assert_channels
 from publication_fixture import (
     BRANCH,
     EMPTY_SLICE,
@@ -50,6 +162,9 @@ from publication_fixture import (
     slice_body,
     write_proof_launcher,
 )
+from skill_fixture import FixtureSkills, fixture_pin, fixture_skills, skill_fixture
+from skill_fixture import checker_reply as spec_check_reply
+from test_adapters import STARTED, codex_events, fixture_process, worker_process
 from test_delivery import (
     DRAFT_STEPS,
     IMPLEMENT_STEPS,
@@ -60,127 +175,7 @@ from test_delivery import (
     VERIFY_STEPS,
 )
 from test_dry_run import transcript
-from foreman.readiness import Escape, MergeState, ProductionCheckRun
-from foreman.adapters import Outcome, Usage
-from foreman.adapters.claude import ClaudeAdapter
-from foreman.adapters.codex import CodexAdapter
-from foreman.budget import work_tokens
-from foreman.credentials import (
-    AppCredentials,
-    CredentialFailure,
-    TOKEN_MARGIN,
-    command_environment,
-)
-from foreman.cli import _print_run, _write_check_log, main, run_exit_code, started_by
-from foreman.contract import CONTRACT_PATH, parse_contract
-from foreman.config import ConfigError, ModelSpec, NodeConfig, load_config
-from foreman.outcomes import Halt
-from foreman.delivery import (
-    compile_delivery,
-    LiveRun,
-    halted,
-    run_delivery,
-    shape,
-    stage_text,
-)
-from foreman.dispatch import InvalidOutput
-from foreman.dry_run import CLEAR, ScriptHandler, SCRIPTED_USAGE
-from foreman.review_context import SCRIPTED_REVIEW_CONTEXT
-from foreman.redaction import redact
-from foreman.github import (
-    marked,
-    BOT_LOGIN,
-    CommandTimedOut,
-    ForgeError,
-    Issue,
-    IssueBlocker,
-    IssueComment,
-    LinkedIssue,
-    LiveForge,
-    Permission,
-    VariablesUnreadable,
-    MergeNotArmed,
-    HandoffChanged,
-    QueueRejected,
-    PullRequest,
-    PublishedPullRequest,
-    render_slice_body,
-    status_body,
-    RUN_LABELS,
-)
-from foreman.status import STATUS_MARKER, Status, running, shows, write_status
-from foreman.steps import CANCELLATION, TOO_LATE, StageRun, implement, review, verify
-
-from foreman.receiver import listener, run_foreman
-from foreman.studio import PRODUCTION_COMMAND
-from foreman.readiness import MergeReceipt, Observation, PullSnapshot, QueuePolicy
-from foreman.accept import MergeRun
-from foreman.check_output import CheckEvidence
-from foreman.runner import (
-    AnswerError,
-    CheckpointRuns,
-    call_left_running,
-    RunPresentation,
-    issue_thread,
-    open_run,
-    ready_resumes,
-    released_issues,
-    run_live_delivery,
-    runs_in_merge,
-    saved_run,
-    saved_stage,
-    saved_workspace,
-    snapshot_result,
-)
-from foreman.state import (
-    ReviewState,
-    PlanState,
-    ChecksState,
-    RunState,
-    StartSettings,
-    checkpoint_serializer,
-    CheckpointVersionError,
-    SCHEMA_VERSION,
-)
-from foreman.skill_rules import SkillMissing, export_skills, git
-from foreman.stage_output import (
-    GateReply,
-    HumanPrompt,
-    ImplementOutput,
-    ReviewOutput,
-    Slice,
-    SpecOutput,
-    StoredSlice,
-    parse_output,
-    load_stored_slice as _load_slice,
-)
-from foreman.worker import AttemptJournal, CliWorker, run_worker_command
-from foreman.workspace import (
-    ContainerUnavailable,
-    WorkState,
-    LiveWorkspace,
-    DetachedContainer,
-    RelatedCheckout,
-    ReviewDiff,
-    Workspace,
-    WorkspaceError,
-    WorktreeInspectionFailed,
-    WorktreeState,
-)
-from foreman.settings import SettingsError, SettingsStore
 from test_settings import document, encode
-from skill_fixture import (
-    FixtureSkills,
-    fixture_pin,
-    fixture_skills,
-    skill_fixture,
-    checker_reply as spec_check_reply,
-)
-from test_adapters import STARTED, codex_events, fixture_process, worker_process
-from test_spec_candidate import CandidateTests
-from owner_contract import assert_channels
-from container_double import container_route
-
 
 HEAD = "a" * 40
 SYNTHETIC_QUESTION_TOKEN = "ghp_" + "a" * 36
@@ -1072,7 +1067,7 @@ class CliWorkerTest(unittest.TestCase):
             with self.subTest(model=model):
                 schema_paths = []
 
-                def run(args, cwd, env):
+                def run(args, cwd, env, *, prefix=prefix, schema_paths=schema_paths):
                     self.assertEqual(args[: len(prefix)], prefix)
                     self.assertEqual(cwd, Path("engine"))
                     self.assertEqual(
@@ -1278,7 +1273,7 @@ assert dict(os.environ) == inherited
             with self.subTest(reply=reply):
                 worker = CliWorker(
                     Path("."),
-                    lambda args, cwd, env: worker_reply(args, reply),
+                    lambda args, cwd, env, *, reply=reply: worker_reply(args, reply),
                     scratch_root=Path(self.enterContext(TemporaryDirectory())),
                     containers=container_route,
                 )
@@ -1334,7 +1329,7 @@ assert dict(os.environ) == inherited
             with self.subTest(case=case):
                 calls = []
 
-                def run(args, cwd, env):
+                def run(args, cwd, env, *, calls=calls, case=case):
                     calls.append(args[0])
                     if args[0] == "codex":
                         return worker_reply(
@@ -1857,7 +1852,7 @@ class LiveRunnerTest(unittest.TestCase):
                 readings = iter([failing] if step == "arm" else [])
                 self.github.queue_merges = step == "arm"
 
-                def observe(*args):
+                def observe(*args, failing=failing, readings=readings, step=step):
                     reading = next(readings, None)
                     if (
                         reading is None
@@ -2000,8 +1995,8 @@ class LiveRunnerTest(unittest.TestCase):
                     code = main(
                         other_command,
                         live_run=live_run,
-                        worker_runner=lambda args, cwd, env: worker_reply(
-                            args, checker_reply(args) or next(replies)
+                        worker_runner=lambda args, cwd, env, *, replies=replies: (
+                            worker_reply(args, checker_reply(args) or next(replies))
                         ),
                     )
                 self.assertEqual(code, 0)
@@ -2025,8 +2020,8 @@ class LiveRunnerTest(unittest.TestCase):
                     code = main(
                         command,
                         live_run=live_run,
-                        worker_runner=lambda args, cwd, env: worker_reply(
-                            args, checker_reply(args) or next(replies)
+                        worker_runner=lambda args, cwd, env, *, replies=replies: (
+                            worker_reply(args, checker_reply(args) or next(replies))
                         ),
                     )
                 self.assertEqual(code, 0)
@@ -2343,14 +2338,17 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
             "Example/Engine", "Other", "Still open.", ["slice"], marker=""
         )
         titles = {8: EMPTY_SLICE["title"], other: "Other"}
-        planned = lambda title, *numbers: slice_body(
-            {
-                **EMPTY_SLICE,
-                "title": title,
-                "depends_on": [titles[number] for number in numbers],
-                "blocker_numbers": list(numbers),
-            }
-        )
+
+        def planned(title, *numbers):
+            return slice_body(
+                {
+                    **EMPTY_SLICE,
+                    "title": title,
+                    "depends_on": [titles[number] for number in numbers],
+                    "blocker_numbers": list(numbers),
+                }
+            )
+
         dependent = self.github.create_issue(
             "Example/Engine",
             "Dependent",
@@ -2530,7 +2528,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
                 observe = self.github.readiness
                 pending = (
                     (
-                        lambda *args: observe(*args).model_copy(
+                        lambda *args, observe=observe: observe(*args).model_copy(
                             update={"outcome": "pending"}
                         )
                     )
@@ -3335,10 +3333,13 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
             self.github.branches[BRANCH] = head
 
         original_commit = workspace.commit
+
         # The repair commits on the fetched head, so its tree is checked and published at that head.
-        commit = lambda message: (
-            refreshed(BRANCH, moved) if fetch.called else original_commit(message)
-        )
+        def commit(message):
+            return (
+                refreshed(BRANCH, moved) if fetch.called else original_commit(message)
+            )
+
         with (
             patch.object(self.github, "readiness", side_effect=read),
             patch.object(workspace, "refresh", side_effect=refreshed) as fetch,
@@ -3763,7 +3764,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.assertEqual(result["stop"], "skill_missing")
         with SqliteSaver.from_conn_string(str(self.checkpoint)) as saver:
             saver.serde = checkpoint_serializer()
-            saved = saver.get({"configurable": {"thread_id": "example/engine#8"}})
+            saver.get({"configurable": {"thread_id": "example/engine#8"}})
         self.assertEqual(run_exit_code(result), 75)
         self.assertEqual(result["skill_reason"], "pin_unavailable")
         self.assertEqual(
@@ -3842,12 +3843,16 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
             )
             for prompt in prompts
         ]
-        carried = [stage for stage, prompt in zip(stages, prompts) if stage in listed]
+        carried = [
+            stage
+            for stage, prompt in zip(stages, prompts, strict=True)
+            if stage in listed
+        ]
         self.assertTrue(carried, stages)
         self.assertEqual(
             [
                 stage
-                for stage, prompt in zip(stages, prompts)
+                for stage, prompt in zip(stages, prompts, strict=True)
                 if stage in listed and "Apply the methods listed below." in prompt
             ],
             carried,
@@ -3921,12 +3926,17 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.github.queue_merges = False
         original = self.github.readiness
         source = FixtureSkills()
-        pending = lambda *args: original(*args).model_copy(
-            update={"outcome": "pending", "recovery": "Wait for checks."}
-        )
-        red = lambda *args: original(*args).model_copy(
-            update={"outcome": "red", "recovery": "Repair."}
-        )
+
+        def pending(*args):
+            return original(*args).model_copy(
+                update={"outcome": "pending", "recovery": "Wait for checks."}
+            )
+
+        def red(*args):
+            return original(*args).model_copy(
+                update={"outcome": "red", "recovery": "Repair."}
+            )
+
         with patch.object(self.github, "readiness", side_effect=pending):
             waiting = self.walk(
                 [{"triage": "plan"}, {"implementation": "built"}, APPROVE],
@@ -4140,7 +4150,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.assertEqual(resumed["stop"], "merged")
         self.assertEqual((resumed["related"], active.pins), (recorded, admission))
         self.assertEqual(len(self.argvs), 5)
-        for argv, prompt in zip(self.argvs, self.prompts):
+        for argv, prompt in zip(self.argvs, self.prompts, strict=True):
             # Codex grants the checkout read access in its profile. Claude adds it as a directory whose edits it denies.
             grant = (
                 f'"{active.related_checkout}"="read"'
@@ -5392,7 +5402,9 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                     },
                 }
 
-                def tracked_file(revision, path):
+                def tracked_file(
+                    revision, path, *, drawing=drawing, workspace=workspace
+                ):
                     if revision == drawing:
                         return LiveWorkspace(self.cwd).tracked_file(revision, path)
                     return FakeWorkspace.tracked_file(workspace, revision, path)
@@ -5412,8 +5424,8 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                     patch.object(
                         workspace,
                         "fetch_commit",
-                        side_effect=lambda sha: LiveWorkspace._git(
-                            workspace, "rev-parse", "--verify", sha
+                        side_effect=lambda sha, *, workspace=workspace: (
+                            LiveWorkspace._git(workspace, "rev-parse", "--verify", sha)
                         ),
                     ),
                     patch.object(workspace, "tracked_file", side_effect=tracked_file),
@@ -5490,7 +5502,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                     self.assertIn(str(read_root / index_name), args[-1])
                     if args[0] == "claude":
                         self.assertIn(
-                            ("--add-dir", str(read_root)), list(zip(args, args[1:]))
+                            ("--add-dir", str(read_root)), list(pairwise(args))
                         )
                         self.assertEqual(
                             args[args.index("--tools") + 1], "Read,Glob,Grep"
@@ -5573,6 +5585,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
 
     def test_large_plan_requires_current_approvals_and_releases_children_together(self):
         import hmac
+
         from foreman.accept import Accepted
         from foreman.receiver import receive
         from foreman.stage_output import LARGE_PLAN_TRACE
@@ -5857,7 +5870,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
             },
             child_payload,
         ]
-        for item, (_, body, _) in zip(expected, self.github.created):
+        for item, (_, body, _) in zip(expected, self.github.created, strict=True):
             prose, fence, encoded = body.partition("\n\n```json\n")
             self.assertEqual(fence, "\n\n```json\n")
             stored = json.loads(encoded.removesuffix("\n```"))
@@ -6181,7 +6194,18 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                 github = self.github = FakeGitHub(["Ready"])
                 create = github.create_issue
 
-                def timed_out(repo, title, body, labels, *, marker, child=None):
+                def timed_out(
+                    repo,
+                    title,
+                    body,
+                    labels,
+                    *,
+                    marker,
+                    child=None,
+                    create=create,
+                    github=github,
+                    old_shape=old_shape,
+                ):
                     number = create(
                         repo, title, body, labels, marker=marker, child=child
                     )
@@ -6359,9 +6383,12 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         times over. The read that moves the run on records the next step once, and one that routes the run out of merge,
         pauses it at merge's gate, or finds a stop or a halt is written."""
         original = self.github.readiness
-        pending = lambda *args: original(*args).model_copy(
-            update={"outcome": "pending", "recovery": "Wait for checks."}
-        )
+
+        def pending(*args):
+            return original(*args).model_copy(
+                update={"outcome": "pending", "recovery": "Wait for checks."}
+            )
+
         reds = []
 
         def red(*args):  # Checks fail once, so the repaired head waits in arm again.
@@ -6546,7 +6573,10 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                 patch.object(
                     self.github,
                     "load_issue",
-                    side_effect=lambda repo, number: {**load(repo, number), **foreign},
+                    side_effect=lambda repo, number, *, foreign=foreign: {
+                        **load(repo, number),
+                        **foreign,
+                    },
                 ),
             ):
                 write_status(self.github, "Example/Engine", 8, running("triage"))
@@ -6749,7 +6779,6 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         root = self.cwd / "checkout"
         root.mkdir()
         live_run = LiveRun(self.github, FakeWorkspace(root, check="touch checked"))
-        fake = FakeWorkspace(self.cwd)
         replies = iter([{"triage": "plan"}, {"implementation": "built"}, APPROVE])
 
         def worker(args, cwd, env):
@@ -7906,7 +7935,14 @@ with patch("foreman.runner.load_config", return_value=config):
 
                 detail = ""
 
-                def invoke(*flags, expected):
+                def invoke(
+                    *flags,
+                    expected,
+                    cap=cap,
+                    checkpoint=checkpoint,
+                    mode=mode,
+                    root=root,
+                ):
                     nonlocal detail
                     answer = flags[1] if flags[:1] == ("--answer",) else ""
                     process = subprocess.run(
@@ -8117,7 +8153,7 @@ print(result["stop"], result.get("halt_detail", ""))
                 root = self.cwd / case
                 root.mkdir()
 
-                def git(*args):
+                def git(*args, root=root):
                     return subprocess.run(
                         ["git", *args],
                         cwd=root,
@@ -8166,7 +8202,7 @@ print(result["stop"], result.get("halt_detail", ""))
                 commit()
                 detail = ""
 
-                def invoke(answer=""):
+                def invoke(answer="", *, case=case, root=root):
                     nonlocal detail
                     process = subprocess.run(
                         [
@@ -8480,7 +8516,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
                 root.mkdir()
                 checkpoint = self.cwd.parent / f"{scenario}.sqlite3"
 
-                def invoke(phase, expected):
+                def invoke(phase, expected, *, checkpoint=checkpoint, root=root):
                     process = subprocess.run(
                         [
                             sys.executable,
@@ -8504,7 +8540,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
                     self.assertEqual(process.returncode, expected, process.stderr)
                     return process.stdout
 
-                def saved_steps():
+                def saved_steps(*, checkpoint=checkpoint):
                     with SqliteSaver.from_conn_string(str(checkpoint)) as saver:
                         saver.serde = checkpoint_serializer()
                         saved = saver.get(
@@ -10788,7 +10824,7 @@ class SkillsWakeTest(WakeTest):
                 repository.rename(offline)
                 init = FakeWorkspace.__init__
 
-                def checkout(workspace, *args, **kwargs):
+                def checkout(workspace, *args, asked=asked, init=init, **kwargs):
                     init(workspace, *args, **kwargs)
                     work = asked["work"]
                     workspace.current = WorktreeState(work.head_sha, True, work.branch)
@@ -10823,9 +10859,12 @@ class SkillsWakeTest(WakeTest):
 
     def test_a_merge_wake_reads_github_without_exporting_skills(self):
         original = self.github.readiness
-        pending = lambda *args: original(*args).model_copy(
-            update={"outcome": "pending", "recovery": "Wait for checks."}
-        )
+
+        def pending(*args):
+            return original(*args).model_copy(
+                update={"outcome": "pending", "recovery": "Wait for checks."}
+            )
+
         with patch.object(self.github, "readiness", side_effect=pending):
             waiting = self.walk(
                 [{"triage": "plan"}, {"implementation": "built"}, APPROVE]
@@ -11068,9 +11107,10 @@ class HaltedRunTest(unittest.TestCase):
             self.checkpoint, "example/engine#8"
         ) is None or ready_resumes(self.checkpoint, "example/engine#8"):
             self.fake.ensure_ready(8)
-        failed = lambda *args: Outcome(
-            "failed", detail="bad output", usage=SCRIPTED_USAGE
-        )
+
+        def failed(*args):
+            return Outcome("failed", detail="bad output", usage=SCRIPTED_USAGE)
+
         return run_live_delivery(
             repo="Example/Engine",
             issue=8,

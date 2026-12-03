@@ -1,10 +1,10 @@
 """Plain code for the acceptance test proof and the mutation sample, so implement.py stays a router (target.yaml implement invariants)."""
 
+import json
+import shlex
 from collections.abc import Collection, Mapping, Sequence
 from hashlib import sha256
-import json
 from pathlib import Path
-import shlex
 from typing import TYPE_CHECKING
 
 from typing_extensions import TypedDict
@@ -493,15 +493,15 @@ def survived(
 def _mutation(text: str) -> MutationRecord | None:
     """One mutation the command printed, or None for any other output line."""
     try:
-        mutation: object = json.loads(text)
+        fields: object = json.loads(text)
     except json.JSONDecodeError:
         return None
-    if not is_dict(mutation) or not all(
-        key in mutation for key in ("line", "id", "result")
+    if not is_dict(fields) or not all(
+        key in fields for key in ("line", "id", "result")
     ):
         return None
     return {
-        "line": str(mutation["line"]),
-        "id": str(mutation["id"]),
-        "result": str(mutation["result"]),
+        "line": str(fields["line"]),
+        "id": str(fields["id"]),
+        "result": str(fields["result"]),
     }

@@ -1,12 +1,13 @@
 """The target repository's contract file, parsed strictly (target.yaml target_contract)."""
 
-from collections.abc import Hashable
 import os
-from pathlib import Path
 import re
 import subprocess
+from collections.abc import Hashable
+from pathlib import Path
 from typing import Annotated, Literal, Protocol
 
+import yaml
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -16,7 +17,6 @@ from pydantic import (
     ValidationError,
 )
 from typing_extensions import override
-import yaml
 
 from foreman.process_group import owned_group
 

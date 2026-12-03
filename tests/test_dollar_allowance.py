@@ -1,14 +1,13 @@
-import tests
 import contextlib
-from decimal import Decimal
 import io
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 import unittest
+from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -18,22 +17,22 @@ from foreman.adapters import Outcome, Usage
 from foreman.budget import CostUnknown, Exhausted, Remaining, dollar_admission
 from foreman.cli import _print_run
 from foreman.delivery import LiveRun, compile_delivery, run_delivery, run_tokens
-from foreman.dry_run import DryRun, ScriptHandler, SCRIPTED_USAGE
+from foreman.doctor import NotReady, operator_variables
+from foreman.dry_run import SCRIPTED_USAGE, DryRun, ScriptHandler
 from foreman.runner import run_live_delivery, snapshot_result
 from foreman.state import (
-    ReviewState,
-    PlanState,
+    SCHEMA_VERSION,
     ChecksState,
+    PlanState,
+    ReviewState,
     RunState,
     StartSettings,
     checkpoint_serializer,
-    SCHEMA_VERSION,
 )
 from foreman.usd import BudgetUsd
-from foreman.doctor import NotReady, operator_variables
 from foreman.workspace import WorkspaceError
-from tests.skill_fixture import skill_fixture
 from test_runner import FakeGitHub, FakeWorkspace, planning_answer_env
+from tests.skill_fixture import skill_fixture
 
 THREAD = {"configurable": {"thread_id": "a/b#8"}}
 NEEDS_HUMAN = {
@@ -157,7 +156,15 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
                     checkout.mkdir()
                     log = checkout / "workers.log"
 
-                    def invoke(phase, *flags, expected, env=None, settings):
+                    def invoke(
+                        phase,
+                        *flags,
+                        expected,
+                        env=None,
+                        settings,
+                        checkout=checkout,
+                        checkpoint=checkpoint,
+                    ):
                         # The fake forge in the subprocess serves these repository variables.
                         env = {
                             **(env or os.environ),
@@ -192,12 +199,12 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
                         )
                         return process
 
-                    def saved():
+                    def saved(*, checkpoint=checkpoint):
                         with SqliteSaver.from_conn_string(str(checkpoint)) as saver:
                             saver.serde = checkpoint_serializer()
                             return saver.get(THREAD)["channel_values"]
 
-                    def saved_attempts():
+                    def saved_attempts(*, checkout=checkout, checkpoint=checkpoint):
                         """A gate pause keeps its attempts in the nested stage checkpoint."""
                         with SqliteSaver.from_conn_string(str(checkpoint)) as saver:
                             saver.serde = checkpoint_serializer()
@@ -340,7 +347,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
             ):
                 calls = []
 
-                def handler(node, model, state, instruction):
+                def handler(node, model, state, instruction, *, calls=calls):
                     calls.append(node)
                     if len(calls) == 1:
                         return Outcome(
@@ -556,7 +563,16 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
                 calls = []
                 claude_cost = iter((0.3, 0.1))
 
-                def handler(node, model, state, instruction):
+                def handler(
+                    node,
+                    model,
+                    state,
+                    instruction,
+                    *,
+                    calls=calls,
+                    claude_cost=claude_cost,
+                    workspace=workspace,
+                ):
                     calls.append(node)
                     if node == "triage":
                         return Outcome(

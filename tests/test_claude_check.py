@@ -1,19 +1,17 @@
-import tests
-
-from dataclasses import replace
 import json
-from pathlib import Path
 import subprocess
+from dataclasses import replace
+from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 
 from foreman.adapters import ExecRoute, Outcome
 from foreman.adapters.claude import EXEC_TOOL, ClaudeAdapter
 from foreman.config import ModelSpec, load_config
-from foreman.dry_run import ScriptHandler, SCRIPTED_USAGE
+from foreman.dry_run import SCRIPTED_USAGE, ScriptHandler
 from foreman.worker import CliWorker
 from test_adapters import CALL, fixture_process
 from test_delivery import walk
+from tests import unittest
 
 CHECK = "python -m unittest discover -s tests"
 DIFF = "git --no-replace-objects diff --no-color a...b --"
@@ -116,7 +114,9 @@ class ClaudeCheckTest(unittest.TestCase):
                         config.nodes["implement"], models=(MODEL,)
                     )
 
-                def handler(node, model, state, instruction):
+                def handler(
+                    node, model, state, instruction, *, mode=mode, script=script
+                ):
                     nonlocal count
                     if node == "implement":
                         count += 1
@@ -125,9 +125,12 @@ class ClaudeCheckTest(unittest.TestCase):
                                 "quota", detail="quota", usage=SCRIPTED_USAGE
                             )
                         if mode != "fix" or count == 2:
-                            run = lambda *_: subprocess.CompletedProcess(
-                                ["claude"], 0, json.dumps(denied(EXEC_TOOL)), ""
-                            )
+
+                            def run(*_):
+                                return subprocess.CompletedProcess(
+                                    ["claude"], 0, json.dumps(denied(EXEC_TOOL)), ""
+                                )
+
                             return CliWorker(
                                 Path("."),
                                 run=run,

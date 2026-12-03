@@ -1,21 +1,21 @@
 """Run a pinned worker and read its final stage result."""
 
-from collections.abc import Mapping
-from contextlib import ExitStack
-from contextvars import ContextVar
-from dataclasses import dataclass, replace
-from decimal import Decimal
 import json
 import os
-from pathlib import Path
 import re
 import shlex
 import shutil
 import sqlite3
 import subprocess
 import tempfile
+from collections.abc import Callable, Mapping
+from contextlib import ExitStack
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
+from decimal import Decimal
+from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Callable, TypeAlias
+from typing import TypeAlias
 from uuid import uuid4
 
 from pydantic import TypeAdapter
@@ -32,9 +32,9 @@ from foreman.credentials import command_environment
 from foreman.finding import WeighedFindings
 from foreman.process_group import owned_group
 from foreman.skill_rules import review_skill_files
-from foreman.state import ChecksState, RunState
 from foreman.stage_output import DispatchPlan, PlanState
 from foreman.stages import STAGES
+from foreman.state import ChecksState, RunState
 from foreman.usd import BudgetUsd
 from foreman.workspace import ReviewScope, antigravity_root
 

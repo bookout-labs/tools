@@ -5,11 +5,11 @@ dispatch, so their spend stays outside the run's budget ledger. Warp's equivalen
 scorers/review-quality (https://docs.warp.dev/factories/measure-and-improve/scorers/).
 """
 
-from collections.abc import Callable
+import json
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
-import json
-from typing import Literal, Mapping
+from typing import Literal
 
 from foreman.config import Config, ModelSpec, family
 from foreman.state import DeliveryResult, ScoreRecord

@@ -2,45 +2,43 @@
 
 import json
 import re
-from hashlib import sha256
-from typing import Annotated, Generic, ClassVar, Literal, Self, TypeVar
-
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from hashlib import sha256
+from typing import Annotated, ClassVar, Generic, Literal, NotRequired, Self, TypeVar
 
-from typing_extensions import NotRequired, TypedDict, override
-
-from pydantic_core import ErrorDetails
-from pydantic.json_schema import SkipJsonSchema
 from pydantic import (
     AfterValidator,
     BaseModel,
     ConfigDict,
-    JsonValue,
     Field,
+    JsonValue,
     NonNegativeInt,
     PositiveInt,
     StringConstraints,
     TypeAdapter,
     ValidationError,
     ValidationInfo,
-    with_config,
+    computed_field,
     field_validator,
     model_validator,
-    computed_field,
+    with_config,
 )
+from pydantic.json_schema import SkipJsonSchema
+from pydantic_core import ErrorDetails
+from typing_extensions import TypedDict, override
 
-from foreman.review_context import ReviewContext
-from foreman.contracts import Contract as Contract, Text as Text
-from foreman.config import ModelSpec
 from foreman.adapters import NativeUsage, OutcomeKind, Session
-from foreman.usd import CostUsd
+from foreman.config import ModelSpec
+from foreman.contract import WORKFLOWS_PATH, under_directory
+from foreman.contracts import Contract as Contract
+from foreman.contracts import InvalidOutput
+from foreman.contracts import Text as Text
 from foreman.finding import GLOSSARY_NAMING, PR_EXPLANATION, Weight, blocks
 from foreman.github import PullRequest, PullRequestRecord, ReviewReceipt
+from foreman.review_context import ReviewContext
+from foreman.usd import CostUsd
 from foreman.workspace import ReviewScopeRecord, repository_parts
-from foreman.contracts import InvalidOutput
-from foreman.contract import WORKFLOWS_PATH, under_directory
-
 
 TrimmedText = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"\S")]
 Output = TypeVar("Output", bound=BaseModel)
