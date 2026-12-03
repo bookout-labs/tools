@@ -13,12 +13,14 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from foreman.config import SkillPin
+from foreman.config import ModelSpec, SkillPin
 from foreman.stage_output import WorkKind
 from foreman.workspace import Workspace, WorkspaceError
 
 if TYPE_CHECKING:
-    from foreman.state import DeliveryState
+    from foreman.stage_output import AttemptRecord
+    from foreman.state import BuilderSession, DeliveryState
+    from foreman.worker import AttemptJournal
 
 SkillSource = Callable[[SkillPin, SkillPin, Path], Path]
 
@@ -303,12 +305,50 @@ def target_skills(workspace: str, path: str) -> list[Path]:
     return list(found.values())
 
 
+def loaded_builder_methods(
+    builder: "BuilderSession",
+    attempts: Sequence["AttemptRecord"],
+    pin: SkillPin,
+    journal: "AttemptJournal | None",
+) -> Sequence[str]:
+    # Claude and Codex require the named conversation. Other adapters can start without it.
+    if journal is None or ModelSpec.parse(builder["model"]).family not in {
+        "claude",
+        "gpt",
+    }:
+        return ()
+    for attempt in reversed(attempts):
+        if (
+            attempt["stage"] != "implement"
+            or attempt["model"] != builder["model"]
+            or not (key := attempt.get("attempt_id"))
+        ):
+            continue
+        receipt = journal.read(key)
+        if (
+            not isinstance(receipt, bool)
+            and receipt.outcome.session == builder["session"]
+        ):
+            return (
+                attempt["methods"]
+                if attempt["outcome"] == "ran" and attempt["commit"] == pin.commit
+                else ()
+            )
+    return ()
+
+
 def stage_methods(
-    stage: str, state: "DeliveryState", root: Path | None, workspace: Workspace
+    stage: str,
+    state: "DeliveryState",
+    root: Path | None,
+    workspace: Workspace,
+    *,
+    loaded_methods: Sequence[str] = (),
 ) -> tuple[str, list[str], list[str]]:
     from foreman.stages import STAGES, VERIFY_SKILL
 
     instructions: list[str] = []
+    pinned: set[str] = set()
     methods: list[str] = []
     roots: list[str] = []
     for rule in STAGES[stage].skills:
@@ -353,7 +393,15 @@ def stage_methods(
         if read_root not in roots:
             roots.append(read_root)
         methods.append(method.path)
-        instructions.append(f"Read {path} in full and follow it.")
+        read = f"Read {path} in full and follow it."
+        instructions.append(read)
+        if method.repository == "pstack" and method.kind in {"skill", "leaf_prompt"}:
+            pinned.add(read)
+    if pinned and methods == list(loaded_methods):
+        instructions = [
+            "Continue applying the pinned skills from the earlier turn.",
+            *(read for read in instructions if read not in pinned),
+        ]
     return "\n\n".join(instructions), methods, roots
 
 
