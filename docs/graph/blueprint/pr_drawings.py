@@ -7,10 +7,28 @@ import sys
 import yaml
 
 if __package__:
-    from .gen import BLUEPRINT, ROOT, UniqueLoader, baseline_file, label, load_target, mermaid, stage_sources
+    from .gen import (
+        BLUEPRINT,
+        ROOT,
+        UniqueLoader,
+        baseline_file,
+        label,
+        load_target,
+        mermaid,
+        stage_sources,
+    )
     from .project_actual import SENTINELS, project
 else:
-    from gen import BLUEPRINT, ROOT, UniqueLoader, baseline_file, label, load_target, mermaid, stage_sources
+    from gen import (
+        BLUEPRINT,
+        ROOT,
+        UniqueLoader,
+        baseline_file,
+        label,
+        load_target,
+        mermaid,
+        stage_sources,
+    )
     from project_actual import SENTINELS, project
 
 
@@ -35,12 +53,24 @@ def render_affected(approved, checked, paths, project_graph):
     for path in ("target.yaml", "gen.py", "project_actual.py", "pr_drawings.py"):
         owners[f"{blueprint}/{path}"].update(contracts)
     affected = set().union(*(owners.get(path, ()) for path in paths))
-    unknown = [path for path in paths if path.startswith(("src/foreman/", f"{blueprint}/prompts/")) and path not in owners]
+    unknown = [
+        path
+        for path in paths
+        if path.startswith(("src/foreman/", f"{blueprint}/prompts/"))
+        and path not in owners
+    ]
     drawings = {}
     if affected:
         snapshots = project_graph()["graph"]["subgraphs"]
-        dispatch = next((child for snapshot in snapshots.values() for child in snapshot["subgraphs"].values()
-                         if child["contract_id"] == "dispatch"), None)
+        dispatch = next(
+            (
+                child
+                for snapshot in snapshots.values()
+                for child in snapshot["subgraphs"].values()
+                if child["contract_id"] == "dispatch"
+            ),
+            None,
+        )
         for stage in sorted(affected):
             snapshot = dispatch if stage == "dispatch" else snapshots.get(stage)
             if snapshot is None:
@@ -48,24 +78,33 @@ def render_affected(approved, checked, paths, project_graph):
                 continue
             steps = contracts[stage]["steps"]
             nodes = {
-                name: ({"__start__": "Enter stage", "__end__": "Leave stage"}.get(name)
-                       or steps.get(name, {}).get("action", label(name)),
-                       "terminal" if name in SENTINELS else "step")
+                name: (
+                    {"__start__": "Enter stage", "__end__": "Leave stage"}.get(name)
+                    or steps.get(name, {}).get("action", label(name)),
+                    "terminal" if name in SENTINELS else "step",
+                )
                 for name in snapshot["nodes"]
             }
-            edges = [(source, destination, label(route or ""))
-                     for origin, destination, route, _ in snapshot["edges"] + snapshot["inferred_edges"]
-                     for source in (origin if isinstance(origin, list) else [origin])]
+            edges = [
+                (source, destination, label(route or ""))
+                for origin, destination, route, _ in snapshot["edges"]
+                + snapshot["inferred_edges"]
+                for source in (origin if isinstance(origin, list) else [origin])
+            ]
             drawings[stage] = mermaid(nodes, edges)
     return {"stages": drawings, "unknown": unknown}
 
 
 def main(base, paths):
-    source = baseline_file(ROOT, base, (BLUEPRINT / "target.yaml").relative_to(ROOT).as_posix())
+    source = baseline_file(
+        ROOT, base, (BLUEPRINT / "target.yaml").relative_to(ROOT).as_posix()
+    )
     if source is None:
         return 1
     approved = yaml.load(source, Loader=UniqueLoader)
-    print(json.dumps(render_affected(approved, load_target(), json.loads(paths), project)))
+    print(
+        json.dumps(render_affected(approved, load_target(), json.loads(paths), project))
+    )
     return 0
 
 

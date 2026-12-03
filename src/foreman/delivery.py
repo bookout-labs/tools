@@ -28,6 +28,7 @@ from foreman.skill_rules import (
     SkillMissing,
     SkillSource,
     export_skills,
+    loaded_builder_methods,
     stage_methods,
 )
 from foreman.stage_output import (
@@ -243,7 +244,9 @@ def compile_delivery(
                 scope=prepared.scope.record() if prepared.scope else None,
             ).record()
 
-        def with_skills(plan: DispatchPlanRecord) -> DispatchPlanRecord:
+        def with_skills(
+            plan: DispatchPlanRecord, builder: BuilderSession | None
+        ) -> DispatchPlanRecord:
             root = (
                 export()
                 if any(
@@ -252,8 +255,15 @@ def compile_delivery(
                 )
                 else None
             )
+            loaded_methods = (
+                loaded_builder_methods(
+                    builder, state.get("attempts", []), config.pstack, run.journal
+                )
+                if name == "implement" and builder
+                else ()
+            )
             methods_text, methods, read_roots = stage_methods(
-                name, state, root, workspace
+                name, state, root, workspace, loaded_methods=loaded_methods
             )
             instruction = plan["instruction"]
             if methods_text:

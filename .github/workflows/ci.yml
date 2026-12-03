@@ -11,22 +11,36 @@ jobs:
     runs-on: ubuntu-latest
     env:
       LANGGRAPH_STRICT_MSGPACK: "true"
+      PSTACK_PIN: d42aff08aa58965d2735c4ead61a9af82b89d0d0
+      MATT_SKILLS_PIN: abeeaf95660ba9e8b7c753eb38f441ca707a8823
       FOREMAN_PINNED_SKILL_REPO: ${{ github.workspace }}/.tmp/pstack-pin
       FOREMAN_PINNED_MATT_SKILLS: ${{ github.workspace }}/.tmp/matt-skills-pin
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           fetch-depth: 0
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: pstack-pin-cache
+        with:
+          path: .tmp/pstack-pin
+          key: pstack-pin-v2-${{ env.PSTACK_PIN }}
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: steps.pstack-pin-cache.outputs.cache-hit != 'true'
         with:
           repository: cursor/plugins
-          ref: d42aff08aa58965d2735c4ead61a9af82b89d0d0
+          ref: ${{ env.PSTACK_PIN }}
           path: .tmp/pstack-pin
           persist-credentials: false
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: matt-skills-pin-cache
+        with:
+          path: .tmp/matt-skills-pin
+          key: matt-skills-pin-v2-${{ env.MATT_SKILLS_PIN }}
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: steps.matt-skills-pin-cache.outputs.cache-hit != 'true'
         with:
           repository: mattpocock/skills
-          ref: abeeaf95660ba9e8b7c753eb38f441ca707a8823
+          ref: ${{ env.MATT_SKILLS_PIN }}
           path: .tmp/matt-skills-pin
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
@@ -44,7 +58,7 @@ jobs:
       - run: uv sync --locked --extra dev
       - run: uv run ruff format --check src tests
       - run: uv run ruff check src tests
-      - run: uv run python -m unittest discover -s tests
+      - run: uv run python -m scripts.run_tests
       - run: uv run pyright
       - run: uv run deptry .
       - run: uv run vulture src tests --min-confidence 100
