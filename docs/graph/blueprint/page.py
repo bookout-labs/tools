@@ -1,8 +1,8 @@
 """Render the review index from blueprint records and pinned file metadata."""
 
+import re
 from html import escape
 from pathlib import PurePosixPath
-import re
 
 
 def text(value):
@@ -277,6 +277,7 @@ def page(directory, target, files, sections):
 <section class="page" id="context"><header class="page-head"><h1>Where Foreman works</h1>
 <p>The human works through a coordinator or personal agent. The agent files the GitHub issue and posts the human's answers, comments and stop requests as issue comments under the human's identity.</p></header>
 {diagram("context", "Repository and authority boundaries")}
+<p>{text(target["rules"]["status_notification"])}</p>
 <p>Foreman runs from bookout-labs/tools. Each issue names the repository where its changes belong. The issue's run label and status comment mirror the run state and show the result. GitHub, the CARR record layer (the team's record and doctrine store) and T3 Code (the app that hosts the coordinator or personal agent) hold shared context. Git versions the blueprint.</p></section>
 {repository_page(target["target_contract"], target["doctor"])}{scorer_page(target["scorers"])}
 {stage_pages}{"".join(worker_pages)}

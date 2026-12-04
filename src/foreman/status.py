@@ -4,6 +4,10 @@ Warp posts progress and links in the originating issue (https://docs.warp.dev/fa
 Foreman has no dashboard, so the issue holds the run's state. The checkpoint decides; a label never grants authority.
 """
 
+import json
+import os
+import shlex
+import subprocess
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -333,6 +337,42 @@ def shows(forge: Forge, repo: str, number: int, label: str) -> bool:
     )
 
 
+def _notify_status(repo: str, number: int, status: Status, text: str) -> None:
+    command = os.environ.get("FOREMAN_NOTIFY_CMD", "").strip()
+    if not command:
+        return
+    if status.label not in (NEEDS_ANSWER_LABEL, STOPPED_LABEL, DONE_LABEL) and not any(
+        "foreman answer " in part for part in (text, *status.facts)
+    ):
+        return
+    try:
+        argv = shlex.split(command)
+        if not argv:
+            return
+        payload = json.dumps(
+            {
+                "repo": repo,
+                "issue": number,
+                "url": f"https://github.com/{repo}/issues/{number}",
+                "label": status.label,
+                "text": text,
+                "facts": list(status.facts),
+            }
+        )
+        subprocess.run(
+            argv,
+            input=payload,
+            text=True,
+            encoding="utf-8",
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+
+
 def write_status(forge: Forge, repo: str, number: int, status: Status) -> None:
     """Converge the issue on the status, writing only what differs. Other labels stay."""
     if status.label is not None:
@@ -354,3 +394,4 @@ def write_status(forge: Forge, repo: str, number: int, status: Status) -> None:
         [*status.facts, *filter(None, [status.report])],
         marker=STATUS_MARKER,
     )
+    _notify_status(repo, number, status, text)

@@ -1,7 +1,9 @@
 """The issue's status comment and its run report (rules.reporting): TR17, TR20 and a crash between a checkpoint and the comment."""
 
 import json
+import os
 import re
+import shlex
 import subprocess
 import sys
 import unittest
@@ -72,6 +74,122 @@ def result(stop, *, base="b" * 40, **fields) -> DeliveryResult:
         "stop": stop,
         **fields,
     }
+
+
+class StatusNotificationTest(unittest.TestCase):
+    def test_notifies_after_the_comment_with_the_published_status(self):
+        cases = (
+            Status(NEEDS_ANSWER_LABEL, "Which café?"),
+            Status(STOPPED_LABEL, "Foreman halted."),
+            Status(DONE_LABEL, "The pull request merged."),
+            Status(DOING_LABEL, "Waiting for a ruling.", ["foreman answer abc"]),
+            Status(DOING_LABEL, "Reply with:\nforeman answer xyz"),
+        )
+        for status in cases:
+            with self.subTest(status=status), TemporaryDirectory() as directory:
+                payload_file = Path(directory) / "received payload.json"
+                command = shlex.join(
+                    [
+                        sys.executable,
+                        "-c",
+                        "import sys\nfrom pathlib import Path\n"
+                        "with Path(sys.argv[1]).open('a', encoding='utf-8') as output:\n"
+                        "    output.write(sys.stdin.read())",
+                        str(payload_file),
+                    ]
+                )
+                forge = FakeGitHub()
+                upsert = forge.upsert_comment
+
+                def publish(*args, upsert=upsert, payload_file=payload_file, **kwargs):
+                    upsert(*args, **kwargs)
+                    self.assertFalse(payload_file.exists())
+
+                with (
+                    patch.dict(os.environ, {"FOREMAN_NOTIFY_CMD": command}),
+                    patch.object(forge, "upsert_comment", side_effect=publish),
+                ):
+                    write_status(
+                        forge,
+                        "Example/Engine",
+                        8,
+                        replace(status, report="Run report"),
+                    )
+
+                self.assertIn("Run report", forge.status["Example/Engine", 8])
+                self.assertEqual(
+                    json.loads(payload_file.read_text(encoding="utf-8")),
+                    {
+                        "repo": "Example/Engine",
+                        "issue": 8,
+                        "url": "https://github.com/Example/Engine/issues/8",
+                        "label": status.label,
+                        "text": status.text,
+                        "facts": status.facts,
+                    },
+                )
+
+    def test_skips_unconfigured_commands_and_ordinary_progress(self):
+        for command, label in (
+            (None, DONE_LABEL),
+            (" \t", DONE_LABEL),
+            ("notify", DOING_LABEL),
+        ):
+            with (
+                self.subTest(command=command, label=label),
+                patch.dict(os.environ),
+                patch("foreman.status.subprocess.run") as run,
+            ):
+                if command is None:
+                    os.environ.pop("FOREMAN_NOTIFY_CMD", None)
+                else:
+                    os.environ["FOREMAN_NOTIFY_CMD"] = command
+                write_status(
+                    FakeGitHub(), "Example/Engine", 8, Status(label, "Status.")
+                )
+                run.assert_not_called()
+
+    def test_command_errors_leave_the_status_written(self):
+        with TemporaryDirectory() as directory:
+            for command in (
+                shlex.join([sys.executable, "-c", "raise SystemExit(7)"]),
+                shlex.quote(str(Path(directory) / "missing executable")),
+                '"unclosed',
+            ):
+                with (
+                    self.subTest(command=command),
+                    patch.dict(os.environ, {"FOREMAN_NOTIFY_CMD": command}),
+                ):
+                    forge = FakeGitHub()
+                    write_status(
+                        forge, "Example/Engine", 8, Status(DONE_LABEL, "Done.")
+                    )
+                    self.assertIn("Done.", forge.status["Example/Engine", 8])
+
+    def test_command_timeout_leaves_the_status_written(self):
+        forge = FakeGitHub()
+        with (
+            patch.dict(os.environ, {"FOREMAN_NOTIFY_CMD": "notify"}),
+            patch(
+                "foreman.status.subprocess.run",
+                side_effect=subprocess.TimeoutExpired(["notify"], 15),
+            ) as run,
+        ):
+            write_status(forge, "Example/Engine", 8, Status(DONE_LABEL, "Done."))
+        self.assertIn("Done.", forge.status["Example/Engine", 8])
+        run.assert_called_once()
+        self.assertEqual(run.call_args.kwargs["timeout"], 15)
+
+    def test_does_not_notify_when_the_comment_fails(self):
+        forge = FakeGitHub()
+        forge.failures["upsert_comment", False] = [ForgeError("GitHub unavailable")]
+        with (
+            patch.dict(os.environ, {"FOREMAN_NOTIFY_CMD": "notify"}),
+            patch("foreman.status.subprocess.run") as run,
+            self.assertRaises(ForgeError),
+        ):
+            write_status(forge, "Example/Engine", 8, Status(DONE_LABEL, "Done."))
+        run.assert_not_called()
 
 
 class StatusTest(unittest.TestCase):
