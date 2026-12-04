@@ -52,6 +52,7 @@ from foreman.stages import (
     check_files,
     check_proofs,
     clean_slices,
+    pinned_slice_rejection,
     reject_candidate,
 )
 from foreman.state import ChecksState, DeliveryState, DeliveryUpdate
@@ -75,7 +76,6 @@ def draft(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         plan.spec_candidate is not None
         and plan.spec_candidate["revision"] not in plan.rejected_revisions
     ):
-        # A resumed stage keeps the candidate it already drafted.
         return {}
     target = state["run"].target()
     if selection := LargePlan.from_request(state["run"].request):
@@ -100,7 +100,6 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return stop
     plan = state["plan"]
     if plan.spec_candidate is not None or plan.spec_rejection:
-        # Only a new draft replaces the validated candidate or repairs a rejected one.
         return {}
     target = state["run"].target()
     repo, base = target["repo"], target["base"]
@@ -199,12 +198,13 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             )
         except WorkspaceError as exc:
             return stopped(Halt.git_failed, str(exc))
-        if expected != slices:
+        if rejection := pinned_slice_rejection(expected, slices):
             return reject_candidate(
                 plan,
                 spec_digest([target, plan.spec, pending]),
-                "Use the exact slices in the pinned plan index.",
+                rejection["detail"],
                 run.max_rounds,
+                rejection,
                 spec_rejections_at_start=spec_rejections_at_start,
             )
         if len(assignments) == 1:

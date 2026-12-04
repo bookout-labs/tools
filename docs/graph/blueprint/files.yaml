@@ -18,11 +18,17 @@ docs/graph/blueprint/prompts/implement.md:
       check command, which includes the accepted tests, and fix concrete failures
       within the allowance.
 
-      Leave accepted tests and existing tests intact. A revert slice may delete the
-      tests its merge commit
+      Leave verifier-written accepted tests intact. Keep existing repository tests
+      passing. Update an
 
-      added. Leave `.foreman/` and the pinned verify skill directory intact except
-      for individual files
+      existing test only where the cleared issue, approved drawing or settled ruling
+      changes the behavior
+
+      it covers. Remove or rename only tests listed in `removed_tests`. A revert slice
+      may also delete
+
+      tests its merge commit added. Leave `.foreman/` and the pinned verify skill
+      directory intact except for individual files
 
       named by a protected slice. Never change a CI workflow. If the code contradicts
       a fact the

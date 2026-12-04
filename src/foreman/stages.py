@@ -353,6 +353,39 @@ def reject_candidate(
     return update
 
 
+def pinned_slice_rejection(
+    expected: list[SliceRecord], drafted: list[SliceRecord]
+) -> SpecRejection | None:
+    if expected == drafted:
+        return None
+    pinned_titles = [item["title"] for item in expected]
+    draft_titles = [item["title"] for item in drafted]
+    if len(expected) != len(drafted):
+        detail = (
+            f"Slice count differs: expected {len(expected)}, drafted {len(drafted)}."
+        )
+    elif pinned_titles != draft_titles:
+        detail = f"Slice titles or order differ: expected {pinned_titles}, drafted {draft_titles}."
+    else:
+        differences: list[str] = []
+        missing = object()
+        for pinned, draft in zip(expected, drafted, strict=True):
+            before: dict[str, object] = dict(pinned)
+            after: dict[str, object] = dict(draft)
+            fields = sorted(
+                key
+                for key in before.keys() | after.keys()
+                if before.get(key, missing) != after.get(key, missing)
+            )
+            if fields:
+                differences.append(f"{pinned['title']}: {', '.join(fields)}")
+        detail = "Differing slice fields: " + ". ".join(differences) + "."
+    return {
+        "kind": "pinned_slices",
+        "detail": f"Use the exact slices in the pinned plan index. {detail}",
+    }
+
+
 def accept_spec_check(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
     assert isinstance(output, SpecCheckOutput) and context.config is not None
     if output.human_question:
