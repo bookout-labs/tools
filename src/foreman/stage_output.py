@@ -860,6 +860,12 @@ class GateReply(TypedDict):
     revision: NotRequired[str]
 
 
+REPLY_INSTRUCTION_PREFIX = (
+    "Reply on the issue under the configured GitHub identity. Start with "
+)
+OPEN_REPLY_PREFIX = f"{REPLY_INSTRUCTION_PREFIX}foreman answer "
+
+
 class HumanPrompt(Contract):
     # Merge asks without a worker, at its head_unverified gate.
     stage: GateStage | Literal["merge"]
@@ -900,7 +906,7 @@ class HumanPrompt(Contract):
 
     @property
     def reply(self) -> str:
-        text = f"Reply on the issue under the configured GitHub identity. Start with {self.answer_marker}"
+        text = f"{REPLY_INSTRUCTION_PREFIX}{self.answer_marker}"
         if expected := self.exact_answer:
             reply = f"{text}. On the next line, enter `{expected}` or `cancel`."
             if self.stage == "merge" and (

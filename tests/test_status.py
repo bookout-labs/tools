@@ -32,6 +32,7 @@ from foreman.runner import run_live_delivery
 from foreman.stage_output import HumanPrompt, VerifyState
 from foreman.stages import STAGES
 from foreman.state import ChecksState, DeliveryResult, PlanState, ReviewState, RunState
+from foreman.stage_output import HumanPrompt
 from foreman.status import (
     EVIDENCE_LIMIT,
     STATUS_MARKER,
@@ -78,12 +79,15 @@ def result(stop, *, base="b" * 40, **fields) -> DeliveryResult:
 
 class StatusNotificationTest(unittest.TestCase):
     def test_notifies_after_the_comment_with_the_published_status(self):
+        prompt = HumanPrompt(
+            stage="implement", question="Which rule?", revision="a" * 64
+        )
         cases = (
             Status(NEEDS_ANSWER_LABEL, "Which café?"),
             Status(STOPPED_LABEL, "Foreman halted."),
             Status(DONE_LABEL, "The pull request merged."),
-            Status(DOING_LABEL, "Waiting for a ruling.", ["foreman answer abc"]),
-            Status(DOING_LABEL, "Reply with:\nforeman answer xyz"),
+            Status(DOING_LABEL, "Waiting for a ruling.", [prompt.reply]),
+            Status(DOING_LABEL, f"Waiting for a ruling.\n{prompt.reply}"),
         )
         for status in cases:
             with self.subTest(status=status), TemporaryDirectory() as directory:
@@ -129,14 +133,26 @@ class StatusNotificationTest(unittest.TestCase):
                     },
                 )
 
-    def test_skips_unconfigured_commands_and_ordinary_progress(self):
-        for command, label in (
-            (None, DONE_LABEL),
-            (" \t", DONE_LABEL),
-            ("notify", DOING_LABEL),
+    def test_skips_unconfigured_commands_ordinary_progress_and_answered_questions(self):
+        answered = HumanPrompt(
+            stage="implement", question="Which rule?", revision="b" * 64
+        )
+        answered_row = f"Ruling from the [parent issue](https://github.com/Example/Engine/issues/8) (`{answered.answer_marker}`)."
+        for command, status in (
+            (None, Status(DONE_LABEL, "Status.")),
+            (" \t", Status(DONE_LABEL, "Status.")),
+            ("notify", Status(DOING_LABEL, "Status.")),
+            (
+                "notify",
+                Status(
+                    DOING_LABEL,
+                    "Building.",
+                    ["**lane-a · Answered**", "Which rule?", answered_row, "Use B."],
+                ),
+            ),
         ):
             with (
-                self.subTest(command=command, label=label),
+                self.subTest(command=command, status=status),
                 patch.dict(os.environ),
                 patch("foreman.status.subprocess.run") as run,
             ):
@@ -144,9 +160,7 @@ class StatusNotificationTest(unittest.TestCase):
                     os.environ.pop("FOREMAN_NOTIFY_CMD", None)
                 else:
                     os.environ["FOREMAN_NOTIFY_CMD"] = command
-                write_status(
-                    FakeGitHub(), "Example/Engine", 8, Status(label, "Status.")
-                )
+                write_status(FakeGitHub(), "Example/Engine", 8, status)
                 run.assert_not_called()
 
     def test_command_errors_leave_the_status_written(self):

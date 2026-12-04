@@ -8,6 +8,7 @@ import json
 import os
 import shlex
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -28,7 +29,7 @@ from foreman.outcomes import HALTS, PAUSES, Halt, ready_step
 from foreman.readiness import MergeState, Observation
 from foreman.redaction import redact
 from foreman.slices import batch
-from foreman.stage_output import HumanPrompt
+from foreman.stage_output import OPEN_REPLY_PREFIX, HumanPrompt
 from foreman.state import DeliveryResult, DeliveryState
 
 STATUS_MARKER = "<!-- foreman status -->"
@@ -337,13 +338,23 @@ def shows(forge: Forge, repo: str, number: int, label: str) -> bool:
     )
 
 
+def _has_open_reply(text: str, facts: Sequence[str]) -> bool:
+    return any(
+        line.startswith(OPEN_REPLY_PREFIX)
+        for part in (text, *facts)
+        for line in part.splitlines()
+    )
+
+
 def _notify_status(repo: str, number: int, status: Status, text: str) -> None:
     command = os.environ.get("FOREMAN_NOTIFY_CMD", "").strip()
     if not command:
         return
-    if status.label not in (NEEDS_ANSWER_LABEL, STOPPED_LABEL, DONE_LABEL) and not any(
-        "foreman answer " in part for part in (text, *status.facts)
-    ):
+    if status.label not in (
+        NEEDS_ANSWER_LABEL,
+        STOPPED_LABEL,
+        DONE_LABEL,
+    ) and not _has_open_reply(text, status.facts):
         return
     try:
         argv = shlex.split(command)
