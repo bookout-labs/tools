@@ -12,11 +12,9 @@ from typing import (
     TYPE_CHECKING,
     Literal,
     NotRequired,
-    Protocol,
     Self,
     TypedDict,
     TypeVar,
-    runtime_checkable,
 )
 from uuid import uuid4
 
@@ -32,6 +30,7 @@ from pydantic import (
     model_validator,
 )
 
+from foreman.graphs import GraphCommand as GraphCommand
 from foreman.graphs import GraphLoadError, GraphLookupError, load_graph
 from foreman.redaction import redact
 from foreman.state import state_home
@@ -104,13 +103,6 @@ class SharedResult(BaseModel, strict=True, extra="forbid", frozen=True):
     reason: str | None = None
     detail: str | None = None
     evidence: dict[str, JsonValue] = Field(default_factory=dict)
-
-
-@runtime_checkable
-class GraphCommand(Protocol):
-    def run(self, raw: dict[str, JsonValue], invocation: Invocation) -> SharedResult:
-        """Validate input strictly before opening services. In a dry run, return after validation."""
-        ...
 
 
 _State = TypeVar("_State")

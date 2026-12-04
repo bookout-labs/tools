@@ -1,5 +1,7 @@
 """Command line for the foreman tool."""
 
+from __future__ import annotations
+
 import argparse
 import json
 import os
@@ -13,13 +15,11 @@ from dataclasses import replace
 from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TextIO, assert_never
+from typing import TYPE_CHECKING, TextIO, assert_never
 
 from foreman.accept import Accepted, AcceptError, accept_event
 from foreman.budget import claude_spend, token_summary, work_tokens
 from foreman.credentials import CredentialFailure, credentials
-from foreman.delivery import GRAPH_NAME, LiveRun, diagram, run_delivery, run_tokens
-from foreman.diagrams import write_diagrams
 from foreman.doctor import (
     FULL,
     QUICK,
@@ -35,29 +35,13 @@ from foreman.doctor import (
 )
 from foreman.dry_run import ScriptHandler
 from foreman.github import Forge, ForgeError, LiveForge, open_dependents
+from foreman.graphs import GRAPH_NAME
 from foreman.outcomes import PAUSES, Halt, exit_code
 from foreman.pointer import PointerError, load_pointer
 from foreman.process_group import signals_end_foreman
 from foreman.readiness import MergeState
 from foreman.receiver import PORT, answered, listener, run_foreman, webhook_secret
 from foreman.redaction import redact
-from foreman.runner import (
-    AnswerError,
-    CheckpointRuns,
-    IssueLocked,
-    RunPresentation,
-    call_left_running,
-    ended_cancelled,
-    issue_lock,
-    issue_thread,
-    open_run,
-    production_confirmation,
-    ready_action_for,
-    record_escapes,
-    released_issues,
-    run_live_delivery,
-    saved_workspace,
-)
 from foreman.settings import SettingsStore
 from foreman.stages import STAGES
 from foreman.state import (
@@ -77,6 +61,10 @@ from foreman.workspace import (
     commit_sha,
     head_mismatch_detail,
 )
+
+if TYPE_CHECKING:
+    from foreman.delivery import LiveRun
+    from foreman.runner import RunPresentation
 
 
 def _write_run_log(text: str, *, file: TextIO | None = None, end: str = "\n") -> None:
@@ -145,6 +133,8 @@ def _print_run_rows(
     def write_tokens() -> None:
         if start is None:
             return
+        from foreman.delivery import run_tokens
+
         attempts = result.get("attempts", [])
         summary = token_summary(attempts)
         write_literal(f"raw tokens {run_tokens(attempts)} (known subtotal)")
@@ -418,6 +408,9 @@ def main(
         if args.graph != GRAPH_NAME:
             print(f"unknown graph {args.graph}", file=sys.stderr)
             return 2
+        from foreman.delivery import diagram
+        from foreman.diagrams import write_diagrams
+
         if args.write:
             try:
                 write_diagrams(Path.cwd())
@@ -438,7 +431,9 @@ def main(
         if "check" in pointer:
             print(f"check {pointer['check']}")
         return 0
-    runs = CheckpointRuns(store)
+    from foreman import runner
+
+    runs = runner.CheckpointRuns(store)
 
     if args.command == "accept":
         try:
@@ -497,7 +492,9 @@ def main(
                 server.serve_forever()
             except KeyboardInterrupt:
                 return 0
-    presentation = RunPresentation()
+    from foreman.delivery import LiveRun, run_delivery
+
+    presentation = runner.RunPresentation()
 
     def live(
         repo: str,
@@ -528,7 +525,7 @@ def main(
             )
             with signals_end_foreman():
                 try:
-                    result = run_live_delivery(
+                    result = runner.run_live_delivery(
                         repo=repo,
                         issue=issue,
                         checkpoint=store,
@@ -548,12 +545,12 @@ def main(
                     # A call sent with no result can outlive the process, so its container stays for the start that finds
                     # the run interrupted.
                     target.workspace.remove_container(
-                        unless=lambda: call_left_running(
-                            store, issue_thread(repo, issue)
+                        unless=lambda: runner.call_left_running(
+                            store, runner.issue_thread(repo, issue)
                         )
                     )
         except (
-            AnswerError,
+            runner.AnswerError,
             ContainerUnavailable,
             CredentialFailure,
             ForgeError,
@@ -563,7 +560,7 @@ def main(
             _write_run_log(str(exc), file=sys.stderr)
             return 1
         if result is None:
-            print(f"not requested {issue_thread(repo, issue)}")
+            print(f"not requested {runner.issue_thread(repo, issue)}")
             return 0
         return run_exit_code(result)
 
@@ -575,7 +572,7 @@ def main(
                 scorer = CliWorker(
                     Path(empty), worker_runner, scratch_root=store.parent
                 )
-                for recorded in record_escapes(
+                for recorded in runner.record_escapes(
                     store,
                     args.repo,
                     args.issue,
@@ -592,7 +589,7 @@ def main(
             parser.error(
                 f"{args.command} requires --repo OWNER/NAME and a positive --issue"
             )
-        thread = issue_thread(args.repo, args.issue)
+        thread = runner.issue_thread(args.repo, args.issue)
         try:
             # Unattended runs act only as the App installed on the repository, never as a personal gh login.
             if not credentials.configured:
@@ -602,15 +599,15 @@ def main(
             if args.command == "wake":
                 credentials.take_wake_token(args.repo)
             # A held lock may be a blocked admission about to delete its checkpoint, or a run a wake continues, so both wait for it.
-            with issue_lock(thread, wait=True):
-                if args.command == "wake" and open_run(store, thread) is None:
+            with runner.issue_lock(thread, wait=True):
+                if args.command == "wake" and runner.open_run(store, thread) is None:
                     # A wake never starts or resumes a run (glossary Start), and one that finds the run ended with a result
                     # other than a halt reads nothing and writes nothing.
                     print(f"not waiting {thread}")
                     return 0
-                saved = saved_workspace(store, thread)
+                saved = runner.saved_workspace(store, thread)
                 if args.command == "start" and saved is not None:
-                    action = ready_action_for(store, thread)
+                    action = runner.ready_action_for(store, thread)
                     if action is None:
                         print(f"already started {thread}")
                         return 0
@@ -653,14 +650,14 @@ def main(
         run.error("--repo must be OWNER/NAME")
     if args.issue is None or args.issue < 1:
         run.error("a live run requires a positive --issue")
-    thread = issue_thread(args.repo, args.issue)
+    thread = runner.issue_thread(args.repo, args.issue)
     try:
-        with issue_lock(thread, wait=True):
+        with runner.issue_lock(thread, wait=True):
             # A resume uses its checkout from start, even before admission created it.
             saved = (
                 None
-                if args.answer is None and ended_cancelled(store, thread)
-                else saved_workspace(store, thread)
+                if args.answer is None and runner.ended_cancelled(store, thread)
+                else runner.saved_workspace(store, thread)
             )
             workspace = LiveWorkspace.for_run(
                 state_home(), args.repo, args.issue, saved=saved, source=Path.cwd()
@@ -672,7 +669,7 @@ def main(
                 answer=args.answer,
                 request=args.request,
             )
-    except (IssueLocked, CheckpointVersionError) as exc:
+    except (runner.IssueLocked, CheckpointVersionError) as exc:
         _write_run_log(str(exc), file=sys.stderr)
         return 1
 
@@ -756,9 +753,16 @@ def started_by(answer: Accepted, forge: Forge, store: Path) -> list[str]:
     GitHub once, or else each issue the run's checkpoint saves as released. A failed read starts nothing (intake.policy)."""
     if answer.action == "escape":
         return []
+    from foreman import runner
+
     if answer.action != "recheck":
-        return released_issues(store, issue_thread(answer.repo, answer.issue))
-    if production_confirmation(store, answer.repo, answer.issue, None) is not None:
+        return runner.released_issues(
+            store, runner.issue_thread(answer.repo, answer.issue)
+        )
+    if (
+        runner.production_confirmation(store, answer.repo, answer.issue, None)
+        is not None
+    ):
         return []
     try:
         return open_dependents(forge, answer.repo, answer.issue)

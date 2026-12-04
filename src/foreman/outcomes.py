@@ -25,6 +25,18 @@ RELEASED_STOPS = frozenset(
 )
 
 
+STOP, ESCAPE = "foreman stop", "foreman escape"
+
+
+def is_stop(comment: str) -> bool:
+    return comment.strip().partition("\n")[0].strip() == STOP
+
+
+def is_escape(comment: str) -> bool:
+    """A hand fix the human reports after the merge, read by the first-line rule a stop is read by (scorers.escape_input)."""
+    return comment.strip().partition("\n")[0].strip() == ESCAPE
+
+
 class Halt(StrEnum):
     invalid_output = auto()
     failed_check_cap = auto()

@@ -6,8 +6,8 @@ from typing import Literal, NamedTuple, Protocol
 
 from foreman._raw import is_dict
 from foreman.github import BOT_LOGIN, READY_LABEL, is_batch_child
+from foreman.outcomes import is_escape, is_stop
 from foreman.stage_output import HumanPrompt
-from foreman.steps import is_escape, is_stop
 
 REPOSITORY = re.compile(r"[\w.-]+/[\w.-]+")
 

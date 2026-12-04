@@ -793,7 +793,7 @@ class StartTest(unittest.TestCase):
                 return_value={**SETTINGS, "FOREMAN_MAX_TOKENS": "900000"},
             ),
             patch(
-                "foreman.cli.run_live_delivery",
+                "foreman.runner.run_live_delivery",
                 side_effect=lambda **kwargs: seen.append(kwargs) or {"stop": "merged"},
             ),
             contextlib.redirect_stdout(io.StringIO()),
@@ -821,7 +821,7 @@ class StartTest(unittest.TestCase):
             patch("foreman.cli.LiveForge", return_value=self.forge),
             patch.object(self.forge, "variables", return_value=SETTINGS),
             patch(
-                "foreman.cli.run_live_delivery",
+                "foreman.runner.run_live_delivery",
                 side_effect=lambda **kwargs: seen.append(kwargs) or {"stop": "merged"},
             ),
             contextlib.redirect_stdout(io.StringIO()),
@@ -888,7 +888,7 @@ class StartTest(unittest.TestCase):
         with (
             patch.dict("os.environ", {"FOREMAN_APP_ID": ""}),
             patch.object(self.forge, "variables") as variables,
-            patch("foreman.cli.run_live_delivery") as run,
+            patch("foreman.runner.run_live_delivery") as run,
         ):
             code, _, err = self.start()
         self.assertEqual(code, 1)

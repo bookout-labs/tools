@@ -20,6 +20,7 @@ from foreman.dispatch import DispatchResult, DispatchRun, Handler
 from foreman.doctor import DEFAULT_BUDGET_USD, DEFAULT_TOKEN_CAP, GreenChecks
 from foreman.dry_run import DRY_CONTRACT, DryRun, ScriptHandler
 from foreman.github import Forge, ProductionConfirmation
+from foreman.graphs import GRAPH_NAME as GRAPH_NAME
 from foreman.lane_workspace import LaneWorkspace
 from foreman.outcomes import Halt, halted
 from foreman.report import Rewrite, no_rewrite
@@ -74,7 +75,6 @@ from foreman.usd import BudgetUsd, usd_text
 from foreman.worker import AttemptJournal
 from foreman.workspace import CheckLog, LiveWorkspace, Workspace, WorkspaceError
 
-GRAPH_NAME = "delivery"
 PACKAGE = Path(__file__).parent
 # Procedures with a selector reuse another node's model policy.
 MODEL_STAGES = tuple(
