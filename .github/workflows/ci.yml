@@ -67,6 +67,10 @@ jobs:
 
   test-shards:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       PSTACK_PIN: d42aff08aa58965d2735c4ead61a9af82b89d0d0
       MATT_SKILLS_PIN: abeeaf95660ba9e8b7c753eb38f441ca707a8823
@@ -109,7 +113,7 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
       - run: uv sync --locked --extra dev
-      - run: uv run python -m scripts.run_tests
+      - run: uv run python -m scripts.run_tests --shard ${{ matrix.shard }}/8 --timings scripts/test_timings.json
 
   test:
     runs-on: ubuntu-latest
