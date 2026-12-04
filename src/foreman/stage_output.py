@@ -28,7 +28,7 @@ from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import ErrorDetails
 from typing_extensions import TypedDict, override
 
-from foreman.adapters import NativeUsage, OutcomeKind, Session
+from foreman.adapters import NativeUsage, OutcomeKind, Session, Usage
 from foreman.config import ModelSpec
 from foreman.contract import WORKFLOWS_PATH, under_directory
 from foreman.contracts import Contract as Contract
@@ -295,6 +295,16 @@ class AttemptUsage(RecordContract[AttemptUsageRecord]):
     @override
     def record_adapter(cls) -> TypeAdapter[AttemptUsageRecord]:
         return TypeAdapter(AttemptUsageRecord)
+
+    @classmethod
+    def from_usage(cls, usage: Usage) -> Self:
+        return cls(
+            input=usage.input_tokens,
+            output=usage.output_tokens,
+            cache_read=usage.cache_read_input_tokens,
+            cache_creation=usage.cache_creation_input_tokens,
+            cost_usd=usage.total_cost_usd,
+        )
 
     input: NonNegativeInt
     output: NonNegativeInt

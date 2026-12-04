@@ -72,7 +72,7 @@ def printed(result) -> str:
 
 
 class DollarAdmissionTests(unittest.TestCase):
-    def test_claude_spend_against_the_limit(self):
+    def test_total_spend_against_the_limit(self):
         limit = usd("1")
         cases = (
             (
@@ -88,14 +88,14 @@ class DollarAdmissionTests(unittest.TestCase):
                 [attempt("claude-opus-5-5-high", usage=False, outcome="quota")],
                 CostUnknown(),
             ),
-            ([attempt("claude-opus-5-5-high", None)], CostUnknown()),
+            ([attempt("claude-opus-5-5-high", None)], Remaining(Decimal("0.999996"))),
             (
                 [attempt("claude-opus-5-5-high", usage=False, outcome="cli_missing")],
                 Remaining(Decimal("1")),
             ),
             (
                 [attempt("gpt-6.1-sol-high", 5.0), attempt("grok-4.7-high", 5.0)],
-                Remaining(Decimal("1")),
+                Exhausted(),
             ),
         )
         for attempts, expected in cases:
@@ -263,7 +263,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
                         )
                     )
                     self.assertEqual(saved()["start"].max_budget_usd, allowance)
-                    self.assertIn("claude spend", resumed.stdout)
+                    self.assertIn("total spend", resumed.stdout)
                     self.assertIn(f"of ${allowance}", resumed.stdout)
 
     def test_the_repository_cap_accepts_only_finite_positive_amounts(self):
@@ -298,9 +298,9 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
         # A dry run gets the cap a live run gets with no variable set.
         default = run_delivery(ScriptHandler(), repo="a/b", request="x")
         self.assertEqual(default["start"].max_budget_usd, "3")
-        self.assertIn("claude spend $0.0 of $3", printed(default))
+        self.assertIn("total spend $0 of $3", printed(default))
 
-    def test_printed_spend_counts_only_claude_costs(self):
+    def test_printed_spend_counts_all_model_costs(self):
         base = {
             "review": ReviewState(),
             "run": RunState(repo="a/b"),
@@ -319,20 +319,20 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
             attempt("gpt-6.1-sol-high", 5.0),
             attempt("grok-4.7-high", 5.0),
         ]
-        self.assertIn("claude spend $0.3 of $1", printed({**base, "attempts": counted}))
+        self.assertIn("total spend $10.3 of $1", printed({**base, "attempts": counted}))
         for missing in (
-            attempt("claude-opus-5-5-high", None),
+            attempt("gpt-6.2-sol-high", usage=False),
             attempt("claude-opus-5-5-high", usage=False, outcome="quota"),
         ):
             with self.subTest(missing=missing):
                 self.assertIn(
-                    "claude spend unknown of $1",
+                    "total spend unknown of $1",
                     printed({**base, "attempts": [*counted, missing]}),
                 )
         # A refused new run read no caps, so it reports no spend against them.
         refused = {key: value for key, value in base.items() if key != "start"}
         self.assertNotIn(
-            "claude spend", printed({**refused, "stop": "not_ready", "attempts": []})
+            "total spend", printed({**refused, "stop": "not_ready", "attempts": []})
         )
 
     def test_an_answer_keeps_the_stored_allowance_and_ready_after_a_halt_reads_it_again(
@@ -538,7 +538,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
                 )
             output = printed(run_live_delivery(**kwargs, checkpoint=finished))
             self.assertIn("done answered", output)
-            self.assertIn("claude spend $0 of $3", output)
+            self.assertIn("total spend $0 of $3", output)
 
     def test_halt_replay_keeps_attempts_recorded_by_the_halted_call(self):
         class GitFailsOnce(FakeWorkspace):
@@ -589,7 +589,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
                     if node == "spec_check":
                         return ScriptHandler()(node, model, state, instruction)
                     workspace.ran = True
-                    cost = next(claude_cost) if model.family == "claude" else 5.0
+                    cost = next(claude_cost) if model.family == "claude" else 0.05
                     return Outcome(
                         "quota",
                         usage=Usage(
@@ -614,7 +614,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
                 halted = run_live_delivery(**kwargs)
                 self.assertEqual(halted["stop"], "git_failed")
                 implement = [a for a in halted["attempts"] if a["stage"] == "implement"]
-                self.assertEqual([a["usage"]["cost_usd"] for a in implement], [5.0])
+                self.assertEqual([a["usage"]["cost_usd"] for a in implement], [0.05])
                 workspace.fail = False
                 dispatched = len(calls)
                 forge.ready_again(8)
@@ -654,4 +654,4 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
                     run_tokens(resumed["attempts"]),
                     run_tokens(halted["attempts"]) + len(retried),
                 )
-                self.assertIn("claude spend $0.5 of $1", printed(resumed))
+                self.assertIn("total spend $0.7 of $1", printed(resumed))

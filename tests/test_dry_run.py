@@ -109,7 +109,7 @@ class DryRunTests(unittest.TestCase):
             _print_run_rows(walk(ScriptHandler(triage="needs_human")), dry_run=True)
         self.assertRegex(
             transcript(output.getvalue()),
-            "^claude spend \\$0\\.0 of \\$3\ntriage.admit\ntriage.route claude-opus-5-5-high\ndone needs_human\nWhich scope should this change cover\\?\n\n"
+            "^total spend \\$0 of \\$3\ntriage.admit\ntriage.route claude-opus-5-5-high\ndone needs_human\nWhich scope should this change cover\\?\n\n"
             "Reply on the issue under the configured GitHub identity. Start with foreman answer [0-9a-f-]{71} and",
         )
 
@@ -149,7 +149,7 @@ Before merge, post a comment on the issue with `foreman stop` on its first line.
 <!-- /foreman:pr-explanation -->"""
         self.assertEqual(
             transcript(output.getvalue()),
-            """claude spend $0.0 of $3
+            """total spend $0 of $3
 dry run: git switch -c '<issue>-board-saves-a-move-0a1b2c3d' 'refs/remotes/origin/<default-branch>'
 dry run: git add --all
 dry run: git commit -m '<issue>: Board saves a move

@@ -274,6 +274,7 @@ class WaveTest(TestCase):
         return applied(state, run_wave(state, self.run, PLAN, self.steps))
 
     def test_cap_isolates_workers_and_settles_in_pinned_order(self):
+        self.models["beta"] = GPT
         both = Barrier(2, timeout=5)
         beta_returned = Event()
         proofs = Barrier(2, timeout=5)
@@ -366,7 +367,7 @@ class WaveTest(TestCase):
             with issue_lock("test/repo#7"):
                 self.assertEqual(len(children), 1)
 
-    def test_one_active_lane_and_one_metered_share(self):
+    def test_one_active_lane_and_one_dollar_share(self):
         with patch.dict(os.environ, {"FOREMAN_MAX_ACTIVE_LANES": "1"}):
             self.assertEqual(
                 [turn.lane for turn in self.prepare(self.state())["lane_build"].wave],
@@ -378,7 +379,7 @@ class WaveTest(TestCase):
         wave = self.prepare(self.state())["lane_build"].wave
         self.assertEqual(
             [(turn.lane, turn.call.reservation["dollar_allowance"]) for turn in wave],
-            [("alpha", "0.01"), ("gamma", "0")],
+            [("alpha", "0.01")],
         )
 
     def test_measured_overshoot_and_unknown_charges_survive_unpaid_drain(self):

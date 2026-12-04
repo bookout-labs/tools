@@ -11,7 +11,7 @@ from foreman.adapters import Call, NativeUsage, NativeUsageTokens, Outcome
 from foreman.adapters.claude import ClaudeAdapter
 from foreman.adapters.codex import CodexAdapter
 from foreman.adapters.grok import GrokAdapter
-from foreman.budget import claude_spend
+from foreman.budget import total_spend
 from foreman.config import ModelSpec, NodeConfig, load_config
 from foreman.delivery import LiveRun, compile_delivery, run_delivery, run_tokens
 from foreman.dry_run import DryRun
@@ -367,7 +367,7 @@ class AttemptMetricsTests(unittest.TestCase):
             }
             self.assertEqual(run_tokens([attempt]), run_tokens([bare]))
             self.assertEqual(run_tokens([attempt]), 9799)
-            self.assertEqual(claude_spend([attempt]), claude_spend([bare]))
+            self.assertEqual(total_spend([attempt]), total_spend([bare]))
             with SqliteSaver.from_conn_string(
                 str(Path(directory) / "checkpoint.sqlite")
             ) as saver:

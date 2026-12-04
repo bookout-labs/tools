@@ -11,7 +11,7 @@ from unittest.mock import patch
 from foreman.adapters import Call, Outcome, Session
 from foreman.adapters.claude import ClaudeAdapter
 from foreman.adapters.codex import CodexAdapter
-from foreman.budget import claude_spend, work_tokens
+from foreman.budget import total_spend, work_tokens
 from foreman.config import ModelSpec, load_config
 from foreman.dispatch import DispatchRun
 from foreman.dry_run import ScriptHandler
@@ -559,11 +559,11 @@ class ResumedChargeTests(unittest.TestCase):
             (1174, 69, 0, 6085),
         )
         self.assertEqual(
-            claude_spend(triage),
+            total_spend(triage),
             Decimal(repr(first["cost_usd"])) + Decimal(repr(repair["cost_usd"])),
         )
         self.assertAlmostEqual(
-            float(claude_spend(triage) or 0),
+            float(total_spend(triage) or 0),
             CAPTURE["fork"]["total_cost_usd"],
             places=12,
         )

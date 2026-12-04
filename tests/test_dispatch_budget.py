@@ -12,7 +12,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from container_double import container_route
 from foreman.adapters import Outcome, Usage
-from foreman.budget import claude_spend
+from foreman.budget import total_spend
 from foreman.cli import run_exit_code
 from foreman.config import ModelSpec, load_config
 from foreman.contract import CONTRACT_PATH
@@ -55,6 +55,7 @@ CLAUDE = ModelSpec.parse("claude-opus-5-5-high")
 NEXT_CLAUDE = ModelSpec.parse("claude-opus-5-5-max")
 GPT = ModelSpec.parse("gpt-6.1-sol-high")
 GROK = ModelSpec.parse("grok-4.7-high")
+NEON = ModelSpec.parse("gemini-4-neon-high")
 
 
 def configured(stage="triage", models=(CLAUDE, NEXT_CLAUDE)):
@@ -88,6 +89,9 @@ def walk(
         run=LiveRun(forge=dry, workspace=dry, start=start),
         checkpointer=saver,
     ).with_config({"configurable": {"thread_id": "budget"}})
+    prior_attempt = attempt(CLAUDE.name, prior)
+    if prior is None:
+        prior_attempt["usage"]["cache_read"] = None
     graph.invoke(
         {
             "review": ReviewState(),
@@ -107,7 +111,7 @@ def walk(
             "plan": PlanState(issue_kind="parent")
             if parent
             else PlanState(issue_kind="slice", slice=EMPTY_SLICE),
-            "attempts": [attempt(CLAUDE.name, prior)],
+            "attempts": [prior_attempt],
         }
     )
     return snapshot_result(graph.get_state(graph.config, subgraphs=True))
@@ -157,7 +161,7 @@ class DispatchBudgetTests(unittest.TestCase):
                                 ),
                             )
                     reply = script(node, model, state, instruction)
-                    cost = 0.01 if model and model.family == "claude" else 5.0
+                    cost = 0.01 if model and model.family == "claude" else 0.0
                     return replace(
                         reply,
                         usage=Usage(
@@ -280,7 +284,7 @@ class DispatchBudgetTests(unittest.TestCase):
         self.assertEqual(result["stop"], "merge_pending")
         # Triage, the plan check, the builder, the verifier and review's three passes (item 17).
         self.assertEqual([call["budget_usd"] for call in script.calls], ["0.2"] * 7)
-        self.assertEqual(claude_spend(result["attempts"]), Decimal("0.8"))
+        self.assertEqual(total_spend(result["attempts"]), Decimal("0.8"))
         self.assertTrue(
             all(a["usage"]["cost_usd"] == 0.0 for a in result["attempts"][1:])
         )
@@ -323,7 +327,7 @@ class DispatchBudgetTests(unittest.TestCase):
                         len(calls), 2 if kind == "quota" and not blocked else 1
                     )
                     self.assertEqual(
-                        claude_spend(result["attempts"]),
+                        total_spend(result["attempts"]),
                         Decimal("0.8") + Decimal(str(cost)),
                     )
                     if blocked:
@@ -332,8 +336,8 @@ class DispatchBudgetTests(unittest.TestCase):
                         self.assertEqual(
                             result["halt_detail"],
                             {
-                                0.2: "Run Claude spend: $1.0. Dollar allowance: $1. Set by FOREMAN_MAX_BUDGET_USD.",
-                                0.25: "Run Claude spend: $1.05. Dollar allowance: $1. Set by FOREMAN_MAX_BUDGET_USD.",
+                                0.2: "Run spend: $1. Dollar allowance: $1. Set by FOREMAN_MAX_BUDGET_USD.",
+                                0.25: "Run spend: $1.05. Dollar allowance: $1. Set by FOREMAN_MAX_BUDGET_USD.",
                             }[cost],
                         )
                     else:
@@ -357,7 +361,7 @@ class DispatchBudgetTests(unittest.TestCase):
         self.assertEqual(
             [call["node"] for call in script.calls], ["triage", "research"]
         )
-        self.assertEqual(claude_spend(result["attempts"]), Decimal("1"))
+        self.assertEqual(total_spend(result["attempts"]), Decimal("1"))
 
     def test_spent_or_unknown_allowance_never_starts_a_candidate(self):
         for prior, expected in (
@@ -380,7 +384,7 @@ class DispatchBudgetTests(unittest.TestCase):
                 self.assertEqual(result["plan"].triage, "")
                 self.assertEqual(len(result["attempts"]), 1)
 
-    def test_unknown_claude_cost_stops_the_run_at_its_dollar_cap(self):
+    def test_missing_cost_and_cache_read_charge_the_reserved_dollars(self):
         for kind, has_usage in (
             ("ran", True),
             ("quota", True),
@@ -410,7 +414,6 @@ class DispatchBudgetTests(unittest.TestCase):
                             "human_question": None,
                         },
                         usage=Usage(
-                            cache_read_input_tokens=0,
                             cache_creation_input_tokens=0,
                             input_tokens=1,
                             output_tokens=0,
@@ -460,7 +463,7 @@ class DispatchBudgetTests(unittest.TestCase):
                 result = walk(handler)
                 self.assertEqual(result["stop"], "needs_human")
                 self.assertEqual(calls, ["0.2", "0.2"])
-                self.assertEqual(claude_spend(result["attempts"]), Decimal("0.8"))
+                self.assertEqual(total_spend(result["attempts"]), Decimal("0.8"))
 
     def test_stop_precedence_and_budget_stop_detail(self):
         plan_route = {"triage": "plan", "work_kind": "feature", "human_question": None}
@@ -470,7 +473,6 @@ class DispatchBudgetTests(unittest.TestCase):
                 Outcome(
                     "budget_exhausted",
                     usage=Usage(
-                        cache_read_input_tokens=0,
                         cache_creation_input_tokens=0,
                         input_tokens=99,
                         output_tokens=0,
@@ -536,7 +538,7 @@ class DispatchBudgetTests(unittest.TestCase):
                 )
                 self.assertEqual(run_exit_code(result), 75)
 
-    def test_mixed_providers_spend_only_the_claude_allowance(self):
+    def test_claude_receives_the_remainder_after_other_providers_spend(self):
         script = ScriptHandler()
         calls = []
 
@@ -551,7 +553,7 @@ class DispatchBudgetTests(unittest.TestCase):
                         cache_creation_input_tokens=0,
                         input_tokens=1,
                         output_tokens=0,
-                        total_cost_usd=5.0,
+                        total_cost_usd=0.05,
                     ),
                 )
             reply = script(node, model, state, instruction)
@@ -562,7 +564,7 @@ class DispatchBudgetTests(unittest.TestCase):
                     cache_creation_input_tokens=0,
                     input_tokens=1,
                     output_tokens=0,
-                    total_cost_usd=0.01 if model == CLAUDE else 5.0,
+                    total_cost_usd=0.01 if model == CLAUDE else 0.0,
                 ),
             )
 
@@ -571,12 +573,12 @@ class DispatchBudgetTests(unittest.TestCase):
         self.assertEqual(
             [model for _, model, _ in calls[:3]], [GPT.name, GROK.name, CLAUDE.name]
         )
-        self.assertEqual([budget for _, _, budget in calls[:3]], ["0.2"] * 3)
+        self.assertEqual([budget for _, _, budget in calls[:3]], ["0.2", "0.15", "0.1"])
         self.assertEqual(
             calls[-3:],
-            [("review", CLAUDE.name, budget) for budget in ("0.19", "0.18", "0.17")],
+            [("review", CLAUDE.name, budget) for budget in ("0.09", "0.08", "0.07")],
         )
-        self.assertEqual(claude_spend(result["attempts"]), Decimal("0.84"))
+        self.assertEqual(total_spend(result["attempts"]), Decimal("0.94"))
 
 
 class BudgetResumeTests(unittest.TestCase):
@@ -584,7 +586,7 @@ class BudgetResumeTests(unittest.TestCase):
 
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
-        config = self.enterContext(skill_fixture())[0]
+        config = self.config = self.enterContext(skill_fixture())[0]
         claude = replace(
             config,
             nodes={
@@ -682,7 +684,7 @@ class BudgetResumeTests(unittest.TestCase):
         self.assertEqual(
             self.calls, [("triage", "3"), ("spec_check", "2.9"), ("implement", "0.25")]
         )
-        self.assertEqual(claude_spend(stopped["attempts"]), Decimal("5.69"))
+        self.assertEqual(total_spend(stopped["attempts"]), Decimal("5.69"))
         self.assertEqual(stopped["implementation"], "built")
         self.assertEqual(stopped["steps"][-1], "verify.drive")
         self.assertEqual(run_exit_code(stopped), 75)
@@ -731,6 +733,51 @@ class BudgetResumeTests(unittest.TestCase):
             [2.94],
         )
         self.assertEqual((self.root / "partial.txt").read_text(), "builder edits\n")
+
+    def test_combined_sol_and_neon_spend_blocks_the_next_call_until_cap_is_raised(self):
+        self.enterContext(
+            patch(
+                "foreman.runner.load_config",
+                return_value=replace(
+                    self.config,
+                    nodes={
+                        name: replace(
+                            node, models=((GPT if name == "implement" else NEON),)
+                        )
+                        for name, node in self.config.nodes.items()
+                    },
+                ),
+            )
+        )
+        handler = self.handler(
+            {
+                "triage": [None],
+                "spec_check": [None],
+                "implement": [None],
+                "verify": [None],
+                "review": [None] * 3,
+            },
+            tokens=100_000,
+        )
+        stopped = self.deliver(handler, max_budget_usd="0.7")
+        self.assertEqual(stopped["stop"], "budget_exceeded")
+        self.assertEqual(total_spend(stopped["attempts"]), Decimal("0.8"))
+        self.assertEqual(
+            [(row["model"], row["usage"]["cost_usd"]) for row in stopped["attempts"]],
+            [(NEON.name, None), (NEON.name, None), (GPT.name, None)],
+        )
+        self.assertEqual(
+            [node for node, _ in self.calls], ["triage", "spec_check", "implement"]
+        )
+        self.assertIn("Run spend: $0.8.", stopped["halt_detail"])
+        self.assertEqual(
+            self.deliver(handler, max_budget_usd="0.7")["stop"], "budget_exceeded"
+        )
+        self.assertEqual(len(self.calls), 3)
+        resumed = self.deliver(handler, max_budget_usd="3")
+        self.assertEqual(resumed["stop"], "merged", resumed.get("halt_detail"))
+        self.assertEqual(self.calls[3], ("verify", "2.2"))
+        self.assertEqual(resumed["attempts"][:3], stopped["attempts"])
 
     def test_a_raised_token_cap_resumes_and_a_lower_one_stops_before_any_call(self):
         costs = {

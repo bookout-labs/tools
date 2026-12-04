@@ -10,13 +10,14 @@ from importlib.metadata import version
 from typing import NamedTuple
 
 from foreman._raw import is_dict
-from foreman.budget import claude_spend, work_tokens
+from foreman.budget import attempt_cost_usd, total_spend, work_tokens
 from foreman.config import SkillPin
 from foreman.readiness import MergeState
 from foreman.review_round import history
-from foreman.stage_output import AttemptRecord, VerifyState
+from foreman.stage_output import VerifyState
 from foreman.stages import STAGES
 from foreman.state import CutOffCall, DeliveryResult, DeliveryState, StartSettings
+from foreman.usd import spend_text
 from foreman.workspace import commit_sha
 
 BLUEPRINT_VERSION = (
@@ -77,20 +78,6 @@ def _skills(
     return ", ".join(names) or "none"
 
 
-def _dollars(attempt: AttemptRecord) -> str:
-    """What dispatch charged, its worst case included. Dollars a CLI did not report and dispatch did not charge are unknown."""
-    if "dollar_charge" in attempt:
-        return f"${attempt['dollar_charge']}"
-    if attempt["outcome"] == "cli_missing":
-        return "$0"
-    usage = attempt["usage"]
-    return (
-        f"${Decimal(repr(usage['cost_usd']))}"
-        if usage is not None and usage["cost_usd"] is not None
-        else "unknown"
-    )
-
-
 def _cell(value: int | None) -> str:
     return "unknown" if value is None else str(value)
 
@@ -139,10 +126,9 @@ def run_report(
     ]
     if start is not None:
         active = attempts[start.budget_attempt_offset :]
-        spent = claude_spend(active)
         lines += [
             f"Tokens: {_cell(work_tokens(active))} of {start.max_tokens}",
-            f"Dollars: {'unknown' if spent is None else f'${spent}'} of ${start.max_budget_usd}",
+            f"Dollars: {spend_text(total_spend(active))} of ${start.max_budget_usd}",
         ]
     merge = state.get("merge", MergeState())
     pr = (merge.observation or {}).get("pr")
@@ -179,7 +165,9 @@ def run_report(
             )
         lines.append(f"Escape: [{name}]({link})" if link else f"Escape: {name}")
     for score in state.get("scores", []):
-        spend = "unknown" if score["spend_usd"] is None else f"${score['spend_usd']}"
+        spend = spend_text(
+            Decimal(value) if (value := score["spend_usd"]) is not None else None
+        )
         model = f" by {score['model']}" if score["model"] else ""
         lines.append(
             f"Score: {score['scorer']} {score['label'] or 'unknown'}{model}. Scorer spend: {spend}, outside the run's budget."
@@ -200,7 +188,7 @@ def run_report(
                     _skills(attempt["stage"], attempt["methods"], pins, run.repo),
                     attempt["outcome"],
                     _cell(work_tokens([attempt])),
-                    _dollars(attempt),
+                    spend_text(attempt_cost_usd(attempt)),
                 ]
             )
         )

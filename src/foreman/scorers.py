@@ -11,7 +11,9 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Literal
 
+from foreman.budget import usage_cost_usd
 from foreman.config import Config, ModelSpec, family
+from foreman.stage_output import AttemptUsage
 from foreman.state import DeliveryResult, ScoreRecord
 from foreman.worker import Outcome
 
@@ -77,22 +79,6 @@ def _instruction(scorer: Scorer, result: DeliveryResult) -> str:
     )
 
 
-def _spend(outcomes: list[Outcome]) -> str | None:
-    """The dollars the scorer's calls reported, or None when a call that ran reported none."""
-    costs = [
-        outcome.usage.total_cost_usd if outcome.usage else None
-        for outcome in outcomes
-        if outcome.kind != "cli_missing"
-    ]
-    return (
-        None
-        if any(cost is None for cost in costs)
-        else str(
-            sum((Decimal(str(cost)) for cost in costs if cost is not None), Decimal(0))
-        )
-    )
-
-
 def _score(
     name: ScorerName,
     worked: str,
@@ -107,11 +93,17 @@ def _score(
     models = sorted(
         config.nodes["review"].models, key=lambda model: model.family == worked
     )
-    outcomes: list[Outcome] = []
+    spent: Decimal | None = Decimal(0)
     for model in models:
-        outcomes.append(
-            outcome := ask(model, _instruction(scorer, result), _schema(scorer))
-        )
+        outcome = ask(model, _instruction(scorer, result), _schema(scorer))
+        if spent is not None and outcome.kind != "cli_missing":
+            usage = (
+                AttemptUsage.from_usage(outcome.usage).record()
+                if outcome.usage
+                else None
+            )
+            cost = usage_cost_usd(model.name, usage)
+            spent = spent + cost if cost is not None else None
         label, reason = outcome.output.get("label"), outcome.output.get("reason")
         if (
             outcome.kind == "ran"
@@ -124,7 +116,7 @@ def _score(
                 label=label,
                 reason=reason,
                 model=model.name,
-                spend_usd=_spend(outcomes),
+                spend_usd=str(spent) if spent is not None else None,
                 escapes=escapes,
             )
     return ScoreRecord(
@@ -132,7 +124,7 @@ def _score(
         label=None,
         reason="No qualified review model was available.",
         model="",
-        spend_usd=_spend(outcomes),
+        spend_usd=str(spent) if spent is not None else None,
         escapes=escapes,
     )
 

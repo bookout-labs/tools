@@ -1,12 +1,47 @@
-"""Pure work-token and Claude dollar accounting over a run's attempt history."""
+"""Work-token and all-model dollar accounting over a run's attempt history."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Literal
+from typing import Literal, NamedTuple
 
-from foreman.stage_output import AttemptRecord
+from foreman.config import ConfigError, ModelSpec
+from foreman.stage_output import AttemptRecord, AttemptUsageRecord
 from foreman.usd import BudgetUsd
+
+
+class ModelRates(NamedTuple):
+    input: Decimal
+    cache_read: Decimal
+    cache_creation: Decimal
+    output: Decimal
+
+
+# USD per million tokens, keyed by the base model ID.
+MODEL_RATES = {
+    "gpt-6.2-sol": ModelRates(
+        Decimal("2"), Decimal(".10"), Decimal("2.50"), Decimal("10")
+    ),
+    "gpt-6.1-sol": ModelRates(
+        Decimal("2"), Decimal(".10"), Decimal("2.50"), Decimal("10")
+    ),
+    "gpt-6.1-terra": ModelRates(
+        Decimal("1"), Decimal(".05"), Decimal("1.25"), Decimal("5")
+    ),
+    "gemini-4-neon": ModelRates(
+        Decimal("3"), Decimal(".15"), Decimal("3"), Decimal("15")
+    ),
+    "gemini-4-carbon": ModelRates(
+        Decimal("4"), Decimal(".40"), Decimal("4"), Decimal("20")
+    ),
+    "claude-opus-5-5": ModelRates(
+        Decimal("4"), Decimal(".20"), Decimal("5"), Decimal("20")
+    ),
+    "claude-sonnet-5-5": ModelRates(
+        Decimal("2"), Decimal(".10"), Decimal("2.50"), Decimal("10")
+    ),
+    "grok-4.7": ModelRates(Decimal("2"), Decimal(".50"), Decimal("2"), Decimal("6")),
+}
 
 
 @dataclass(frozen=True)
@@ -24,28 +59,52 @@ class CostUnknown:
     pass
 
 
-def claude_spend(attempts: Sequence[AttemptRecord]) -> Decimal | None:
+def usage_cost_usd(
+    model: str | None, usage: AttemptUsageRecord | None
+) -> Decimal | None:
+    """Use native dollars when available, or price all four canonical token buckets."""
+    if usage is None:
+        return None
+    if usage["cost_usd"] is not None:
+        return Decimal(repr(usage["cost_usd"]))
+    cache_read, cache_creation = usage["cache_read"], usage["cache_creation"]
+    if model is None or cache_read is None or cache_creation is None:
+        return None
+    try:
+        rates = MODEL_RATES.get(ModelSpec.parse(model).model_id)
+    except ConfigError:
+        return None
+    if rates is None:
+        return None
+    return (
+        usage["input"] * rates.input
+        + cache_read * rates.cache_read
+        + cache_creation * rates.cache_creation
+        + usage["output"] * rates.output
+    ) / 1_000_000
+
+
+def attempt_cost_usd(attempt: AttemptRecord) -> Decimal | None:
+    if "dollar_charge" in attempt:
+        return Decimal(attempt["dollar_charge"])
+    if attempt["outcome"] == "cli_missing":
+        return Decimal(0)
+    return usage_cost_usd(attempt["model"], attempt["usage"])
+
+
+def total_spend(attempts: Sequence[AttemptRecord]) -> Decimal | None:
     spent = Decimal(0)
     for attempt in attempts:
-        if (
-            not (attempt["model"] or "").startswith("claude-")
-            or attempt["outcome"] == "cli_missing"
-        ):
-            continue
-        if "dollar_charge" in attempt:
-            spent += Decimal(attempt["dollar_charge"])
-            continue
-        usage = attempt["usage"]
-        if usage is None or usage["cost_usd"] is None:
+        if (cost := attempt_cost_usd(attempt)) is None:
             return None
-        spent += Decimal(repr(usage["cost_usd"]))
+        spent += cost
     return spent
 
 
 def dollar_admission(
     limit: BudgetUsd, attempts: Sequence[AttemptRecord]
 ) -> Remaining | Exhausted | CostUnknown:
-    spent = claude_spend(attempts)
+    spent = total_spend(attempts)
     if spent is None:
         return CostUnknown()
     remaining = limit.amount - spent
@@ -105,11 +164,11 @@ def token_summary(attempts: Sequence[AttemptRecord]) -> TokenSummary:
 
 
 def dollar_detail(limit: str, attempts: Sequence[AttemptRecord]) -> str:
-    spend = claude_spend(attempts)
+    spend = total_spend(attempts)
     return (
-        f"Run Claude spend: ${spend}."
+        f"Run spend: ${format(spend.normalize(), 'f')}."
         if spend is not None
-        else "Run Claude spend: unknown."
+        else "Run spend: unknown."
     ) + f" Dollar allowance: ${limit}. Set by FOREMAN_MAX_BUDGET_USD."
 
 
@@ -139,7 +198,7 @@ def budget_stop(cap: int, limit: str, attempts: Sequence[AttemptRecord]) -> str 
     match dollars:
         case CostUnknown():
             return (
-                "usage_unknown: A Claude attempt ran without a dollar cost. The allowance cannot be enforced. "
+                "usage_unknown: An attempt has an unknown dollar cost. The allowance cannot be enforced. "
                 + dollar_detail(limit, attempts)
             )
         case Exhausted():
@@ -153,7 +212,7 @@ def estimated_figures(attempts: Sequence[AttemptRecord]) -> list[str]:
         figure
         for key, figure in (
             ("work_charge", "work tokens"),
-            ("dollar_charge", "Claude dollars"),
+            ("dollar_charge", "dollars"),
         )
         if any(key in attempt for attempt in attempts)
     ]
@@ -185,4 +244,6 @@ def reservation_with_known_charges(
             and attempt["outcome"] not in {"interrupted", "budget_exhausted"}
             for attempt in attempts
         )
+        and work_tokens(attempts) is not None
+        and total_spend(attempts) is not None
     )

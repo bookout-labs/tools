@@ -10,11 +10,19 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from foreman.adapters import Call, ExecRoute, Outcome, Usage
 from foreman.adapters.claude import ClaudeAdapter
 from foreman.adapters.codex import CodexAdapter
+from foreman.budget import (
+    attempt_cost_usd,
+    budget_stop,
+    reservation_with_known_charges,
+    total_spend,
+)
 from foreman.cli import run_exit_code
 from foreman.config import ModelSpec
 from foreman.delivery import LiveRun, compile_delivery
 from foreman.dry_run import ScriptHandler
+from foreman.report import run_report
 from foreman.runner import checkpoint_state
+from foreman.stage_output import AttemptRecord
 from foreman.state import (
     SCHEMA_VERSION,
     ChecksState,
@@ -30,6 +38,141 @@ from tests.skill_fixture import skill_fixture
 
 
 class DollarBudgetTests(unittest.TestCase):
+    def test_engine_batch_totals_from_saved_sol_and_neon_usage(self):
+        # Canonical token buckets from the delivery-36 schema-53 attempt ledgers.
+        for issue, sol, neon, exact, displayed in (
+            (
+                2063,
+                (279535, 7202816, 0, 21474),
+                (1220536, 10019330, 0, 116798),
+                "8.41056910",
+                "$8.41",
+            ),
+            (
+                2064,
+                (120700, 3125248, 0, 8618),
+                (712142, 6617983, 0, 123442),
+                "5.62085825",
+                "$5.62",
+            ),
+            (
+                2062,
+                (419332, 9418752, 0, 31751),
+                (2572558, 17196890, 0, 272484),
+                "16.48251670",
+                "$16.48",
+            ),
+        ):
+            with self.subTest(issue=issue):
+                attempts: list[AttemptRecord] = [
+                    {
+                        "stage": stage,
+                        "model": model,
+                        "commit": "",
+                        "methods": [],
+                        "outcome": "ran",
+                        "usage": {
+                            "input": counts[0],
+                            "cache_read": counts[1],
+                            "cache_creation": counts[2],
+                            "output": counts[3],
+                            "cost_usd": None,
+                        },
+                    }
+                    for stage, model, counts in (
+                        ("implement", "gpt-6.2-sol-high", sol),
+                        ("verify", "gemini-4-neon-high", neon),
+                    )
+                ]
+                self.assertEqual(total_spend(attempts), Decimal(exact))
+                report = run_report(
+                    {
+                        "run": RunState(repo="Example/Engine", issue=issue),
+                        "review": ReviewState(),
+                        "plan": PlanState(),
+                        "checks": ChecksState(check=""),
+                        "attempts": attempts,
+                    },
+                    StartSettings(
+                        human_login="owner", max_tokens=20_000_000, max_budget_usd="35"
+                    ),
+                )
+                self.assertIn(f"Dollars: {displayed} of $35", report)
+                if issue == 2063:
+                    self.assertRegex(report, r"gpt-6\.2-sol-high .* \| \$1\.49 \|")
+                    self.assertRegex(report, r"gemini-4-neon-high .* \| \$6\.92 \|")
+
+    def test_cost_precedence_and_unpriceable_usage(self):
+        attempt: AttemptRecord = {
+            "stage": "triage",
+            "model": "claude-opus-5-5-high",
+            "commit": "",
+            "methods": [],
+            "outcome": "ran",
+            "usage": None,
+        }
+        self.assertIsNone(attempt_cost_usd(attempt))
+        usage = {
+            "input": 1000,
+            "cache_read": 2000,
+            "cache_creation": 1000,
+            "output": 100,
+            "cost_usd": None,
+        }
+        self.assertEqual(
+            attempt_cost_usd({**attempt, "usage": usage}), Decimal("0.0114")
+        )
+        native = {**attempt, "usage": {**usage, "cost_usd": 0.125}}
+        self.assertEqual(attempt_cost_usd(native), Decimal("0.125"))
+        self.assertEqual(
+            attempt_cost_usd({**native, "dollar_charge": "0.75"}), Decimal("0.75")
+        )
+        for model in (
+            "gpt-6.2-sol-high",
+            "gemini-4-neon-high",
+            "gpt-unpriced",
+            "unknown",
+        ):
+            with self.subTest(model=model):
+                self.assertIsNone(attempt_cost_usd({**attempt, "model": model}))
+                for bucket in ("cache_read", "cache_creation"):
+                    self.assertIsNone(
+                        attempt_cost_usd(
+                            {
+                                **attempt,
+                                "model": model,
+                                "usage": {**usage, bucket: None},
+                            }
+                        )
+                    )
+        self.assertIsNone(
+            attempt_cost_usd({**attempt, "model": "gpt-unpriced", "usage": usage})
+        )
+        self.assertEqual(
+            attempt_cost_usd({**attempt, "outcome": "cli_missing"}), Decimal(0)
+        )
+
+    def test_unknown_cost_in_a_saved_ledger_cannot_renew_a_large_plan_budget(self):
+        attempts: list[AttemptRecord] = [
+            {
+                "stage": "implement",
+                "model": "gpt-6.2-sol-high",
+                "commit": "",
+                "methods": [],
+                "outcome": "ran",
+                "usage": {
+                    "input": 100,
+                    "output": 10,
+                    "cache_read": None,
+                    "cache_creation": 0,
+                    "cost_usd": None,
+                },
+            }
+        ]
+        detail = budget_stop(1000, "3", attempts)
+        self.assertIsNotNone(detail)
+        self.assertFalse(reservation_with_known_charges(1000, "3", attempts, detail))
+
     def test_canonical_fixed_point_budget_text(self):
         for amount, expected in (
             ("1.50", "1.5"),

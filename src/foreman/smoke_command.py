@@ -19,7 +19,7 @@ from typing import NoReturn
 
 from watchfiles._rust_notify import RustNotify
 
-from foreman.budget import claude_spend, work_tokens
+from foreman.budget import total_spend, work_tokens
 from foreman.credentials import CredentialFailure, credentials, git_auth
 from foreman.doctor import HUMAN_LOGIN
 from foreman.github import (
@@ -54,16 +54,12 @@ from foreman.smoke_ownership import (
 )
 from foreman.state import CheckpointVersionError, checkpoint_store
 from foreman.status import shows
-from foreman.usd import BudgetUsd
+from foreman.usd import spend_text
 from foreman.workspace import WorktreeInspectionFailed, changed_paths, lock_file
 
 SMOKE_REPO = SMOKE_TARGETS[0]
-# The most both runs may spend together. Each target's repository variables cap one run at 1,000,000 tokens and $1.25,
-# the measured two-round worst case plus a margin, so the two caps add up to more than these totals.
 SMOKE_TOKEN_CAP = 1_500_000  # Two review rounds measured 709,054 and 827,368 tokens.
-SMOKE_CLAUDE_USD = BudgetUsd(
-    Decimal("2")
-)  # Two review rounds measured $0.93 and $0.63 Claude.
+SMOKE_BUDGET_USD = Decimal("20")  # Each smoke target has a $10 run cap.
 # Codex took 449 s to reach Verify. Leave time for Verify, three serial reviews, and the merge queue.
 SMOKE_SECONDS = 1800
 # How long past the deadline the smoke's own process has to say which delivery did not come before its group is ended.
@@ -95,7 +91,7 @@ def run_smoke(directory: Path, seconds: float) -> int:
     Every target runs unless one fails: an unavailable target (78) still lets the next one run, and the smoke
     returns the worst exit code.
     """
-    tokens, dollars = SMOKE_TOKEN_CAP, SMOKE_CLAUDE_USD.amount
+    tokens, dollars = SMOKE_TOKEN_CAP, SMOKE_BUDGET_USD
     started, worst = time.monotonic(), 0
     for repo in SMOKE_TARGETS:
         target = directory if repo == SMOKE_REPO else directory / repo.split("/")[-1]
@@ -109,7 +105,7 @@ def run_smoke(directory: Path, seconds: float) -> int:
             code, used, spent = 78, 0, Decimal(0)
         else:
             print(
-                f"smoke {repo} exit {code}; work tokens {used}; Claude ${spent}",
+                f"smoke {repo} exit {code}; work tokens {used}; total spend {spend_text(spent)}",
                 flush=True,
             )
         if code == 1:
@@ -127,7 +123,7 @@ def run_smoke(directory: Path, seconds: float) -> int:
             print(f"smoke {repo} exit 1 aggregate budget exhausted", flush=True)
             return 1
     print(
-        f"smoke aggregate work tokens {SMOKE_TOKEN_CAP - tokens}; Claude ${SMOKE_CLAUDE_USD.amount - dollars}; "
+        f"smoke aggregate work tokens {SMOKE_TOKEN_CAP - tokens}; total spend {spend_text(SMOKE_BUDGET_USD - dollars)}; "
         f"elapsed {time.monotonic() - started:.2f}s; exit {worst}",
         flush=True,
     )
@@ -268,7 +264,7 @@ def _run_smoke(
         issue = create_smoke_issue(forge, repo)
         thread = issue_thread(repo, issue)
         print(
-            f"smoke issue {issue}; deadline {deadline - time.monotonic():.0f}s. Other providers have no dollar cap.",
+            f"smoke issue {issue}; deadline {deadline - time.monotonic():.0f}s.",
             flush=True,
         )
         # The store is watched before Ready is added, so no save the run makes comes before the watch.
@@ -288,7 +284,7 @@ def _run_smoke(
             # Another release's run proves nothing about this commit, and is not a Foreman failure.
             used, spent = (
                 work_tokens(saved.result.get("attempts", [])),
-                claude_spend(saved.result.get("attempts", [])),
+                total_spend(saved.result.get("attempts", [])),
             )
             verdict = SmokeVerdict(78, "release", "receiver release")
             raise ValueError(
@@ -305,7 +301,7 @@ def _run_smoke(
             if saved is not None:
                 used, spent = (
                     work_tokens(saved.result.get("attempts", [])),
-                    claude_spend(saved.result.get("attempts", [])),
+                    total_spend(saved.result.get("attempts", [])),
                 )
             print(f"smoke exit 1 wall_clock_deadline attempt {where}", flush=True)
             return 1, used, spent
@@ -317,7 +313,7 @@ def _run_smoke(
                 f"attempt {index} {attempt['stage']} {attempt['model'] or 'no model'} {attempt['outcome']}",
                 flush=True,
             )
-        used, spent = work_tokens(attempts), claude_spend(attempts)
+        used, spent = work_tokens(attempts), total_spend(attempts)
         verdict = smoke_verdict(result)
         if verdict.exit_code == 0 and not saved.woken:
             # A run that never waited for a delivery proves nothing about wakes.
