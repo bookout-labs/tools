@@ -32,7 +32,6 @@ from foreman.runner import run_live_delivery
 from foreman.stage_output import HumanPrompt, VerifyState
 from foreman.stages import STAGES
 from foreman.state import ChecksState, DeliveryResult, PlanState, ReviewState, RunState
-from foreman.stage_output import HumanPrompt
 from foreman.status import (
     EVIDENCE_LIMIT,
     STATUS_MARKER,
