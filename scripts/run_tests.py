@@ -1,4 +1,4 @@
-"""Run unittest discovery suites in parallel processes."""
+"""Run unittest discovery suites and slices in parallel processes."""
 
 import argparse
 import io
@@ -8,11 +8,13 @@ import os
 import re
 import traceback
 import unittest
+from collections import Counter
 from collections.abc import Callable, Iterator
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import Executor, ProcessPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
 from fnmatch import fnmatch
+from math import ceil
 from pathlib import Path
 from statistics import median
 from time import perf_counter
@@ -20,14 +22,7 @@ from time import perf_counter
 from scripts.select_tests import diff_suites
 
 REPOSITORY_TESTS = Path(__file__).resolve().parents[1] / "tests"
-
-
-def case_ids(suite: unittest.TestSuite | unittest.TestCase) -> Iterator[str]:
-    if isinstance(suite, unittest.TestCase):
-        yield suite.id()
-    else:
-        for child in suite:
-            yield from case_ids(child)
+TARGET_SLICE_SECONDS = 30
 
 
 def suite_paths(root: Path, pattern: str) -> list[Path]:
@@ -44,9 +39,9 @@ def suite_paths(root: Path, pattern: str) -> list[Path]:
     ]
 
 
-def balanced_shards(
-    root: Path, suites: list[Path], timings: dict[str, float], count: int
-) -> list[list[Path]]:
+def suite_weights(
+    root: Path, suites: list[Path], timings: dict[str, float]
+) -> dict[Path, float]:
     typical = median(timings.values()) if timings else 1.0
     rates = [
         timings[path.as_posix()] / max(1, (root / path).stat().st_size)
@@ -62,14 +57,24 @@ def balanced_shards(
             return max(0.01, typical_rate * (root / path).stat().st_size)
         return max(0.01, typical)
 
-    shards: list[list[Path]] = [[] for _ in range(count)]
+    return {path: weight(path) for path in suites}
+
+
+@dataclass(frozen=True)
+class SuiteSlice:
+    path: Path
+    index: int
+    count: int
+    weight: float
+
+
+def balanced_shards(slices: list[SuiteSlice], count: int) -> list[list[SuiteSlice]]:
+    shards: list[list[SuiteSlice]] = [[] for _ in range(count)]
     totals = [0.0] * count
-    for path, seconds in sorted(
-        ((path, weight(path)) for path in suites), key=lambda item: (-item[1], item[0])
-    ):
+    for unit in sorted(slices, key=lambda unit: (-unit.weight, unit.path, unit.index)):
         index = min(range(count), key=totals.__getitem__)
-        shards[index].append(path)
-        totals[index] += seconds
+        shards[index].append(unit)
+        totals[index] += unit.weight
     return shards
 
 
@@ -97,6 +102,62 @@ def load_suite(root: Path, path: Path, pattern: str) -> unittest.TestSuite:
     return FileLoader(target).discover(str(target.parent), pattern, str(root))
 
 
+def _standard_suite(test: unittest.TestSuite | unittest.TestCase) -> bool:
+    return isinstance(test, unittest.TestCase) or (
+        type(test) is unittest.TestSuite and all(map(_standard_suite, test))
+    )
+
+
+def _slice_capacity(root: Path, path: Path, pattern: str) -> int:
+    suite = load_suite(root, path, pattern)
+    # A custom suite may run fixtures or choose tests itself.
+    return max(1, suite.countTestCases()) if _standard_suite(suite) else 1
+
+
+def suite_slices(
+    pool: Executor, root: Path, patterns: dict[Path, str], timings: dict[str, float]
+) -> list[SuiteSlice]:
+    weights = suite_weights(root, list(patterns), timings)
+    targets = {
+        path: ceil(timings[path.as_posix()] / TARGET_SLICE_SECONDS)
+        for path in patterns
+        if timings.get(path.as_posix(), 0) > TARGET_SLICE_SECONDS
+    }
+    capacities = {
+        path: pool.submit(_slice_capacity, root, path, patterns[path])
+        for path in targets
+    }
+    counts = {
+        path: min(targets[path], future.result()) for path, future in capacities.items()
+    }
+    slices: list[SuiteSlice] = []
+    for path, weight in weights.items():
+        count = counts.get(path, 1)
+        slices.extend(
+            SuiteSlice(path, index, count, weight / count) for index in range(count)
+        )
+    return slices
+
+
+def _cases(test: unittest.TestSuite | unittest.TestCase) -> Iterator[unittest.TestCase]:
+    if isinstance(test, unittest.TestCase):
+        yield test
+    else:
+        for child in test:
+            yield from _cases(child)
+
+
+def load_slice(root: Path, unit: SuiteSlice, pattern: str) -> unittest.TestSuite:
+    suite = load_suite(root, unit.path, pattern)
+    if unit.count == 1:
+        return suite
+    cases = list(_cases(suite))
+    order = sorted(range(len(cases)), key=lambda index: cases[index].id())
+    selected = order[unit.index :: unit.count]
+    # Keep unittest's discovery order within each slice for shared fixtures.
+    return unittest.TestSuite(cases[index] for index in sorted(selected))
+
+
 def _init_worker(root: Path) -> None:
     if root == REPOSITORY_TESTS:
         # Install the repository's offline policy before any test module runs.
@@ -112,10 +173,12 @@ class SuiteResult:
     seconds: float
 
 
-def _run_suite(root: Path, path: Path, pattern: str) -> SuiteResult:
+def _run_suite(root: Path, unit: SuiteSlice, pattern: str) -> SuiteResult:
     started = perf_counter()
-    suite = load_suite(root, path, pattern)
+    suite = load_slice(root, unit, pattern)
     discovered = suite.countTestCases()
+    if not discovered:
+        return SuiteResult(0, 0, False, "Discovered 0 tests in assigned unit\n", 0)
     output = io.StringIO()
     result = unittest.TextTestRunner(stream=output, verbosity=0, buffer=True).run(suite)
     return SuiteResult(
@@ -162,7 +225,9 @@ def main() -> int:
     parser.add_argument("--timings", type=Path)
     parser.add_argument("--write-timings", type=Path)
     parser.add_argument(
-        "--changed-from", help="scope suites to changes since this Git ref"
+        "--changed-from",
+        "--diff-base",
+        help="scope suites to changes since this Git ref",
     )
     parser.add_argument("files", nargs="*", help="test files or dotted test modules")
     args = parser.parse_intermixed_args()
@@ -193,31 +258,42 @@ def main() -> int:
             print("Full suite fallback: diff selection requires a tests/ directory")
 
     index, count = args.shard or (1, 1)
-    assigned = balanced_shards(root, suites, timings, count)[index - 1]
-    if args.shard:
-        print(f"Shard {index}/{count}: {len(assigned)} suites assigned", flush=True)
-    if not assigned:
-        return 0
-
-    discovered = ran = completed = 0
+    patterns = {path: path.name if args.files else args.pattern for path in suites}
+    discovered = ran = 0
+    completed: set[Path] = set()
     failed = False
     measured: dict[str, float] = {}
     try:
         with ProcessPoolExecutor(
-            max_workers=min(args.jobs, len(assigned)),
+            max_workers=args.jobs,
             mp_context=multiprocessing.get_context("spawn"),
             initializer=_init_worker,
             initargs=(root,),
         ) as pool:
+            slices = suite_slices(pool, root, patterns, timings)
+            assigned = balanced_shards(slices, count)[index - 1]
+            assigned_counts = Counter(unit.path for unit in assigned)
+            if args.shard:
+                print(
+                    f"Shard {index}/{count}: {len(assigned_counts)} suites assigned "
+                    f"in {len(assigned)} work units",
+                    flush=True,
+                )
+            if not assigned:
+                return 0
             pending = {
-                pool.submit(
-                    _run_suite, root, path, path.name if args.files else args.pattern
-                ): path
-                for path in assigned
+                pool.submit(_run_suite, root, unit, patterns[unit.path]): unit
+                for unit in assigned
             }
             for future in as_completed(pending):
-                path = pending[future]
-                print(f"[{path.as_posix()}]", flush=True)
+                unit = pending[future]
+                name = unit.path.as_posix()
+                label = (
+                    f"{name} slice {unit.index + 1}/{unit.count}"
+                    if unit.count > 1
+                    else name
+                )
+                print(f"[{label}]", flush=True)
                 try:
                     result = future.result()
                 except BrokenProcessPool:
@@ -229,21 +305,29 @@ def main() -> int:
                     print(result.output, end="", flush=True)
                     discovered += result.discovered
                     ran += result.ran
-                    completed += bool(result.discovered)
+                    if result.discovered:
+                        completed.add(unit.path)
                     failed |= not result.passed
-                    measured[path.as_posix()] = round(result.seconds, 2)
+                    if assigned_counts[unit.path] == unit.count:
+                        measured[name] = measured.get(name, 0) + result.seconds
     except BrokenProcessPool:
         traceback.print_exc()
         failed = True
 
-    print(f"Discovered {discovered} tests in {completed} suites")
+    print(f"Discovered {discovered} tests in {len(completed)} suites")
     status = "FAILED" if failed or not discovered else "OK"
     print(
         f"{status}: ran {ran} of {discovered} discovered tests in {perf_counter() - started:.2f}s"
     )
     if status == "OK" and args.write_timings:
         args.write_timings.write_text(
-            json.dumps(measured, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            json.dumps(
+                {name: round(seconds, 2) for name, seconds in measured.items()},
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n",
+            encoding="utf-8",
         )
     return int(status == "FAILED")
 
