@@ -5988,7 +5988,7 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         self.assertEqual(code, 1)
         self.assertEqual(
             transcript(stdout.getvalue()),
-            "claude spend $0 of $3\ntriage.admit\ndone blocked\nOpen blockers: https://github.com/Example/Engine/issues/101\n",
+            "total spend $0 of $3\ntriage.admit\ndone blocked\nOpen blockers: https://github.com/Example/Engine/issues/101\n",
         )
         self.github.closed.add(101)
         # The finished parent run files and labels nothing more. Merge release names the dependents to admit.
@@ -11110,7 +11110,7 @@ class HaltExitCodeTest(unittest.TestCase):
         )
         self.assertEqual(
             transcript(result[1]),
-            "claude spend $0 of $3\ntriage.admit\ndone missing_slice\nslice issue needs a fenced JSON object\n",
+            "total spend $0 of $3\ntriage.admit\ndone missing_slice\nslice issue needs a fenced JSON object\n",
         )
 
     def test_resumable_halts(self):

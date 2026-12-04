@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 from typing import TextIO, assert_never
 
 from foreman.accept import Accepted, AcceptError, accept_event
-from foreman.budget import claude_spend, token_summary, work_tokens
+from foreman.budget import token_summary, total_spend, work_tokens
 from foreman.credentials import CredentialFailure, credentials
 from foreman.delivery import GRAPH_NAME, LiveRun, diagram, run_delivery, run_tokens
 from foreman.diagrams import write_diagrams
@@ -69,6 +69,7 @@ from foreman.state import (
     state_home,
 )
 from foreman.studio.host import ACTIVE_PORT, LOCAL
+from foreman.usd import spend_text
 from foreman.worker import CliWorker, CommandRunner, run_worker_command
 from foreman.workspace import (
     ContainerUnavailable,
@@ -182,9 +183,8 @@ def _print_run_rows(
     checks = result["checks"]
     # A refused new run never read its caps, so it reports no spend against them.
     if (start := result.get("start")) is not None:
-        spent = claude_spend(result.get("attempts", []))
-        amount = "unknown" if spent is None else f"${spent:f}"
-        write_literal(f"claude spend {amount} of ${start.max_budget_usd}")
+        amount = spend_text(total_spend(result.get("attempts", [])))
+        write_literal(f"total spend {amount} of ${start.max_budget_usd}")
     for command in commands or []:
         write(f"dry run: {shlex.join(command)}")
 

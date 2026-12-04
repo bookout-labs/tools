@@ -357,21 +357,21 @@ commit, including changes to dependency metadata alone.
 
 ### Run limits
 
-The `FOREMAN_MAX_BUDGET_USD` repository variable sets the run's Claude dollar
-allowance. The amount must be finite and positive (for example, `1.50` or
-`1e-4`); it is saved as canonical decimal text. Unset, it is 3 dollars. Each
-start of a run reads it once and saves it. Answers and wakes keep the saved value.
+The `FOREMAN_MAX_BUDGET_USD` repository variable sets the run's dollar allowance
+across all models. The amount must be finite and positive (for example, `1.50`
+or `1e-4`). It defaults to 3 dollars. Each start reads the allowance and saves
+it as canonical decimal text. Answers and wakes use the saved value.
 
-Bounded runs print `claude spend $S of $L`. This total includes Claude attempts
-across resumes, including failed and quota attempts, but excludes missing CLIs
-and Codex or Grok costs. If any counted attempt lacks a dollar cost, the display
-is `claude spend unknown of $L`. Resumable checkpoints predating the stored
-dollar allowance require a new run; finished legacy runs remain readable.
+Bounded runs print `total spend $S of $L`. Foreman uses native CLI costs when
+available and estimates API-equivalent spend from the model's rates for uncached
+input, cache reads, cache creation, and output otherwise. Failed and quota
+attempts count. An unavailable CLI costs zero. If a sent call's cost is unknown,
+dispatch charges its saved dollar allowance.
 
-Claude dispatches receive the remaining allowance through `--max-budget-usd`.
-Reaching the allowance halts `budget_exceeded` before output or fallback.
-Unknown Claude costs halt bounded runs as `usage_unknown`. Missing CLIs fall through.
-Both halts exit 1. Dry runs record zero dollar cost.
+Claude dispatches receive their dollar allowance through `--max-budget-usd`.
+A valid answer that reaches or exceeds the cap is adopted. If the run needs
+another paid call, Foreman stops with `budget_exceeded`. Raise the cap and add
+Ready again to continue. Dry runs record zero dollar cost.
 
 The `FOREMAN_MAX_TOKENS` repository variable sets a positive token cap, defaulting to
 20,000,000. Each start reads it once and saves it, like the dollar allowance.
@@ -400,9 +400,9 @@ every call's rollout under `sessions` in its Codex home for this: Foreman's `COD
 the worker by name, or `.codex` in the worker's `HOME`.
 Known native budget exhaustion precedes the work cap, then the dollar allowance.
 Claude's native dollar limiter and the smoke deadline remain in place.
-Claude dollar costs are known only when every model ledger cost is finite and
-nonnegative and their sum agrees with the envelope total within floating-point
-tolerance; invalid costs leave token accounting intact.
+Foreman uses Claude’s native dollar costs when every model ledger cost is finite
+and nonnegative and their sum agrees with the envelope total within floating-point
+tolerance. Invalid native costs leave the token counts available for pricing.
 
 Settled rulings exist only within a run. Resolved findings become rulings for later reviews.
 

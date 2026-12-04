@@ -22,7 +22,7 @@ from langgraph.types import interrupt
 from foreman.adapters import Call, Outcome, Session, Usage
 from foreman.adapters.claude import ClaudeAdapter
 from foreman.adapters.codex import CodexAdapter
-from foreman.budget import claude_spend, work_tokens
+from foreman.budget import total_spend, work_tokens
 from foreman.cli import run_exit_code
 from foreman.config import ModelSpec, load_config
 from foreman.delivery import DEFAULT_TOKEN_CAP, LiveRun
@@ -579,7 +579,7 @@ class AnswerFileRecoveryTests(unittest.TestCase):
                 {**terminal, "total_cost_usd": None},
                 "ran",
                 13,
-                "0.50",
+                "0.000102",
                 None,
             ),
             "missing_tokens": (
@@ -610,8 +610,8 @@ class AnswerFileRecoveryTests(unittest.TestCase):
             "missing": (None, "interrupted", 40, "0.50", "budget_exceeded"),
             "unreadable": (None, "interrupted", 40, "0.50", "budget_exceeded"),
             "saved": (terminal, "failed", 40, "0.50", "invalid_output"),
-            "codex": (terminal, "interrupted", 40, "0", "budget_exceeded"),
-            "grok": (terminal, "interrupted", 40, "0", "budget_exceeded"),
+            "codex": (terminal, "interrupted", 40, "0.50", "budget_exceeded"),
+            "grok": (terminal, "interrupted", 40, "0.50", "budget_exceeded"),
         }
         for name, (answer, kind, tokens, dollars, halt) in cases.items():
             with (
@@ -620,7 +620,7 @@ class AnswerFileRecoveryTests(unittest.TestCase):
                 closing(sqlite3.connect(":memory:")) as conn,
             ):
                 root = Path(directory)
-                name_model = {"codex": "gpt-5.6-sol-high", "grok": "grok-4.7-high"}.get(
+                name_model = {"codex": "gpt-6.2-sol-high", "grok": "grok-4.7-high"}.get(
                     name, model
                 )
                 plan = DispatchPlan(
@@ -721,7 +721,7 @@ class AnswerFileRecoveryTests(unittest.TestCase):
                     ),
                     (kind, reservation["id"], tokens),
                 )
-                self.assertEqual(claude_spend([record]), Decimal(dollars))
+                self.assertEqual(total_spend([record]), Decimal(dollars))
                 if kind == "ran":
                     self.assertEqual(result["output"], output)
 
@@ -1336,7 +1336,7 @@ class BuilderSessionTests(PublicationFixture):
         )
         # The run's spend is the sum of the calls' own spends, the conversation's total once.
         self.assertAlmostEqual(
-            float(claude_spend(built)), capture["fork"]["total_cost_usd"], places=12
+            float(total_spend(built)), capture["fork"]["total_cost_usd"], places=12
         )
 
     def test_a_review_finding_resumes_the_conversation_after_commit_and_prepare(self):

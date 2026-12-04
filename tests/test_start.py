@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from foreman.budget import claude_spend, work_tokens
+from foreman.budget import total_spend, work_tokens
 from foreman.check_output import CheckEvidence
 from foreman.cli import main
 from foreman.config import ModelSpec, load_config
@@ -751,7 +751,7 @@ class StartTest(unittest.TestCase):
             attempts = saver.get_tuple(
                 {"configurable": {"thread_id": THREAD}}
             ).checkpoint["channel_values"]["attempts"]
-        spent_tokens, spent_dollars = work_tokens(attempts), claude_spend(attempts)
+        spent_tokens, spent_dollars = work_tokens(attempts), total_spend(attempts)
         assert spent_tokens is not None and spent_dollars is not None
         self.assertGreater(spent_dollars, Decimal("0.001"))
         for variables in (
@@ -1168,14 +1168,19 @@ class InterruptedRunTest(WakeTest):
                 resumed["stop"],
                 resumed["steps"].count("implement.prepare"),
             ),
-            (DEFAULT_TOKEN_CAP, False, "budget_exceeded", 2),
+            (DEFAULT_TOKEN_CAP, True, "budget_exceeded", 2),
         )
         self.assertIn(
             "Set by FOREMAN_MAX_TOKENS.",
             resumed["halt_detail"],
         )
         self.assertIn(
-            f"| interrupted | {cut['work_charge']} | unknown |",
+            "Set by FOREMAN_MAX_BUDGET_USD.",
+            resumed["halt_detail"],
+        )
+        self.assertEqual(total_spend(resumed["attempts"]), Decimal("3"))
+        self.assertIn(
+            f"| interrupted | {cut['work_charge']} | $2.7 |",
             run_report(resumed, resumed["start"]),
         )
         self.github.settings.update(RAISED)
@@ -1212,7 +1217,7 @@ class InterruptedRunTest(WakeTest):
         repaired = result["attempts"][len(prior["attempts"])]
         original = next(a for a in prior["attempts"] if a["stage"] == "implement")
         self.assertEqual(work_tokens([repaired]), work_tokens([original]))
-        self.assertEqual(claude_spend([repaired]), claude_spend([original]))
+        self.assertEqual(total_spend([repaired]), total_spend([original]))
         self.assertEqual(
             (
                 repaired["stage"],
@@ -1863,7 +1868,7 @@ class InterruptedRunTest(WakeTest):
         self.assertEqual(status.count("| interrupted | unknown | unknown |"), 1)
         self.assertIn(f"| implement | edit | {stopped['cut_off']['model']} |", status)
         self.assertIn(f"Tokens: {work_tokens(before)} of {DEFAULT_TOKEN_CAP}", status)
-        self.assertIn(f"Dollars: ${claude_spend(before)} of $3", status)
+        self.assertIn("Dollars: $0.3019 of $3", status)
 
     def test_a_stop_on_a_run_whose_reservation_was_never_sent_shows_no_cut_off_call(
         self,

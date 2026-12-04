@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from foreman import budget as budget_policy
 from foreman import stage_output
 from foreman.adapters import NativeAdapter, Outcome
-from foreman.budget import budget_stop, dollar_detail
+from foreman.budget import attempt_cost_usd, budget_stop, dollar_detail
 from foreman.config import ModelSpec
 from foreman.contracts import InvalidOutput
 from foreman.finding import apply_weights, findings_to_weigh
@@ -163,13 +163,7 @@ def charge(
         outcome=outcome.kind if outcome else "interrupted",
         prompt_bytes=outcome.prompt_bytes if outcome else None,
         native_usage=outcome.native_usage if outcome else None,
-        usage=stage_output.AttemptUsage(
-            input=usage.input_tokens,
-            output=usage.output_tokens,
-            cache_read=usage.cache_read_input_tokens,
-            cache_creation=usage.cache_creation_input_tokens,
-            cost_usd=usage.total_cost_usd,
-        )
+        usage=stage_output.AttemptUsage.from_usage(usage)
         if usage is not None
         else None,
     ).record()
@@ -183,7 +177,8 @@ def charge(
             usage.input_tokens + usage.output_tokens if usage else 0,
             reservation["work_allowance"],
         )
-    if model.family == "claude" and (usage is None or usage.total_cost_usd is None):
+    # Schema-53 lane reservations for non-Claude calls could have no dollar share.
+    if reservation["dollar_allowance"] != "0" and attempt_cost_usd(record) is None:
         record["dollar_charge"] = reservation["dollar_allowance"]
     if missing := budget_policy.estimated_figures([record]):
         cause = "was interrupted" if outcome is None else "did not report all usage"

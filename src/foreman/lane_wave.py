@@ -10,7 +10,7 @@ from typing import TypeVar
 
 from langgraph.types import interrupt
 
-from foreman.budget import budget_stop, claude_spend, work_tokens
+from foreman.budget import budget_stop, total_spend, work_tokens
 from foreman.config import ModelSpec
 from foreman.dispatch import (
     DispatchQuote,
@@ -174,7 +174,7 @@ def prepare_wave(
     start = run.start
     charged = state.get("attempts", [])[start.budget_attempt_offset :]
     blocked = budget_stop(start.max_tokens, start.max_budget_usd, charged)
-    tokens, dollars = work_tokens(charged), claude_spend(charged)
+    tokens, dollars = work_tokens(charged), total_spend(charged)
     work_left = start.max_tokens - tokens if tokens is not None else 0
     cash = (
         Decimal(start.max_budget_usd) - dollars if dollars is not None else Decimal(0)
@@ -185,7 +185,7 @@ def prepare_wave(
         if cash.is_finite()
         else Decimal(".01")
     )
-    cents = int(cash / unit)
+    dollar_units = int(cash / unit)
     confirmed = {
         item
         for lane in plan.lanes
@@ -203,7 +203,6 @@ def prepare_wave(
     ] = []
     wave: list[LaneTurn | TraceTurn] = []
     trace = build.trace
-    metered = 0
     eligible = bool(trace and not trace.question and not trace.digest)
     if trace and eligible and not blocked:
         stage = "trace_check" if trace.writer_receipt else "trace_write"
@@ -226,9 +225,6 @@ def prepare_wave(
                 ),
                 **stopped(halt.code, halt.detail),
             }
-        metered = int(
-            ModelSpec.parse(offer.plan["models"][offer.index]).family == "claude"
-        )
         paid.append((None, stage, dispatch, inputs, offer, trace.dispatch))
     for lane in plan.lanes:
         cursor = cursors[lane.id]
@@ -241,20 +237,13 @@ def prepare_wave(
         eligible = True
         turn = LaneTurn(lane=lane.id, step=cursor.next.step)
         if (stage := paid_stage(cursor)) is not None:
-            if blocked or len(paid) == work_left:
+            if blocked or len(paid) == min(work_left, dollar_units):
                 continue
             local = lane_state(state, lane, cursor)
             dispatch = steps.dispatch(lane, local, stage)
             inputs: DispatchState = {"caller": local, "stage": stage, **cursor.dispatch}
             offer = dispatch.quote(inputs)
             if isinstance(offer, DispatchQuote):
-                claude = (
-                    ModelSpec.parse(offer.plan["models"][offer.index]).family
-                    == "claude"
-                )
-                if claude and metered == cents:
-                    continue
-                metered += claude
                 offer = dispatch.skill_quote(inputs, offer)
             if not isinstance(offer, DispatchQuote):
                 halt = (
@@ -299,18 +288,20 @@ def prepare_wave(
             "lane_build": build,
             **stopped(Halt.budget_exceeded, blocked),
         }
-    shares = iter(_partition(cents, metered) if metered else [])
-    for (position, stage, dispatch, inputs, offer, prior), tokens in zip(
-        paid, _partition(work_left, len(paid)) if paid else [], strict=True
+    for (position, stage, dispatch, inputs, offer, prior), tokens, dollars in zip(
+        paid,
+        _partition(work_left, len(paid)) if paid else [],
+        _partition(dollar_units, len(paid)) if paid else [],
+        strict=True,
     ):
         chosen, index = offer.plan, offer.index
-        budget = (
-            usd_text(BudgetUsd(next(shares) * unit))
-            if ModelSpec.parse(chosen["models"][index]).family == "claude"
-            else "0"
-        )
         reserve = dispatch.reserve_share(
-            inputs, chosen, index, offer.fingerprint, tokens, budget
+            inputs,
+            chosen,
+            index,
+            offer.fingerprint,
+            tokens,
+            usd_text(BudgetUsd(dollars * unit)),
         )
         continuation: DispatchContinuation = {**prior, "plan": chosen, "index": index}
         call = LaneCall(
@@ -339,13 +330,14 @@ def _cap_halt(
     call: LaneCall, result: DispatchUpdate, record: AttemptRecord
 ) -> LaneHalt:
     interrupted = record["outcome"] == "interrupted"
-    dollar = ModelSpec.parse(call.reservation["model"]).family == "claude"
     detail = record.get("detail") if interrupted else result.get("detail")
     return LaneHalt(
         code=Halt.budget_exceeded,
         detail=detail or "The reserved call requires a higher allowance.",
-        max_tokens=call.start.max_tokens if interrupted or not dollar else None,
-        max_budget_usd=call.start.max_budget_usd if dollar else None,
+        max_tokens=call.start.max_tokens if interrupted else None,
+        max_budget_usd=call.start.max_budget_usd
+        if not interrupted or "dollar_charge" in record
+        else None,
     )
 
 

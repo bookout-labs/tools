@@ -1,8 +1,10 @@
 import json
+from dataclasses import replace
+from decimal import Decimal
 from unittest.mock import Mock
 
 from foreman.adapters import Outcome, Usage
-from foreman.config import load_config
+from foreman.config import ModelSpec, load_config
 from foreman.github import PublishedPullRequest
 from foreman.readiness import Escape, MergeState
 from foreman.report import run_report
@@ -110,6 +112,41 @@ class ScorerTest(unittest.TestCase):
             "Score: task_compliance compliant by gpt-6.2-sol-high. Scorer spend: $0.25, outside the run's budget.",
             text,
         )
+
+    def test_scorer_prices_sol_and_neon_usage_without_native_costs(self):
+        config = load_config()
+        for name, displayed in (
+            ("gpt-6.2-sol-high", "0.0123"),
+            ("gemini-4-neon-high", "0.0184"),
+        ):
+            with self.subTest(model=name):
+                model = ModelSpec.parse(name)
+                review = replace(config.nodes["review"], models=(model,))
+                chosen = replace(config, nodes={**config.nodes, "review": review})
+                result = finished(models_used={"implement": "claude-opus-5-5-high"})
+                asked = Asked(
+                    {
+                        model.family: lambda _: Outcome(
+                            "ran",
+                            {"label": "compliant", "reason": "Matches the issue."},
+                            usage=Usage(
+                                input_tokens=1000,
+                                output_tokens=1000,
+                                cache_read_input_tokens=3000,
+                                cache_creation_input_tokens=0,
+                            ),
+                        )
+                    }
+                )
+                (score,) = score_run(result, chosen, asked)
+                self.assertEqual(
+                    Decimal(score["spend_usd"]),
+                    Decimal("0.0123" if model.family == "gpt" else "0.01845"),
+                )
+                self.assertIn(
+                    f"by {name}. Scorer spend: ${displayed}, outside the run's budget.",
+                    run_report({**result, "scores": [score]}, None),
+                )
 
     def test_SR2_a_later_escape_scores_the_review_again_once_for_each(self):
         asked = Asked({"gpt": answer("compliant"), "claude": answer("vague")})

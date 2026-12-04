@@ -21,3 +21,13 @@ class BudgetUsd:
 def usd_text(value: BudgetUsd) -> str:
     text = format(value.amount, "f")
     return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def spend_text(amount: Decimal | None) -> str:
+    """Display dollars while keeping sub-cent spend visible."""
+    if amount is None:
+        return "unknown"
+    if 0 < amount < Decimal(".0001"):
+        return "<$0.0001"
+    precision = 2 if amount >= 1 else 4
+    return "$" + format(amount, f".{precision}f").rstrip("0").rstrip(".")

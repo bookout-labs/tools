@@ -99,7 +99,7 @@ class TokenCapTests(unittest.TestCase):
                             "attempts": [
                                 {
                                     "stage": "spec",
-                                    "model": "prior",
+                                    "model": "gpt-6.2-sol-high",
                                     "commit": "a",
                                     "methods": [],
                                     "outcome": "ran",

@@ -184,7 +184,7 @@ class NpmSmokeTest(unittest.TestCase):
                 args = run.call_args.args
                 if expected != 1:
                     self.assertIn(
-                        "smoke aggregate work tokens 300; Claude $0.75",
+                        "smoke aggregate work tokens 300; total spend $0.75",
                         output.getvalue(),
                     )
                 self.assertNotEqual(run.call_args_list[0].args[0], args[0])
