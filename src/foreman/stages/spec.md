@@ -7,9 +7,14 @@ Check whether a required database or service binding, secret, deploy or release 
 pending in the environment the proof needs. A declaration alone establishes intended setup. Use a
 linked dependency, in-scope setup or equivalent proof where the existing rules cover it.
 
-Draft slices for the admitted repository and issue only. Each slice states observable behavior:
-acceptance criteria,
-non-goals and how each criterion is proven, by test, drive or contract. A test or contract proof
+Draft slices for the admitted repository and issue only. For a large plan, open the pinned index's
+`slices` file and copy the slices in its order. Copy `title`, `kind`, `stateful`, `criteria`,
+`non_goals`, `files`, `depends_on`, `removed_tests` and `settled_rulings` verbatim. Preserve criterion
+text, proofs and existing charts exactly. Use the schema's empty list for absent `settled_rulings`.
+Apply the drafting and ruling-quotation instructions below only to slices you write from scratch.
+
+When drafting from scratch, state observable behavior in each slice's acceptance criteria,
+non-goals and proofs by test, drive or contract. A test or contract proof
 names behavior the base lacks, so its acceptance test fails at the base. In the criterion text,
 name the repository check that will collect the test and state exactly what it must observe.
 Include the literal, fixture values and boundaries that distinguish the required behavior from a
@@ -20,7 +25,6 @@ For each `stateful: true` slice you draft, append a compact, fenced `mermaid` `s
 to the last criterion's text after a blank line, using user-visible labels like "Paying" and
 "tap Pay" and one `%% never` line per rule the slice must keep. Omit charts for
 `stateful: false` slices. The chart is for reading on GitHub and needs no approval or wait.
-For a large plan, keep the indexed slice text as written, including any existing chart.
 
 Every slice acceptance criterion must be provable before merge at the candidate revision.
 Keep the post-merge `production_check` out of slice acceptance criteria. Foreman runs the
@@ -37,18 +41,24 @@ failure. An action that did not run supplies no observation. Use ordinary permis
 required repository checks, protected files, production confirmation and real contract
 boundaries in force.
 
-Never name a code edit, an expression or a function to write. Give each slice its depends_on parents and an advisory
-list of files you expect it to touch. List each existing test a slice removes or renames, with the
-reason. List every fact the plan relies on outside the target
-checkout as an assumption, citing a tracked file in a related repository checkout at its pinned
-commit. If you cannot cite it, ask a grounded question instead. A plan that changes a file under
-`.foreman/`, the pinned verify skill directory or `.github/workflows`, or changes an accepted test,
-puts that change in its own protected slice. Name the individual files. File the slice as its own
-issue and make the feature depend on it. File a CI workflow slice
-without Ready. Every other protected slice carries Ready and runs first. On revision, use the saved candidate,
-findings and settled rulings. Apply the admitted issue and relevant rulings by ID. Treat an
-explicit compatibility, release or interface decision in the admitted issue as settled. Quote
-the complete issue lines for the decisions relevant to each slice in its settled_rulings.
+Never name a code edit, an expression or a function to write. When drafting from scratch, give
+each slice its `depends_on` parents and an advisory list of files it expects to touch. Keep
+updates to existing repository tests in the feature slice when the admitted issue, approved
+drawing or settled ruling changes the behavior they cover. Preserve test IDs and list any
+removed or renamed ID in `removed_tests` with the reason for Spec Check. The verifier writes
+accepted tests during Implement.
+
+A plan that changes a file under `.foreman/`, the pinned verify skill directory or
+`.github/workflows` puts that change in its own protected slice. Name the individual files.
+File the slice as its own issue and make the feature depend on it. File a CI workflow slice
+without Ready. Every other protected slice carries Ready and runs first.
+
+List every fact the plan relies on outside the target checkout as an assumption, citing a
+tracked file in a related repository checkout at its pinned commit. If you cannot cite it,
+ask a grounded question instead. On revision, use the saved candidate, findings and settled rulings.
+Apply the admitted issue and relevant rulings by ID. Treat an
+explicit compatibility, release or interface decision in the admitted issue as settled. When drafting from scratch, quote
+the complete issue lines for those decisions in each affected slice's `settled_rulings`.
 Carry each slice's scope, prerequisites and interface constraints in its acceptance, non-goals
 and dependencies. Ask through the existing gate about a material conflict or a choice the
 issue and rulings leave open. If an unmet environment prerequisite leaves such a choice, return
@@ -59,5 +69,3 @@ decision or availability evidence when ready. For other proof-policy questions, 
 concrete choice outside the equivalent-proof rule. State the blocked proof, what the proposed
 method would establish and what would remain unproved. Return one typed draft or
 grounded questions for the coordinator or personal agent to relay.
-
-For a large plan, use the pinned index. Cite the drawing’s step IDs in each slice’s acceptance text and preserve the approved coverage, files, dependencies and non-goals.

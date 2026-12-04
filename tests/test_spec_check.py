@@ -1535,6 +1535,7 @@ class LargePlanAdmissionTests(unittest.TestCase):
             )
 
         workspace.tracked_file.side_effect = read
+        workspace.contains_commit.return_value = False
         self.assertEqual(selection.read(workspace, base), index)
         with self.assertRaisesRegex(InvalidOutput, "admitted base"):
             selection.read(workspace, "c" * 40)
@@ -1564,6 +1565,168 @@ class LargePlanAdmissionTests(unittest.TestCase):
         ):
             self.assertIsNone(prompt.answer_in(f"{prompt.answer_marker}\n{reply}"))
         self.assertIsNone(newer.answer_in(f"{prompt.answer_marker}\n{expected}"))
+
+
+def plan_index(base):
+    return {
+        "base": base,
+        "slices": "slices.yaml",
+        **dict.fromkeys(
+            (
+                "brief",
+                "drawing",
+                "glossary",
+                "decisions",
+                "projection",
+                "keep_or_drop",
+                "trace",
+                "fixture",
+                "starting_state",
+            ),
+            "context.md",
+        ),
+    }
+
+
+class LargePlanGitTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        git(self.root, "init", "-q")
+        git(self.root, "config", "user.name", "Fixture")
+        git(self.root, "config", "user.email", "fixture@example.invalid")
+        self.workspace = LiveWorkspace(self.root)
+
+    def commit(self, files):
+        for path, content in files.items():
+            target = self.root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+        git(self.root, "add", ".")
+        git(self.root, "commit", "-qm", "Fixture")
+        return git(self.root, "rev-parse", "HEAD")
+
+    def pin(self, base, slices):
+        from foreman.workspace import LargePlan
+
+        drawing = self.commit(
+            {
+                "index.yaml": json.dumps(plan_index(base)).encode(),
+                "slices.yaml": json.dumps(slices).encode(),
+                "context.md": b"Pinned plan context",
+            }
+        )
+        git(self.root, "switch", "--detach", base)
+        return LargePlan(drawing, "index.yaml")
+
+    def test_exact_base_needs_no_explicit_file_list(self):
+        base = self.commit({"README.md": b"Base"})
+        selection = self.pin(
+            base, [{k: v for k, v in WORKER_SLICE.items() if k != "files"}]
+        )
+        self.assertEqual(selection.read(self.workspace, base), plan_index(base))
+
+    def test_advanced_base_accepts_unrelated_files_and_rejects_overlaps(self):
+        base = self.commit(
+            {
+                ".foreman/contract.yaml": DRY_CONTRACT,
+                ".claude/skills/verify-web/SKILL.md": b"Pinned verification",
+            }
+        )
+        selection = self.pin(base, [WORKER_SLICE])
+        unrelated = self.commit(
+            {".claude/skills/verify-web-extra/notes.md": b"Unrelated"}
+        )
+        self.assertEqual(selection.read(self.workspace, unrelated), plan_index(base))
+
+        for path in (
+            "save.py",
+            ".foreman/contract.yaml",
+            ".claude/skills/verify-web/check.py",
+        ):
+            with self.subTest(path=path):
+                git(self.root, "switch", "--detach", base)
+                changed = self.commit({path: b"Changed"})
+                with self.assertRaises(InvalidOutput) as rejected:
+                    selection.read(self.workspace, changed)
+                self.assertIn(changed, str(rejected.exception))
+                self.assertIn(path, str(rejected.exception))
+
+    def test_advanced_base_still_checks_workflows_when_contract_is_absent(self):
+        base = self.commit({"README.md": b"Base"})
+        selection = self.pin(base, [WORKER_SLICE])
+        changed = self.commit({".github/workflows/check.yaml": b"Changed"})
+        with self.assertRaisesRegex(InvalidOutput, r"\.github/workflows/check\.yaml"):
+            selection.read(self.workspace, changed)
+
+    def test_advanced_base_rejects_unreadable_pinned_contract(self):
+        base = self.commit({".foreman/contract.yaml": bytes([255])})
+        selection = self.pin(base, [WORKER_SLICE])
+        changed = self.commit({"README.md": b"Unrelated"})
+        with self.assertRaisesRegex(InvalidOutput, r"\.foreman/contract\.yaml"):
+            selection.read(self.workspace, changed)
+
+    def test_advanced_base_requires_a_nonempty_slice_list_with_explicit_files(self):
+        base = self.commit({"README.md": b"Base"})
+        for slices in ([], [{k: v for k, v in WORKER_SLICE.items() if k != "files"}]):
+            with self.subTest(slices=slices):
+                git(self.root, "switch", "--detach", base)
+                selection = self.pin(base, slices)
+                changed = self.commit({"README.md": b"Unrelated"})
+                with self.assertRaisesRegex(InvalidOutput, rf"{changed}.*slices\.yaml"):
+                    selection.read(self.workspace, changed)
+
+    def test_non_ancestor_base_is_rejected(self):
+        base = self.commit({"README.md": b"Base"})
+        sibling = self.commit({"sibling.txt": b"Separate branch"})
+        selection = self.pin(sibling, [WORKER_SLICE])
+        git(self.root, "switch", "--detach", base)
+        admitted = self.commit({"README.md": b"Advanced on main"})
+        with self.assertRaisesRegex(InvalidOutput, rf"{admitted}.*ancestor"):
+            selection.read(self.workspace, admitted)
+
+
+class LargePlanValidationTests(unittest.TestCase):
+    def test_mismatch_reaches_the_next_draft_with_slice_titles_and_field_names(self):
+        drawing, base = "a" * 40, "b" * 40
+        index = plan_index(base)
+        save = {**WORKER_SLICE, "title": "Save"}
+        load = {**WORKER_SLICE, "title": "Load", "files": ["load.py"]}
+        pinned = [save, load]
+        workspace = Mock()
+        workspace.tracked_path.return_value = "absent"
+        workspace.tracked_file.side_effect = lambda _, path: {
+            "plan.yaml": json.dumps(index).encode(),
+            "slices.yaml": json.dumps(pinned).encode(),
+            "context.md": b"Pinned context",
+        }[path]
+        run = StageRun(workspace, Mock(), None, 3, Mock(), Mock())
+        target = RunState(
+            repo="a/b",
+            issue=8,
+            base_sha=base,
+            request=f"Build the plan\n\nlarge plan {drawing} plan.yaml",
+        )
+        for slices, expected in (
+            (
+                [{**save, "non_goals": ["Publishing"]}, {**load, "stateful": False}],
+                ("Save", "non_goals", "Load", "stateful"),
+            ),
+            ([load, save], ("order", "Save", "Load")),
+            ([save, load, {**save, "title": "Extra"}], ("count", "2", "3")),
+            ([save, {**load, "title": "Read"}], ("title", "Load", "Read")),
+        ):
+            with (
+                self.subTest(expected=expected),
+                patch.object(spec, "human_stop", return_value={}),
+            ):
+                outcome = spec.validate(
+                    {"run": target, "plan": PlanState(slices=slices)}, run
+                )
+                self.assertNotIn("halt", outcome)
+                rejection = outcome["plan"].spec_rejection
+                self.assertIsNotNone(rejection)
+                for detail in expected:
+                    self.assertIn(detail, rejection["detail"])
 
 
 class SpecReadyTest(test_runner.WakeTest):

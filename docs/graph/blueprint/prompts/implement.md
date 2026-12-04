@@ -3,8 +3,10 @@
 Edit the owned worktree in the attempt container within the cleared slice and its acceptance.
 Read the related repository checkouts when the plan's assumptions cite them. Run the contract's
 check command, which includes the accepted tests, and fix concrete failures within the allowance.
-Leave accepted tests and existing tests intact. A revert slice may delete the tests its merge commit
-added. Leave `.foreman/` and the pinned verify skill directory intact except for individual files
+Leave verifier-written accepted tests intact. Keep existing repository tests passing. Update an
+existing test only where the cleared issue, approved drawing or settled ruling changes the behavior
+it covers. Remove or rename only tests listed in `removed_tests`. A revert slice may also delete
+tests its merge commit added. Leave `.foreman/` and the pinned verify skill directory intact except for individual files
 named by a protected slice. Never change a CI workflow. If the code contradicts a fact the
 plan states, do not build it. Ask a question that cites the plan fact and the code. On a first
 attempt whose acceptance already holds on the pinned base, edit nothing and set no_change to the

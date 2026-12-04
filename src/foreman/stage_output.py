@@ -513,9 +513,10 @@ class SliceContent(RecordContract[Record], Generic[Record, Kind]):
     title: TrimmedText = Field(description="Name the outcome.")
     kind: Kind = Field(
         description=(
-            "protected when the slice changes a file under .foreman/, the pinned verify skill directory or .github/workflows, "
-            "or changes an accepted test. Such a change has its own slice, which names each protected file it may change. "
-            "The feature that needs it depends on that slice. Use feature otherwise."
+            "protected when the slice changes a file under .foreman/, the pinned verify skill directory or .github/workflows. "
+            "Such a change has its own slice, which names each protected file it may change. "
+            "The feature that needs it depends on that slice. Use feature for existing repository test updates "
+            "that follow an intentional behavior change authorized by the issue, drawing or settled ruling."
         )
     )
     repository: TrimmedText | None = Field(
@@ -565,7 +566,8 @@ class Slice(SliceContent[SliceRecord, SliceKind]):
         default_factory=list[str],
         exclude=True,
         description=(
-            "Quote the complete issue lines that settle compatibility, release or interface choices for this slice. "
+            "For a large plan, use only the settled rulings in the pinned slice. Otherwise, quote the complete issue "
+            "lines that settle compatibility, release or interface choices for this slice. "
             "Foreman assigns a ruling ID to each quote. Use an empty list when none apply."
         ),
     )
@@ -818,6 +820,7 @@ SpecRejectionKind = Literal[
     "dependency_cycle",
     "file_path",
     "assumption_citation",
+    "pinned_slices",
 ]
 
 

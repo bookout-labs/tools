@@ -57,7 +57,14 @@ from foreman.container import ContainerUnavailable as ContainerUnavailable
 from foreman.container import SetupFailed as SetupFailed
 from foreman.container import TimedOut as TimedOut
 from foreman.container import ended as ended
-from foreman.contract import CONTRACT_PATH, Contract, parse_contract, verify_directory
+from foreman.contract import (
+    CONTRACT_PATH,
+    Contract,
+    ContractError,
+    parse_contract,
+    protected,
+    verify_directory,
+)
 from foreman.contracts import InvalidOutput
 from foreman.credentials import (
     COMMAND_TIMEOUT,
@@ -385,14 +392,12 @@ class LargePlan:
             raise InvalidOutput(
                 f"Correct the large-plan index at {self.drawing}:{self.index}: {exc}"
             ) from exc
+        files = {self.index: data}
         if index["base"] != base:
-            raise InvalidOutput(
-                f"Reconcile the drawing against the admitted base {base} and submit a corrected index."
-            )
+            files[index["slices"]] = self._read_advanced_slices(workspace, base, index)
         multiple = len(index.get("lanes", [])) > 1
         if not multiple and "trace" not in index:
             raise InvalidOutput(f"Add the trace path to {self.index}.")
-        files = {self.index: data}
         for key, path in index.items():
             if (
                 key in {"base", "lanes", "integration"}
@@ -408,6 +413,55 @@ class LargePlan:
                 )
             files[path] = content
         return index, files
+
+    def _read_advanced_slices(
+        self, workspace: "Workspace", base: str, index: LargePlanIndex
+    ) -> bytes:
+        from foreman.stage_output import StoredSlice
+
+        pinned = index["base"]
+        reconcile = f"Reconcile the drawing against the admitted base {base}."
+        if workspace.contains_commit(base, pinned) is not True:
+            raise InvalidOutput(
+                f"{reconcile} The indexed base {pinned} is not an ancestor."
+            )
+        path = index["slices"]
+        indexed = workspace.tracked_file(self.drawing, path)
+        if indexed is None:
+            raise InvalidOutput(f"{reconcile} Track {path} at {self.drawing}.")
+        try:
+            slices = TypeAdapter(list[StoredSlice]).validate_python(
+                yaml.safe_load(indexed)
+            )
+        except (UnicodeError, yaml.YAMLError, ValidationError) as exc:
+            raise InvalidOutput(f"{reconcile} Correct {path}: {exc}") from exc
+        if not slices or any("files" not in item.model_fields_set for item in slices):
+            raise InvalidOutput(
+                f"{reconcile} {path} must list slices with an explicit files field on each."
+            )
+
+        declared = {path for item in slices for path in item.files}
+        changed = workspace.changed_files(pinned, base)
+        contract = workspace.tracked_file(base, CONTRACT_PATH)
+        verify_skill = ""
+        problems: list[str] = []
+        try:
+            if contract is not None:
+                verify_skill = parse_contract(contract).verify_skill
+            elif workspace.tracked_path(base, CONTRACT_PATH) != "absent":
+                raise ContractError("must be a tracked regular file")
+        except ContractError as exc:
+            problems.append(f"Invalid {CONTRACT_PATH} at that base: {exc}.")
+        conflicts = sorted(
+            path
+            for path in changed
+            if path in declared or protected(path, verify_skill)
+        )
+        if conflicts:
+            problems.append(f"Conflicting changed paths: {', '.join(conflicts)}.")
+        if problems:
+            raise InvalidOutput(" ".join([reconcile, *problems]))
+        return indexed
 
     def trace_inputs(self, workspace: "Workspace", base: str) -> dict[str, list[str]]:
         index, files = self._read(workspace, base)
