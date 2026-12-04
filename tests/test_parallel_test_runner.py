@@ -3,11 +3,14 @@ import os
 import subprocess
 import sys
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from textwrap import dedent
 
 from scripts.run_tests import balanced_shards, case_ids, load_suite, suite_paths
+from scripts.select_tests import affected_suites, diff_suites
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -190,3 +193,109 @@ class ParallelTestRunnerTest(unittest.TestCase):
         result = self.run_parallel()
         self.assertEqual(result.returncode, 1)
         self.assertIn("Discovered 0 tests", result.stdout)
+
+    def test_antigravity_diff_includes_importers_and_skips_unrelated_suites(self):
+        suites = suite_paths(ROOT / "tests", "test*.py")
+        selected = affected_suites(
+            ROOT, suites, {Path("src/foreman/adapters/antigravity.py")}
+        )
+        self.assertIn(Path("test_antigravity.py"), selected)
+        self.assertIn(Path("test_runner.py"), selected)
+        self.assertNotIn(Path("test_ruff.py"), selected)
+
+    def test_a_test_diff_reaches_other_suites_through_a_helper(self):
+        self.write("tests/test_leaf.py")
+        self.write("tests/helper.py", "from tests import test_leaf\n")
+        self.write("tests/test_consumer.py", "from tests import helper\n")
+        self.write("tests/test_other.py")
+        suites = suite_paths(self.root / "tests", "test*.py")
+        self.assertEqual(
+            affected_suites(self.root, suites, {Path("tests/test_leaf.py")}),
+            [Path("test_consumer.py"), Path("test_leaf.py")],
+        )
+
+    def git(self, *args):
+        return subprocess.check_output(
+            [
+                "git",
+                "-c",
+                "user.name=Runner",
+                "-c",
+                "user.email=runner@example.com",
+                *args,
+            ],
+            cwd=self.root,
+            text=True,
+        ).strip()
+
+    def revision(self):
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.git("commit", "-qm", "base")
+        return self.git("rev-parse", "HEAD")
+
+    def test_out_of_scope_diffs_keep_the_full_suite(self):
+        self.write("tests/test_one.py")
+        self.write("tests/test_two.py")
+        base = self.revision()
+        suites = [Path("test_one.py"), Path("test_two.py")]
+        for name in (
+            "pyproject.toml",
+            "uv.lock",
+            "scripts/run_tests.py",
+            ".github/workflows/ci.yml",
+            "tests/container_double.py",
+            "tests/__init__.py",
+            "docs/graph/blueprint/target.yaml",
+            "src/foreman/models.toml",
+        ):
+            with self.subTest(name=name):
+                self.write(name)
+                with redirect_stdout(StringIO()) as output:
+                    self.assertEqual(diff_suites(self.root, suites, base), suites)
+                self.assertIn(f"Full suite fallback: {name}", output.getvalue())
+                (self.root / name).unlink()
+        with redirect_stdout(StringIO()) as output:
+            self.assertEqual(diff_suites(self.root, suites, "invalid-base"), suites)
+        self.assertIn("Full suite fallback:", output.getvalue())
+
+    def test_an_empty_shard_from_a_committed_diff_exits_successfully(self):
+        self.write(
+            "tests/test_other.py", 'raise AssertionError("unrelated test imported")'
+        )
+        self.write(
+            "tests/test_selected.py",
+            """
+            import unittest
+
+            class Selected(unittest.TestCase):
+                def test_one(self):
+                    pass
+            """,
+        )
+        base = self.revision()
+        self.write("tests/test_selected.py", "# changed\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "change one suite")
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "scripts.run_tests",
+                "-s",
+                str(self.root / "tests"),
+                "--changed-from",
+                base,
+                "--shard",
+                "2/8",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            f"Diff-scoped: selected 1 of 2 suites (base {base})", result.stdout
+        )
+        self.assertIn("Shard 2/8: 0 suites assigned", result.stdout)

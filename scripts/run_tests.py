@@ -17,6 +17,8 @@ from pathlib import Path
 from statistics import median
 from time import perf_counter
 
+from scripts.select_tests import diff_suites
+
 REPOSITORY_TESTS = Path(__file__).resolve().parents[1] / "tests"
 
 
@@ -159,6 +161,9 @@ def main() -> int:
     parser.add_argument("--shard", type=_shard)
     parser.add_argument("--timings", type=Path)
     parser.add_argument("--write-timings", type=Path)
+    parser.add_argument(
+        "--changed-from", help="scope suites to changes since this Git ref"
+    )
     parser.add_argument("files", nargs="*", help="test files or dotted test modules")
     args = parser.parse_intermixed_args()
     if args.jobs < 1:
@@ -180,6 +185,12 @@ def main() -> int:
     if not suites:
         print("Discovered 0 tests")
         return 1
+
+    if args.changed_from:
+        if root.name == "tests":
+            suites = diff_suites(root.parent, suites, args.changed_from)
+        else:
+            print("Full suite fallback: diff selection requires a tests/ directory")
 
     index, count = args.shard or (1, 1)
     assigned = balanced_shards(root, suites, timings, count)[index - 1]

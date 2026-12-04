@@ -113,7 +113,16 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
       - run: uv sync --locked --extra dev
-      - run: uv run python -m scripts.run_tests --shard ${{ matrix.shard }}/8 --timings scripts/test_timings.json
+      - name: Run assigned test suites
+        env:
+          SHARD: ${{ matrix.shard }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          args=(--shard "$SHARD/8" --timings scripts/test_timings.json)
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            args+=(--changed-from "$BASE_SHA")
+          fi
+          uv run python -m scripts.run_tests "${args[@]}"
 
   test:
     runs-on: ubuntu-latest
