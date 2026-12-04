@@ -49,6 +49,8 @@ jobs:
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           version: "0.12.18"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
       - name: Record check shell
         run: |
           . /etc/os-release
@@ -62,6 +64,14 @@ jobs:
       - run: uv run pyright
       - run: uv run deptry .
       - run: uv run vulture src tests --min-confidence 100
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-promptfoo-0.125.1
       - run: sh evals/eval.sh
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/foreman
+          key: ${{ runner.os }}-tla2tools-1.7.4
       - name: Model-check crash recovery (formal/, see .claude/skills/formal-recovery)
         run: sh formal/check.sh
