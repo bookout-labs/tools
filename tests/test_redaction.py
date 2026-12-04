@@ -363,7 +363,10 @@ class RedactionTest(unittest.TestCase):
         ).encode()
         with (
             redirect_stdout(StringIO()) as stdout,
-            patch("foreman.cli.run_delivery", partial(run_delivery, contract=contract)),
+            patch(
+                "foreman.delivery.run_delivery",
+                partial(run_delivery, contract=contract),
+            ),
         ):
             code = main([*base, "--dry-run", "--request", "Add a field"])
         self.assertEqual(code, 0)
@@ -373,7 +376,7 @@ class RedactionTest(unittest.TestCase):
 
         with (
             patch(
-                "foreman.cli.run_live_delivery",
+                "foreman.runner.run_live_delivery",
                 side_effect=ValueError(f"Worker error {SYNTHETIC_GITHUB}"),
             ),
             redirect_stderr(StringIO()) as stderr,

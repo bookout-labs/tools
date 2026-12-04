@@ -11155,7 +11155,7 @@ class HaltExitCodeTest(unittest.TestCase):
         }
         with (
             patch(
-                "foreman.cli.run_live_delivery",
+                "foreman.runner.run_live_delivery",
                 side_effect=lambda **kwargs: (kwargs["report"](result), result)[1],
             ),
             contextlib.redirect_stdout(io.StringIO()) as output,

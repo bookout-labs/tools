@@ -18,7 +18,22 @@ from foreman.github import (
     ProductionConfirmation,
     human_comment_records,
 )
-from foreman.outcomes import Halt, stopped
+from foreman.outcomes import (
+    ESCAPE as ESCAPE,
+)
+from foreman.outcomes import (
+    STOP as STOP,
+)
+from foreman.outcomes import (
+    Halt,
+    stopped,
+)
+from foreman.outcomes import (
+    is_escape as is_escape,
+)
+from foreman.outcomes import (
+    is_stop as is_stop,
+)
 from foreman.readiness import Escape, MergeState, MergeWait, Observation
 from foreman.report import Rewrite, no_rewrite
 from foreman.review_round import ReviewRound
@@ -56,7 +71,6 @@ from foreman.workspace import (
 DispatchGraph = CompiledStateGraph[
     DispatchState, DispatchRun, DispatchInput, DispatchResult
 ]
-STOP, ESCAPE = "foreman stop", "foreman escape"
 CANCELLATION = "Foreman cancelled this run, so it closed this pull request. The branch stays in place."
 TOO_LATE = "The human's stop came after GitHub merged the pull request, too late to cancel the run."
 # A wake restarts merge at arm and passes back to the step its saved wait is in, which reads GitHub again.
@@ -435,15 +449,6 @@ def merge_authorization(
         question=question,
         revision=merge_authorization_revision(state, number, head, base),
     )
-
-
-def is_stop(comment: str) -> bool:
-    return comment.strip().partition("\n")[0].strip() == STOP
-
-
-def is_escape(comment: str) -> bool:
-    """A hand fix the human reports after the merge, read by the first-line rule a stop is read by (scorers.escape_input)."""
-    return comment.strip().partition("\n")[0].strip() == ESCAPE
 
 
 def human_stop(

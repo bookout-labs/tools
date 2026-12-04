@@ -258,7 +258,7 @@ class FakeHost:
             )
             stack.enter_context(patch("foreman.runner.release", self.release))
             stack.enter_context(
-                patch("foreman.cli.run_live_delivery", side_effect=self.outside)
+                patch("foreman.runner.run_live_delivery", side_effect=self.outside)
             )
             if self.receiver:
                 threading.Thread(target=self.server.serve_forever, daemon=True).start()

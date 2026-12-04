@@ -3,16 +3,16 @@ repos:
     hooks:
       - id: ruff-check
         name: Ruff lint
-        entry: uv run ruff check src tests
+        entry: uv run ruff check
         language: system
-        pass_filenames: false
-        always_run: true
+        types: [python]
+        files: ^(src|tests)/
       - id: ruff-format
         name: Ruff format
-        entry: uv run ruff format --check src tests
+        entry: uv run ruff format --check
         language: system
-        pass_filenames: false
-        always_run: true
+        types: [python]
+        files: ^(src|tests)/
       - id: pyright
         name: Pyright
         entry: uv run pyright

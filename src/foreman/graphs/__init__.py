@@ -4,14 +4,19 @@ from __future__ import annotations
 
 from importlib import import_module
 from importlib.util import find_spec
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
-    from foreman.graphs.runtime import GraphCommand
+    from pydantic import JsonValue
+
+    from foreman.graphs.runtime import Invocation, SharedResult
+
+
+GRAPH_NAME = "delivery"
 
 
 _GRAPH_MODULES: dict[str, str | None] = {
-    "delivery": None,
+    GRAPH_NAME: None,
     "pr-review": "pr_review",
     "janitor": "janitor",
     "migration-guard": "migration_guard",
@@ -29,6 +34,13 @@ class GraphLoadError(RuntimeError):
     pass
 
 
+@runtime_checkable
+class GraphCommand(Protocol):
+    def run(self, raw: dict[str, JsonValue], invocation: Invocation) -> SharedResult:
+        """Validate input strictly before opening services. In a dry run, return after validation."""
+        ...
+
+
 def load_graph(name: str) -> GraphCommand | None:
     """Resolve a shared command on demand. Delivery has its own runner."""
     if name not in _GRAPH_MODULES:
@@ -36,8 +48,6 @@ def load_graph(name: str) -> GraphCommand | None:
         raise GraphLookupError(f"unknown graph {name!r}. Available graphs: {names}")
     if (module_name := _GRAPH_MODULES[name]) is None:
         return None
-
-    from foreman.graphs.runtime import GraphCommand
 
     qualified = f"{__name__}.{module_name}"
     try:

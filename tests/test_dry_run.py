@@ -60,7 +60,7 @@ class DryRunTests(unittest.TestCase):
         output = StringIO()
         with (
             redirect_stdout(output),
-            patch("foreman.cli.run_delivery", wraps=run_delivery) as dry,
+            patch("foreman.delivery.run_delivery", wraps=run_delivery) as dry,
         ):
             self.assertEqual(
                 main(
