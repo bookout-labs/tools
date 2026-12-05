@@ -587,6 +587,10 @@ def run_wave(
                 )
             else:
                 advanced = steps.advance(lane, local, cursor, result)
+                if turn.step == "publish" and advanced.next.slice == len(lane.slices):
+                    steps.dispatch(
+                        lane, local, "implement"
+                    ).workspace.remove_container()
                 failures += (
                     advanced.checks.verify_failures - cursor.checks.verify_failures
                 )

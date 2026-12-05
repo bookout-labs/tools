@@ -14,7 +14,13 @@ from pydantic import ValidationError
 from foreman.adapters import Outcome
 from foreman.config import MATT_SKILLS_PIN, PSTACK_PIN, ModelSpec, SkillPin
 from foreman.dispatch import DispatchRun
-from foreman.dry_run import SCRIPTED_SESSION_ID, SCRIPTED_TOTALS, SCRIPTED_USAGE, DryRun
+from foreman.dry_run import (
+    SCRIPTED_SESSION_ID,
+    SCRIPTED_TOTALS,
+    SCRIPTED_USAGE,
+    DryRun,
+    ScriptHandler,
+)
 from foreman.skill_rules import (
     PACKAGE_SKILLS,
     SkillMissing,
@@ -27,11 +33,82 @@ from foreman.skill_rules import (
 from foreman.stages import STAGES
 from foreman.state import ChecksState, PlanState, ReviewState, RunState, StartSettings
 from foreman.worker import AttemptJournal, WorkerResult
+from foreman.workspace import LiveWorkspace
 from skill_fixture import fixture_pins, skill_fixture
 from tests import unittest
 
 
 class SkillRulesTest(unittest.TestCase):
+    def test_implement_formal_skills_follow_slice_scope_then_changed_files(self):
+        checkout = Path(self.enterContext(TemporaryDirectory()))
+        workspace = LiveWorkspace(checkout, "test/repo")
+        skills = {
+            ".claude/skills/formal-doc/SKILL.md": (
+                "Run `node --test engine/doc.test.ts`. "
+                "See [the queue](../../../engine/doc-queue.ts) and `engine/doc-backup-*`."
+            ),
+            ".cursor/skills/formal-next/SKILL.md": "Covers `engine/next/`.",
+            ".claude/skills/formal-general/SKILL.md": (
+                "Run the model checker. See https://example.test/engine/next/ or /usr/bin/java."
+            ),
+        }
+        for name, content in {
+            **skills,
+            **dict.fromkeys(
+                (
+                    "engine/doc.test.ts",
+                    "engine/doc-queue.ts",
+                    "engine/doc-backup-client.ts",
+                    "engine/next/save.ts",
+                    "engine/nextstep.ts",
+                    "engine/portfolio.ts",
+                ),
+                "base",
+            ),
+        }.items():
+            path = checkout / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        git(checkout, "init", "-q")
+        git(checkout, "add", "--all")
+        git(
+            checkout,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.test",
+            "commit",
+            "-qm",
+            "base",
+        )
+        run = RunState(
+            workspace=str(checkout), base_sha=git(checkout, "rev-parse", "HEAD")
+        )
+        doc, next_step, general = skills
+
+        def selected(*files):
+            _, methods, _ = stage_methods(
+                "implement",
+                {
+                    "run": run,
+                    "plan": PlanState(
+                        slice={**ScriptHandler().slice, "files": list(files)}
+                    ),
+                },
+                checkout,
+                workspace,
+            )
+            return set(methods) & skills.keys()
+
+        self.assertEqual(selected(), set(skills))
+        (checkout / "engine/doc-queue.ts").write_text("changed")
+        self.assertEqual(selected(), {doc, general})
+        self.assertEqual(selected("engine/portfolio.ts"), {general})
+        self.assertEqual(selected("engine/nextstep.ts"), {general})
+        self.assertEqual(selected("engine/doc.test.ts"), {doc, general})
+        self.assertEqual(selected("engine/doc-backup-new.ts"), {doc, general})
+        self.assertEqual(selected("engine/next/new.ts"), {next_step, general})
+
     def test_stateful_is_rejected_as_a_skill_eligibility_condition(self):
         with self.assertRaises(ValidationError) as rejected:
             SkillRule.model_validate(
