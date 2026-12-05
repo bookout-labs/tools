@@ -32,6 +32,7 @@ from foreman.lane_workspace import LaneWorkspace, NoChangeProof
 from foreman.lanes import BuildLane, Integration, LanePlan, LaneSlice
 from foreman.outcomes import Halt
 from foreman.receiver import receive
+from foreman.redaction import redact, register_public_run_ids
 from foreman.replay_rig import ReplayRig
 from foreman.report import run_report
 from foreman.runner import (
@@ -61,9 +62,14 @@ from foreman.state import (
     WorkState,
     checkpoint_serializer,
 )
-from foreman.steps import StageRun
+from foreman.steps import StageRun, implement
 from foreman.worker import AttemptJournal, WorkerResult, worker_lock
-from foreman.workspace import ContainerUnavailable, LiveWorkspace, WorkspaceError
+from foreman.workspace import (
+    ContainerUnavailable,
+    LargePlan,
+    LiveWorkspace,
+    WorkspaceError,
+)
 from publication_fixture import VERIFY_SKILL_PATH
 from test_runner import FakeGitHub, comment
 from tests.skill_fixture import skill_fixture
@@ -272,6 +278,65 @@ class WaveTest(TestCase):
 
     def execute(self, state):
         return applied(state, run_wave(state, self.run, PLAN, self.steps))
+
+    def test_prepare_resumes_an_empty_saved_run_id_for_single_slice_and_lanes(self):
+        base = "a" * 40
+        saver = self.enterContext(
+            SqliteSaver.from_conn_string(str(self.root / "prepare.sqlite"))
+        )
+        saver.serde = checkpoint_serializer()
+        for plan in (None, PLAN):
+            with self.subTest(lanes=plan is not None):
+                state = {**state_for(base=base), "review": ReviewState()}
+                workspace = DryRun(head=base, root=self.root)
+                run = replace(
+                    self.run,
+                    workspace=workspace,
+                    for_lane=lambda branch, lane: self.run,
+                    dispatch=lambda stage, caller, owned, workspace=workspace: replace(
+                        self.dispatch(PLAN.lanes[0], caller, stage),
+                        workspace=workspace,
+                        edits=False,
+                    ),
+                )
+                if plan is None:
+                    state["run"] = state["run"].model_copy(update={"request": "Build"})
+                    state["plan"] = PlanState(
+                        issue_kind="slice", slice=ScriptHandler().slice
+                    )
+                with (
+                    patch("foreman.steps.implement.pinned_lanes", return_value=plan),
+                    patch.object(LargePlan, "trace_inputs", return_value={}),
+                    patch(
+                        "foreman.steps.implement.register_public_run_ids",
+                        wraps=register_public_run_ids,
+                    ) as register,
+                ):
+                    graph = (
+                        StateGraph(DeliveryState)
+                        .add_node("prepare", run.bind(implement.prepare))
+                        .add_edge(START, "prepare")
+                        .add_edge("prepare", END)
+                        .compile(checkpointer=saver)
+                    )
+                    config = {"configurable": {"thread_id": str(plan is not None)}}
+                    graph.invoke(state, config, interrupt_before=["prepare"])
+                    self.assertEqual(
+                        graph.get_state(config).values["review"].review_run_id, ""
+                    )
+
+                    graph.invoke(None, config)
+                    update = graph.get_state(config).values
+                    self.assertNotIn("stop", update)
+                    run_id = update["review"].review_run_id
+                    self.assertRegex(run_id, r"^[0-9a-f]{32}$")
+                    self.assertTrue(update["work"].branch.endswith(run_id[:8]))
+                    self.assertEqual(redact(run_id), run_id)
+                    if plan is not None:
+                        self.assertTrue(update["lane_build"].wave)
+                    resumed = applied(update, implement.prepare(update, run))
+                    self.assertEqual(resumed["review"].review_run_id, run_id)
+                    register.assert_called_once_with((run_id,))
 
     def test_cap_isolates_workers_and_settles_in_pinned_order(self):
         self.models["beta"] = GPT
