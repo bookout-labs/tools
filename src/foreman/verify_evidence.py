@@ -1,7 +1,10 @@
 """Bind, publish and hand off exact-head Verify evidence."""
 
 import json
+import re
+from collections.abc import Mapping
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from foreman.container import ContainerUnavailable
@@ -13,11 +16,12 @@ from foreman.github import (
     owned_comments,
 )
 from foreman.outcomes import Halt, stopped
-from foreman.redaction import redact
+from foreman.redaction import redact, register_public_digests, register_public_shas
 from foreman.replay_rig import ReplayRig
 from foreman.review_round import history
 from foreman.stage_output import (
     LARGE_PLAN_TRACE,
+    DispatchPlan,
     DispatchStage,
     ReviewOutput,
     ReviewPass,
@@ -30,6 +34,8 @@ from foreman.synthetic_trace import CheckedTrace, TraceCheck
 from foreman.workspace import LargePlan, Workspace, WorkspaceError
 
 if TYPE_CHECKING:
+    from foreman.adapters import Outcome
+    from foreman.config import ModelSpec
     from foreman.dispatch import DispatchRun
     from foreman.stage_output import DispatchPlanRecord
     from foreman.state import DeliveryState, DeliveryUpdate
@@ -192,10 +198,29 @@ def bind_replay_dispositions(
 def review_dispatch(
     run: "StageRun", name: DispatchStage, state: "DeliveryState", owned: str
 ) -> "DispatchRun":
-    assert "lane_build" in state
+    from foreman.report import Running
+
     dispatch = run.dispatch(name, state, owned)
 
+    def report_call(
+        node: str,
+        model: "ModelSpec | None",
+        worker: Mapping[str, object],
+        instruction: str,
+        /,
+    ) -> "Outcome":
+        plan = DispatchPlan.model_validate(worker["dispatch_plan"])
+        if plan.target is not None:
+            register_public_shas((plan.target.headRefOid, plan.target.baseRefOid))
+        if model is not None:
+            run.rewrite(
+                {**state, "dispatch_plan": plan.record()},
+                Running(node, model.name, plan.methods),
+            )
+        return dispatch.handler(node, model, worker, instruction)
+
     def prepare() -> "DispatchPlanRecord":
+        assert "lane_build" in state
         plan = dispatch.plan
         sealed = saved_replay(state, dispatch.workspace, state["checks"].verified_head)
         trace = state["lane_build"].trace
@@ -225,7 +250,33 @@ def review_dispatch(
         )
         return {**plan, "instruction": instruction}
 
-    return replace(dispatch, prepare=prepare)
+    return replace(
+        dispatch,
+        handler=report_call,
+        prepare=prepare if "lane_build" in state else dispatch.prepare,
+    )
+
+
+def public_evidence(text: str, scratch: Path | None) -> str:
+    path_chars = r"[^\s`\"'<>()[\]{},;|]"
+    roots = [r"/Users/", rf"/{path_chars}*?\.local/state/foreman\b"]
+    if scratch is not None:
+        roots.insert(0, rf"{re.escape(str(scratch))}(?=/|$|[^\w./-])")
+
+    def relative(match: re.Match[str]) -> str:
+        path = match[0].removeprefix("file://")
+        attempt = re.search(r"/foreman-verify/[^/]+/[^/]+/(scratch(?:/|$))", path)
+        if attempt:
+            return path[attempt.start(1) :]
+        if (index := path.find("/scratch/")) != -1:
+            return path[index + 1 :]
+        if scratch is not None and path.startswith(f"{scratch}/"):
+            return "scratch/" + path.removeprefix(f"{scratch}/")
+        return "scratch" if path.endswith("/scratch") else "[local path]"
+
+    return re.sub(
+        rf"(?<![\w/])(?:file://)?(?:{'|'.join(roots)}){path_chars}*", relative, text
+    )
 
 
 def post_evidence(
@@ -242,15 +293,19 @@ def post_evidence(
         criteria = sorted(
             criteria, key=lambda item: item["criterion"] != LARGE_PLAN_TRACE
         )
-    results = "\n".join(
-        f"- {item['result']}: {item['criterion']}\n  Observed: {item['observation']}\n  Evidence: {item['evidence']}"
-        for item in criteria
+    results = public_evidence(
+        "\n".join(
+            f"- {item['result']}: {item['criterion']}\n  Observed: {item['observation']}\n  Evidence: {item['evidence']}"
+            for item in criteria
+        ),
+        run.workspace.scratch,
     )
     if "lane_build" in state:
         try:
             sealed = saved_replay(state, run.workspace, verify.tested_head)
         except ContainerUnavailable as exc:
             return stopped(Halt.env_unavailable, str(exc))
+        register_public_digests((sealed.digest,))
         facts.append(
             f"Replay receipt: `{sealed.report.identity.filename}`. Seal: `{sealed.digest}`."
         )

@@ -6,7 +6,7 @@ from langgraph.graph.state import CompiledStateGraph
 from foreman.dispatch import DISPATCH
 from foreman.github import ForgeError
 from foreman.outcomes import Halt, stopped
-from foreman.redaction import register_public_shas
+from foreman.redaction import register_public_digests, register_public_shas
 from foreman.stage_output import (
     LARGE_PLAN_TRACE,
     SyntheticReceipt,
@@ -19,6 +19,7 @@ from foreman.verify_evidence import (
     checked_trace,
     pinned_rig,
     post_evidence,
+    public_evidence,
     replay_mode,
     replay_summary,
 )
@@ -48,7 +49,6 @@ def drive(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             raise WorkspaceError("Verify needs the published checked head.")
         before = run.workspace.inspect()
         if before.head != head:
-            # As in Review, Implement checks the checkout's current head again.
             return {"stop": HEAD_MOVED, "checks": state["checks"].for_attempt()}
         if not before.clean or before.branch != work.branch:
             return stopped(
@@ -73,13 +73,12 @@ def drive(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             }
     except (WorkspaceError, ForgeError) as exc:
         return stopped(Halt.git_failed, str(exc))
+    register_public_shas((state["run"].base_sha, pr.baseRefOid, head))
     try:
-        # A resumed dispatch can reuse its saved prompt and read roots.
         if path := state["checks"].verify_skill:
             run.workspace.pin_verify_skill(
                 state["checks"].candidate_base(state["run"].base_sha), path
             )
-        # The verifier drives in the run's container, built again from the contract at the pinned base when the run has none.
         run.workspace.prepare_container(base=state["run"].base_sha, log=run.check_log)
     except ContainerUnavailable as exc:
         return stopped(Halt.env_unavailable, str(exc))
@@ -124,6 +123,7 @@ def drive(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         }
     if replay is not None:
         assert "verify" in update
+        register_public_digests((replay.digest,))
         accepted = update["verify"]
         receipt = SyntheticReceipt(
             report=replay.report.identity.filename, digest=replay.digest
@@ -155,7 +155,9 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             Halt.publish_failed,
             "The pull request is closed or missing, so the evidence was not posted.",
         )
-    register_public_shas((pr.headRefOid, pr.baseRefOid, verify.tested_head))
+    register_public_shas(
+        (state["run"].base_sha, pr.headRefOid, pr.baseRefOid, verify.tested_head)
+    )
     posted = post_evidence(state, run, pr, verify)
     if not isinstance(posted, VerifyState):
         return posted
@@ -173,8 +175,6 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             "verify": posted,
             "merge": merge,
         }
-    # The verdict routes (verify A): a failed criterion goes back to Implement and counts once toward the failed-check cap, and
-    # a drivable criterion that is unverified stops the run. Missing proof is unverified, never passed.
     checks, plan = state["checks"], state["plan"]
     if any(item["result"] == "failed" for item in verify.criteria):
         failures = checks.verify_failures + int(verify.outcome != "posted")
@@ -210,7 +210,10 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             **stopped(
                 Halt.criterion_unverified,
                 "Verify could not prove each drivable criterion at "
-                f"{verify.tested_head}.\n" + "\n".join(f"- {line}" for line in blocked),
+                f"{verify.tested_head}.\n"
+                + public_evidence(
+                    "\n".join(f"- {line}" for line in blocked), run.workspace.scratch
+                ),
             ),
             "verify": posted,
         }

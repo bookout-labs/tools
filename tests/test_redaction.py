@@ -17,6 +17,7 @@ from foreman.delivery import run_delivery
 from foreman.github import LiveForge
 from foreman.redaction import (
     redact,
+    register_public_digests,
     register_public_run_ids,
     register_public_shas,
     register_test_values,
@@ -71,6 +72,26 @@ SYNTHETIC_CASES = {
 
 
 class RedactionTest(unittest.TestCase):
+    @patch("foreman.redaction._PUBLIC_DIGESTS", new_callable=set)
+    @patch("foreman.redaction._TEST_VALUES", new_callable=set)
+    def test_only_registered_lowercase_replay_seals_escape_hex_entropy(
+        self, _test_values, _public_digests
+    ):
+        seal, test_value = SYNTHETIC_HEX, SYNTHETIC_HEX[::-1]
+        invalid = (seal.upper(), seal[:-1], seal + "a")
+        register_public_digests((seal, test_value, *invalid))
+        register_test_values((test_value,))
+
+        self.assertEqual(redact(f"Replay seal: `{seal}`."), f"Replay seal: `{seal}`.")
+        self.assertEqual(redact(test_value), "[redacted:Test Value]")
+        self.assertEqual(redact(f"ghp_{seal}"), "[redacted:GitHub Token]")
+        self.assertEqual(
+            redact(f'password="{seal}"'), 'password="[redacted:Secret Keyword]"'
+        )
+        for value in (*invalid, "a" + seal[1:]):
+            with self.subTest(value=value):
+                self.assertEqual(redact(value), "[redacted:Hex High Entropy String]")
+
     @patch("foreman.redaction._PUBLIC_SHAS", new_callable=set)
     @patch("foreman.redaction._TEST_VALUES", new_callable=set)
     def test_only_exact_public_shas_escape_hex_entropy_redaction(

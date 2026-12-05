@@ -172,6 +172,7 @@ class Workspace:
     # What preparing the run's container raises, and the bases it was prepared at.
     unavailable: Exception | None = None
     prepared: list[str] = field(default_factory=list[str])
+    scratch: Path | None = None
 
     def prepare_container(self, *, base, log):
         if self.unavailable is not None:
@@ -258,6 +259,44 @@ def stage(forge=None, workspace=None, applied=None):
 
 
 class VerifyTest(unittest.TestCase):
+    def test_public_evidence_uses_relative_scratch_paths(self):
+        scratch = Path("/mnt/foreman volume/run.scratch")
+        host_run = "/Users/example/.local/state/foreman/runs/8.scratch"
+        other_run = "/home/example/.local/state/foreman/runs/9/scratch"
+        attempt = "c9430ae715bd26f8" * 4
+        branch_base = attempt[:40]
+        evidence = {
+            **CRITERION,
+            "observation": (
+                f"Compared {other_run}/input.json with file:///Users/example/checkouts/config.json "
+                f"at public base {branch_base}."
+            ),
+            "evidence": (
+                f"[Capture]({host_run}/foreman-verify/Example-Engine-8/{attempt}/scratch/captures/items.png) "
+                f"and `{scratch}/logs/drive.log`. State root: `/home/example/.local/state/foreman`."
+            ),
+        }
+        saved = VerifyState(outcome="driven", tested_head=HEAD, criteria=[evidence])
+        forge = Forge(heads=[pr().model_copy(update={"baseRefOid": branch_base})])
+        verify.post(
+            state(verify=saved),
+            stage(forge=forge, workspace=Workspace(scratch=scratch)),
+        )
+        body = forge.posted[0]
+        self.assertIn("Compared scratch/input.json with [local path]", body)
+        self.assertIn(f"at public base {branch_base}.", body)
+        self.assertIn("[Capture](scratch/captures/items.png)", body)
+        self.assertIn("`scratch/logs/drive.log`", body)
+        self.assertIn("State root: `[local path]`.", body)
+        for prefix in (
+            "/Users/",
+            "/home/",
+            str(scratch),
+            attempt,
+            "Base64 High Entropy",
+        ):
+            self.assertNotIn(prefix, body)
+
     def test_no_skill_is_gone_from_verify_and_the_top_router(self):
         """Doctor admits only a repository with a verify skill, so Verify always drives and has no no_skill route."""
         with self.assertRaises(ValidationError):
@@ -1378,7 +1417,7 @@ class LargePlanVerifyTest(unittest.TestCase):
             "criterion": LARGE_PLAN_TRACE,
             "result": "unverified",
             "observation": "stopped early",
-            "evidence": "fixture",
+            "evidence": f"Foreman replay seal {sealed.digest}.",
         }
         saved = VerifyState(
             outcome="driven",
@@ -1402,6 +1441,7 @@ class LargePlanVerifyTest(unittest.TestCase):
                     posted["checks"].verify_failures, int(observed == HEAD)
                 )
                 self.assertIn("stopped early", forge.posted[0])
+                self.assertIn(f"Foreman replay seal {sealed.digest}.", forge.posted[0])
                 self.assertIn("Sealed replay report", forge.posted[0])
                 self.assertLess(len(forge.posted[0].encode()), 65_536)
                 self.assertTrue(

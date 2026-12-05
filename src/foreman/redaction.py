@@ -22,6 +22,8 @@ _SETTINGS_LOCK = Lock()
 _TEST_VALUES: set[str] = set()
 _PUBLIC_SHAS: set[str] = set()
 _PUBLIC_SHA = re.compile(r"[0-9a-f]{40}")
+_PUBLIC_DIGESTS: set[str] = set()
+_PUBLIC_DIGEST = re.compile(r"[0-9a-f]{64}")
 _PUBLIC_RUN_IDS: set[str] = set()
 _PUBLIC_RUN_ID = re.compile(r"[0-9a-f]{32}")
 _JWT_SIGNATURE_CHARS = frozenset(ascii_letters + digits + "-_+/=")
@@ -137,6 +139,14 @@ def register_public_run_ids(values: Iterable[str]) -> None:
         )
 
 
+def register_public_digests(values: Iterable[str]) -> None:
+    """Keep known public replay seals out of hex entropy redaction."""
+    with _SETTINGS_LOCK:
+        _PUBLIC_DIGESTS.update(
+            value for value in values if _PUBLIC_DIGEST.fullmatch(value)
+        )
+
+
 def _matches(
     text: str, plugins: list[BasePlugin], allowed_shas: set[str]
 ) -> Iterator[_Match]:
@@ -169,6 +179,7 @@ def _matches(
                         value in allowed_shas
                         or value in _PUBLIC_SHAS
                         or value in _PUBLIC_RUN_IDS
+                        or value in _PUBLIC_DIGESTS
                     ) and value not in _TEST_VALUES:
                         continue
                 first, end = offset + start, offset + stop
