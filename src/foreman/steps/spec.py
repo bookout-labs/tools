@@ -357,7 +357,7 @@ def check(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             return {**update, **cancel(state, run)}
         approved = HumanAnswer(
             stage="spec_check",
-            question=question,
+            question=f"Confirm the keep-or-drop table in `{index['keep_or_drop']}` with `{expected}`?",
             answer=expected,
             revision=revision,
             candidate=digest,

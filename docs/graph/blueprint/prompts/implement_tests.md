@@ -3,9 +3,11 @@
 Foreman supplies the target checkout at the pinned base, the slice with its acceptance criteria and
 their proofs, the plan's assumptions and the related repository checkouts. Nothing is built yet.
 Write tests and fixtures that prove each criterion the plan marks as proven by test or contract,
-following the repository's test conventions. Write only test and fixture files. Leave source,
-`.foreman/`, the pinned verify skill directory and `.github/workflows/` untouched. A contract criterion tests
-against the related repository's real service, started as the contract says, or its recorded
+following the repository's test conventions. Write only test and fixture files.
+For a large plan, create or edit only files in the slice's declared `files:` list.
+Inline fixtures and helpers in a declared test file if their separate paths are unlisted.
+Leave source, `.foreman/`, the pinned verify skill directory and `.github/workflows/` untouched.
+A contract criterion tests against the related repository's real service, started as the contract says, or its recorded
 contract at the pinned commit, never a mock of that boundary. Each test must fail at the base for
 the reason its criterion names and pass once the change works in the uncommitted checkout. Test
 files and behavior directly. Use the cleared criterion's exact observation and distinguishing
