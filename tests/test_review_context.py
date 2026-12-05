@@ -17,7 +17,7 @@ from foreman.review_round import PASS_LABELS, history
 from foreman.stage_output import DispatchPlan
 from foreman.stages import STAGES
 from foreman.state import ChecksState, ReviewState, RunState
-from foreman.worker import CliWorker, run_worker_command
+from foreman.worker import CliWorker, assignment, run_worker_command
 from foreman.workspace import (
     LiveWorkspace,
     WorktreeInspectionFailed,
@@ -577,6 +577,16 @@ class ReviewPassesTest(unittest.TestCase):
             )
             self.assertIn(diff, instruction)
             self.assertNotIn("cat-file", instruction)
+            worker_prompt = assignment("review", state, instruction, None)
+            checks = json.loads(worker_prompt.split("Delivery state:\n")[1])["checks"]
+            self.assertEqual(checks["verified_head"], plan["target"]["headRefOid"])
+            self.assertEqual(checks["check_exit_code"], 0)
+            self.assertIn(
+                "When `checks.verified_head` matches the PR head and `checks.check_exit_code` is `0`, "
+                "Foreman already ran and passed the full repository check (`checks.check`) at this exact head. "
+                "Skip repeating that command.",
+                " ".join(worker_prompt.split()),
+            )
             base = json.loads(
                 instruction.split(BASE_GLOSSARY + "\n")[1].splitlines()[0]
             )

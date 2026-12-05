@@ -32,7 +32,7 @@ from foreman.stage_output import (
     parse_output,
 )
 from foreman.stages import STAGES, clean_slices
-from foreman.state import ReviewState, RunState, StartSettings
+from foreman.state import ChecksState, ReviewState, RunState, StartSettings
 from foreman.steps import StageRun, spec
 from foreman.worker import assignment
 from foreman.workspace import LiveWorkspace, RelatedCheckout
@@ -1504,11 +1504,19 @@ class LargePlanAdmissionTests(unittest.TestCase):
             PlanState(spec_history=history.model_dump()), single=False
         )
         index = {**plan_index(base), "keep_or_drop": "plans/current-state.md"}
-        table = "| Admission difference | Keep the existing route |\n" * 360
+        table = "## Keep-or-drop reconciliation\n\n| Admission difference | Keep the existing route |\n"
+        full_table = (
+            "# Current behavior\n\n"
+            + table
+            + "\n## Executable source inventory\n"
+            + "```text\n"
+            + "RAW-REGEX-PROBE\n" * 1300
+            + "```\n"
+        )
         workspace = Mock()
         workspace.tracked_file.side_effect = lambda _, path: {
             "plan.yaml": json.dumps(index).encode(),
-            index["keep_or_drop"]: table.encode(),
+            index["keep_or_drop"]: full_table.encode(),
         }.get(path, b"Pinned context")
         run = StageRun(workspace, Mock(), None, 3, Mock(), Mock())
         exact = f"approve {drawing} {base} {checked.revision}"
@@ -1521,7 +1529,11 @@ class LargePlanAdmissionTests(unittest.TestCase):
             )
 
         human_prompt = HumanPrompt.model_validate(interrupt.call_args.args[0])
-        self.assertIn(table, human_prompt.question)
+        self.assertIn(table.strip(), human_prompt.question)
+        self.assertIn(f"{drawing}:{index['keep_or_drop']}", human_prompt.question)
+        self.assertNotIn("Current behavior", human_prompt.question)
+        self.assertNotIn("RAW-REGEX-PROBE", human_prompt.question)
+        self.assertLess(len(human_prompt.question), 1000)
         self.assertIn(exact, human_prompt.question)
         worker_prompt = assignment(
             "spec_check",
@@ -1670,6 +1682,110 @@ class LargePlanGitTests(unittest.TestCase):
         )
         git(self.root, "switch", "--detach", base)
         return LargePlan(drawing, "index.yaml")
+
+    def spec_stage(self, base, slices, human_login):
+        selection = self.pin(base, slices)
+        forge = test_runner.FakeGitHub()
+        forge.body = f"large plan approved {selection.drawing} {selection.index}"
+        state = {
+            "run": RunState(
+                repo="a/b",
+                issue=8,
+                base_sha=base,
+                request=f"Build the plan\n\n{forge.body}",
+            ),
+            "plan": PlanState(triage="plan", issue_kind="parent"),
+            "review": ReviewState(),
+            "checks": ChecksState(),
+        }
+        run = StageRun(
+            self.workspace,
+            forge,
+            None,
+            3,
+            Mock(side_effect=AssertionError("paid call")),
+            Mock(),
+            start=StartSettings(
+                human_login=human_login, max_tokens=1, max_budget_usd="1"
+            ),
+        )
+        return spec.compile_stage(run), forge, state
+
+    def test_owner_preapproval_files_the_committed_candidate_without_paid_calls(self):
+        base = self.commit({"README.md": b"Base"})
+        save = {**WORKER_SLICE, "title": "Save"}
+        load = {
+            **WORKER_SLICE,
+            "title": "Load",
+            "files": ["load.py"],
+            "depends_on": ["Save"],
+        }
+        graph, forge, state = self.spec_stage(base, [load, save], "OCTOCAT")
+
+        result = graph.invoke(state)
+
+        self.assertNotIn("__interrupt__", result)
+        self.assertEqual(result["steps"][-1], "spec.file_children")
+        plan = result["plan"]
+        self.assertEqual([item["title"] for item in plan.slices], ["Save", "Load"])
+        self.assertEqual(
+            (plan.issue_kind, plan.work_kind, plan.slice), ("parent", "feature", None)
+        )
+        self.assertEqual(plan.batch_issues, [101, 102])
+        self.assertEqual(forge.blockers("a/b", 102)[0].number, 101)
+        self.assertEqual(SpecHistory.model_validate(plan.spec_history).rounds, [])
+        (approval,) = plan.human_qa
+        self.assertEqual(approval["candidate"], plan.spec_candidate["revision"])
+        self.assertIn("Owner pre-approval by octocat", approval["question"])
+        self.assertIn(approval["question"], forge.created[0][1])
+
+    def test_author_mismatch_still_drafts_checks_and_pauses_for_approval(self):
+        base = self.commit({"README.md": b"Base"})
+        slices = [WORKER_SLICE, {**WORKER_SLICE, "title": "Load", "files": ["load.py"]}]
+        graph, forge, state = self.spec_stage(base, slices, "different-owner")
+
+        def consult(_, name, current, *args, **kwargs):
+            plan = current["plan"]
+            if name == "spec":
+                return {
+                    "plan": plan.model_copy(
+                        update={"spec": "Build the plan", "slices": slices}
+                    )
+                }, ""
+            checked = SpecCandidate.from_record(plan.spec_candidate)
+            history = accept(SpecHistory(), output(), checked).history
+            return {
+                "plan": plan.model_copy(update={"spec_history": history.model_dump()})
+            }, ""
+
+        with patch.object(StageRun, "consult", side_effect=consult) as worker:
+            result = graph.invoke(state)
+
+        self.assertEqual(
+            [call.args[1] for call in worker.call_args_list], ["spec", "spec_check"]
+        )
+        (gate,) = result["__interrupt__"]
+        self.assertIn(
+            "Approve this drawing and base comparison?", gate.value["question"]
+        )
+        self.assertEqual(forge.created, [])
+
+    def test_owner_preapproval_rejects_invalid_committed_slices_before_filing(self):
+        base = self.commit({"README.md": b"Base"})
+        for slices, error in (
+            ([], "at least two feature slices"),
+            ([{"title": "Missing fields"}], "slices.yaml:"),
+            (
+                [WORKER_SLICE, {**WORKER_SLICE, "title": "Load"}],
+                "save.py is declared by both",
+            ),
+        ):
+            with self.subTest(error=error):
+                graph, forge, state = self.spec_stage(base, slices, "octocat")
+                result = graph.invoke(state)
+                self.assertEqual(result["halt"], "invalid_output")
+                self.assertIn(error, result["halt_detail"])
+                self.assertEqual(forge.created, [])
 
     def test_exact_base_needs_no_explicit_file_list(self):
         base = self.commit({"README.md": b"Base"})

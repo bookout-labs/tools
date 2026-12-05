@@ -1189,6 +1189,12 @@ class VerifyTest(unittest.TestCase):
                 "base_tests": {removed: result},
             },
         )
+        self.assertIn(
+            "When `checks.verified_head` matches the published head and `checks.check_exit_code` is `0`, "
+            "Foreman already ran and passed the full repository check (`checks.check`) at this exact head. "
+            "Skip repeating that command.",
+            " ".join(prompt.split()),
+        )
         for fact in (
             f"Published head verified by Foreman: {HEAD}",
             f"candidate base {'a' * 40}",
