@@ -5,6 +5,7 @@ A stdio MCP server the worker's CLI starts: `python -m foreman.exec_tool CONTAIN
 commands are the only ones it runs, as for a reviewer granted its diff command and the contract's check.
 """
 
+import os
 import sys
 from collections.abc import Sequence
 from concurrent.futures import Future
@@ -16,6 +17,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from foreman.container import ContainerHost, ContainerUnavailable, DockerHost, ended
 
 NAME = "exec"
+DEFAULT_IDLE_TIMEOUT = 180.0
 TOOL = {
     "name": NAME,
     "description": "Run one shell command in the run's attempt container, in the checkout, and return its output and how it ended.",
@@ -26,6 +28,16 @@ TOOL = {
         "additionalProperties": False,
     },
 }
+
+
+def idle_limit(seconds: float) -> float:
+    try:
+        configured = float(
+            os.environ.get("FOREMAN_EXEC_IDLE_TIMEOUT_SECONDS", DEFAULT_IDLE_TIMEOUT)
+        )
+    except ValueError:
+        configured = DEFAULT_IDLE_TIMEOUT
+    return min(configured if configured > 0 else DEFAULT_IDLE_TIMEOUT, seconds)
 
 
 def run(
@@ -48,6 +60,7 @@ def run(
             cwd=workdir,
             log=lines.append,
             timeout=seconds,
+            idle_timeout=idle_limit(seconds),
             cancel=cancel or Future(),
         )
     except ContainerUnavailable as exc:
