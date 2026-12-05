@@ -2381,7 +2381,7 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
             {("Example/Engine", 8)},
         )
         self.assertEqual(set(self.github.status), {("Example/Engine", 8)})
-        # The saved halt comment with the fixture's skill pin and #449's Watch line removed.
+        # The captured halt comment, with this run's skill pins and current report format.
         before = (
             Path(__file__).parent / "fixtures/status/halted-merged-unreviewed.md"
         ).read_text()
@@ -2390,6 +2390,10 @@ with patch("foreman.runner.load_config", return_value=replace(load_config(), pst
             .replace("<pin12>", self.pin.commit[:12])
             .replace("<pin>", self.pin.commit)
         )
+        for review_pass in ("a", "b", "c"):
+            expected = expected.replace(
+                "| review | inspect |", f"| review | inspect ({review_pass}) |", 1
+            )
         self.assertEqual(self.github.status["Example/Engine", 8], expected)
 
     def test_open_dependents_are_released_once_after_rejection_repair_and_matching_merge(
