@@ -158,6 +158,7 @@ from publication_fixture import (
     PROOF_SCRIPT,
     SLICE,
     SUBSCRIBED,
+    TEST_REPORT,
     VERIFY_SKILL_PATH,
     contract_text,
     proof_command,
@@ -4253,6 +4254,33 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         )
         skill = f"{VERIFY_SKILL_PATH} at the candidate's base {result['run'].base_sha}"
         self.assertTrue(any(skill in prompt for prompt in self.prompts))
+
+    def test_failing_base_check_reports_junit_cases_and_omitted_tap_failures(self):
+        workspace = FakeWorkspace(self.cwd)
+
+        def failing_check(command, seconds, log):
+            report = self.cwd / TEST_REPORT
+            report.parent.mkdir(exist_ok=True)
+            report.write_text(
+                '<testsuite name="accounts">'
+                '<testcase name="rejects expired credentials"><failure/></testcase>'
+                '<testcase name="accepts valid credentials"/>'
+                "</testsuite>"
+            )
+            log("ok 1 - setup\n" * 120)
+            log("not ok 2 - an account fixture failed\n")
+            log("ok 3 - unrelated suite\n" * 120 + "# fail 0\n")
+            return 1
+
+        with patch.object(workspace, "_run_prepared", side_effect=failing_check):
+            result = self.walk([{"triage": "plan"}], workspace=workspace)
+
+        self.assertEqual(result["stop"], "base_check_failed")
+        detail = result["halt_detail"]
+        self.assertIn("rejects expired credentials", detail)
+        self.assertIn("not ok 2 - an account fixture failed", detail)
+        self.assertIn("# fail 0", detail)
+        self.assertNotIn("accepts valid credentials", detail)
 
     def test_feature_children_share_one_parent_build_review_and_merge(self):
         self.github = FakeGitHub(["Ready"])
