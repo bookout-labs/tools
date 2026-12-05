@@ -4432,6 +4432,73 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
         workspace.base_files[replay] = b"# Pinned replay entry.\n"
         return workspace, {"spec": "Plan", "spec_gate": "ready", "slices": slices}
 
+    def test_preapproved_large_plan_keeps_its_admitted_id_through_implementation(self):
+        from foreman.stage_output import LARGE_PLAN_TRACE
+
+        workspace, _ = self.large_plan(
+            slices=[
+                {**BUILDER, "files": ["build.py"]},
+                {**CONSUMER, "files": ["consume.py"]},
+            ]
+        )
+        self.github.body = self.github.body.replace(
+            "large plan ", "large plan approved ", 1
+        )
+        presentation = RunPresentation()
+        criteria = ["#101 criterion 1", "#102 criterion 1", LARGE_PLAN_TRACE]
+        result = self.walk(
+            [
+                {"implementation": "Built the first slice."},
+                {"implementation": "Built the second slice."},
+                {
+                    "tested_head": HEAD,
+                    "criteria": [
+                        {
+                            "criterion": item,
+                            "observation": "Fixture completed.",
+                            "result": "passed",
+                            "evidence": "capture",
+                        }
+                        for item in criteria
+                    ],
+                },
+                APPROVE,
+            ],
+            workspace=workspace,
+            presentation=presentation,
+            usage=ONE_TOKEN,
+        )
+
+        steps = result["steps"]
+        draft = steps.index("spec.draft")
+        self.assertEqual(
+            steps[draft : draft + 5],
+            [
+                "spec.draft",
+                "spec.validate",
+                "spec.check",
+                "spec.file_children",
+                "implement.prepare",
+            ],
+        )
+        self.assertFalse(
+            {"triage", "spec", "spec_check"}
+            & {row["stage"] for row in result["attempts"]}
+        )
+        admitted = next(
+            update["review"]
+            for update in presentation.updates
+            if update.get("steps", [])[-1:] == ["triage.route"]
+        )
+        self.assertRegex(admitted.review_run_id, r"^[0-9a-f]{32}$")
+        self.assertEqual(result["review"].review_run_id, admitted.review_run_id)
+        self.assertTrue(result["work"].branch.endswith(admitted.review_run_id[:8]))
+        self.assertIn(f"merge {HEAD}", self.question)
+        self.github.answer(self.question, f"merge {HEAD}")
+        merged = self.walk([], workspace=workspace, wake=True)
+        self.assertEqual(merged["stop"], "merged", merged.get("halt_detail"))
+        self.assertEqual(merged["review"].review_run_id, admitted.review_run_id)
+
     def test_incomplete_replay_fixture_stops_spec_before_approval_or_filing(self):
         workspace, draft = self.large_plan(
             index_fields={

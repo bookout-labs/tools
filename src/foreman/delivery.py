@@ -23,6 +23,7 @@ from foreman.github import Forge, ProductionConfirmation
 from foreman.graphs import GRAPH_NAME as GRAPH_NAME
 from foreman.lane_workspace import LaneWorkspace
 from foreman.outcomes import Halt, halted
+from foreman.redaction import register_public_run_ids
 from foreman.report import Rewrite, no_rewrite
 from foreman.skill_rules import (
     PACKAGE_SKILLS,
@@ -564,6 +565,12 @@ def compile_delivery(
     )
 
 
+def initial_review_state() -> ReviewState:
+    run_id = uuid4().hex
+    register_public_run_ids((run_id,))
+    return ReviewState(review_run_id=run_id)
+
+
 def run_delivery(
     dispatcher: Handler,
     *,
@@ -615,7 +622,7 @@ def run_delivery(
         ],
         "plan": PlanState(issue_kind="parent" if slice is None else "slice"),
         "models_used": {},
-        "review": ReviewState(),
+        "review": initial_review_state(),
     }
     if slice is not None:
         state["plan"] = load_slice(slice, state["plan"])

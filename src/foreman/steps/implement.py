@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Callable
+from uuid import uuid4
 
 from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
@@ -19,7 +20,7 @@ from foreman.lanes import pinned_lanes
 from foreman.outcomes import Halt, stopped
 from foreman.proof import survived
 from foreman.publication import commit_message, publish_delivery
-from foreman.redaction import redact, register_public_shas
+from foreman.redaction import redact, register_public_run_ids, register_public_shas
 from foreman.review_round import history
 from foreman.slices import active, batch, only, through
 from foreman.stage_output import VerifyState
@@ -54,11 +55,8 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         ):
             stop["lane_build"] = build.model_copy(update={"wave": []})
         return stop
-    work, checks, target = (
-        state.get("work", worktrees.WorkState()),
-        state["checks"],
-        state["run"],
-    )
+    work = state.get("work", worktrees.WorkState())
+    checks, target = state["checks"], state["run"]
     if (failures := run.failed_checks(checks)) >= run.max_rounds:
         # A failed Verify criterion counted the round that reached the cap, and Implement owns it (:530, :541).
         failed = "; ".join(
@@ -72,11 +70,19 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         )
     workspace = run.workspace
     large = bool(batch(state))
+    review_update: DeliveryUpdate = {}
+    if not (run_id := state["review"].review_run_id):
+        run_id = uuid4().hex
+        register_public_run_ids((run_id,))
+        review_update["review"] = state["review"].model_copy(
+            update={"review_run_id": run_id}
+        )
+        state = {**state, **review_update}
     try:
         if work.attempt_head and not (
             work.head_sha and work.published_head == work.head_sha
         ):
-            return run.reconcile_attempt(state)
+            return {**run.reconcile_attempt(state), **review_update}
         if (
             work.base_merge is not None
             and not work.base_merge.head
@@ -101,8 +107,6 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:60].rstrip("-")
             or "change"
         )
-        run_id = state["review"].review_run_id
-        assert run_id
         branch = work.branch or f"{target.issue or '<issue>'}-{slug}-{run_id[:8]}"
         published = work.published_head if large else None
         pinned = published or target.base_sha
@@ -143,11 +147,10 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                         Halt.env_unavailable,
                         f"Could not validate the pinned replay inputs: {exc}",
                     )
-                return lane_integration.prepare_integration(state, run, plan)
-            return {
-                "work": parent,
-                **prepare_wave(state, run, plan, lane_steps(run, plan, branch)),
-            }
+                integration = lane_integration.prepare_integration(state, run, plan)
+                return {**integration, **review_update}
+            wave = prepare_wave(state, run, plan, lane_steps(run, plan, branch))
+            return {"work": parent, **wave, **review_update}
         if work.repair_head:
             workspace.refresh(branch, work.repair_head)
         workspace.prepare_container(base=target.base_sha, log=run.check_log)
@@ -191,7 +194,7 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             update: DeliveryUpdate = {"work": attempt, "checks": checks.for_attempt()}
             if large:
                 update["builder_session"] = None
-            return update
+            return {**update, **review_update}
         # Merge confirmed a conflict with the base, so Foreman merges the base head into the owned branch without committing.
         # A run keeps the contract it was admitted with, and the check runs at the base head before the merge starts, so
         # either stop leaves nothing half-merged.
@@ -231,12 +234,12 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return stopped(Halt.git_failed, str(exc))
     if unmerged:
         # The builder resolves the named files, with GitHub's conflict as its repair evidence.
-        return {"work": attempt, "checks": checks.for_attempt()}
+        return {"work": attempt, "checks": checks.for_attempt(), **review_update}
     # Git merged every file, so no builder is called. Edit checks the merged tree, and a failing check is a failed check.
     cleared = checks.for_attempt().model_copy(
         update={"verify": "", "failure_output": "", "check_exit_code": None}
     )
-    return {"work": attempt, "checks": cleared}
+    return {"work": attempt, "checks": cleared, **review_update}
 
 
 def tests(

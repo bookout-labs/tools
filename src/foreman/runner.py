@@ -32,6 +32,7 @@ from foreman.delivery import (
     LiveRun,
     compile_delivery,
     halted,
+    initial_review_state,
     read_delivery_state,
     shape,
 )
@@ -2002,7 +2003,7 @@ def run_live_delivery(
                 "pstack_pin": pin.model_dump(),
                 "matt_skills_pin": matt.model_dump(),
                 "plan": PlanState(),
-                "review": ReviewState(),
+                "review": initial_review_state(),
             }
             try:
                 invoke(initial)
