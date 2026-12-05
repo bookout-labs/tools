@@ -26,8 +26,14 @@ from foreman.budget import total_spend, work_tokens
 from foreman.cli import run_exit_code
 from foreman.config import ModelSpec, load_config
 from foreman.delivery import DEFAULT_TOKEN_CAP, LiveRun
-from foreman.dispatch import DispatchRun, DispatchState, InvalidOutput, reconcile
-from foreman.dry_run import SCRIPTED_USAGE, ScriptHandler
+from foreman.dispatch import (
+    DISPATCH,
+    DispatchRun,
+    DispatchState,
+    InvalidOutput,
+    reconcile,
+)
+from foreman.dry_run import SCRIPTED_USAGE, DryRun, ScriptHandler
 from foreman.runner import issue_lock, run_live_delivery
 from foreman.stage_output import (
     DispatchPlan,
@@ -38,6 +44,8 @@ from foreman.stage_output import (
 )
 from foreman.state import (
     CheckpointVersionError,
+    ChecksState,
+    ReviewState,
     RunState,
     StartSettings,
     checkpoint_serializer,
@@ -50,7 +58,7 @@ from foreman.worker import (
     assignment,
     run_worker_command,
 )
-from foreman.workspace import LiveWorkspace, WorkspaceError, WorktreeState
+from foreman.workspace import LiveWorkspace, WorkspaceError, WorkState, WorktreeState
 from publication_fixture import TOTALS, PublicationFixture, resume_id
 from test_adapters import (
     STARTED,
@@ -360,6 +368,114 @@ class CodexQuotaResumeTests(PublicationFixture):
         self.assertEqual(launches[len(fallbacks) + 1][::3], (sol.name, saved))
         self.assertEqual(commands[0][:3], ["codex", "exec", "resume"])
         self.assertEqual(commands[0][-2], session)
+
+
+class InterruptedFallbackTests(unittest.TestCase):
+    def test_dispatch_charges_interruptions_once_and_checks_before_falling_back(self):
+        for case, expected, halt in (
+            ("recover", ["failed", "ran"], None),
+            ("exhausted", ["failed", "failed"], "worker_unavailable"),
+            ("budget", ["failed"], "budget_exceeded"),
+            ("malformed", ["failed"], "invalid_output"),
+            ("moved", ["failed"], "dirty_worktree"),
+            ("tests_moved", ["failed"], "dirty_worktree"),
+            ("replay", ["failed", "ran"], None),
+        ):
+            with self.subTest(case=case):
+                self.assert_dispatch(case, expected, halt)
+
+    def assert_dispatch(self, case, expected, halt):
+        with closing(sqlite3.connect(":memory:")) as conn:
+            journal = AttemptJournal(conn)
+            workspace = DryRun(branch="build", head="a" * 40)
+            usage = Usage(
+                input_tokens=4,
+                output_tokens=1,
+                cache_read_input_tokens=0,
+                cache_creation_input_tokens=0,
+                total_cost_usd=0.01,
+            )
+            failure = Outcome(
+                "failed",
+                usage=usage,
+                detail="Malformed JSON mentioning interrupted"
+                if case == "malformed"
+                else "interrupted",
+            )
+            plan = DispatchPlan(
+                models=["gpt-first", "claude-second"],
+                instruction="Run the stage.",
+                methods=[],
+                target=None,
+                scope=None,
+            ).record()
+            calls = []
+
+            def handler(stage, model, state, instruction):
+                calls.append(model.name)
+                if case in {"moved", "tests_moved"}:
+                    workspace.head = "b" * 40
+                return (
+                    failure
+                    if model.name == "gpt-first" or case == "exhausted"
+                    else Outcome("ran", {"accepted": True}, usage=usage)
+                )
+
+            run = DispatchRun(
+                handler,
+                workspace,
+                journal,
+                "",
+                case == "moved",
+                lambda: plan,
+                lambda *_: None,
+                StartSettings(
+                    human_login="owner",
+                    max_tokens=5 if case == "budget" else 20,
+                    max_budget_usd="1",
+                ),
+            )
+            inputs = {
+                "caller": {
+                    "run": RunState(repo="Example/Engine", issue=42),
+                    "plan": PlanState(),
+                    "checks": ChecksState(),
+                    "review": ReviewState(),
+                    "work": WorkState(
+                        branch=workspace.branch, attempt_head=workspace.head
+                    ),
+                },
+                "stage": {"moved": "implement", "tests_moved": "implement_tests"}.get(
+                    case, "verify"
+                ),
+            }
+            if case == "replay":
+                identity = "a" * 64
+                journal.reserve(identity)
+                journal.send(identity)
+                journal.finish(identity, WorkerResult(failure, ""))
+                inputs.update(
+                    plan=plan,
+                    reservation=Reservation(
+                        id=identity,
+                        model="gpt-first",
+                        work_allowance=20,
+                        dollar_allowance="1",
+                        fingerprint="",
+                    ),
+                )
+
+            result = DISPATCH.invoke(inputs, context=run)
+            attempts = result["attempts"]
+            models = plan["models"][: len(expected)]
+            self.assertEqual(calls, models[1:] if case == "replay" else models)
+            self.assertEqual([a["outcome"] for a in attempts], expected)
+            self.assertEqual(len({a["attempt_id"] for a in attempts}), len(expected))
+            self.assertEqual(work_tokens(attempts), 5 * len(expected))
+            self.assertEqual(total_spend(attempts), Decimal("0.01") * len(expected))
+            self.assertEqual(result.get("halt"), halt)
+            if case == "exhausted":
+                self.assertIn("interrupted", result["detail"])
 
 
 class DispatchRecoveryTests(unittest.TestCase):
@@ -1453,7 +1569,7 @@ class BuilderSessionTests(PublicationFixture):
                 self.reset_fixture()
                 failed, builds = [], []
 
-                def inspect(run, tree=None, *, failed=failed):
+                def inspect(run, tree=None, *, stage="", failed=failed):
                     if (
                         run.edits
                         and not failed
@@ -1461,7 +1577,7 @@ class BuilderSessionTests(PublicationFixture):
                     ):
                         failed.append(True)
                         raise WorkspaceError("The index is locked.")
-                    return original(run, tree)
+                    return original(run, tree, stage=stage)
 
                 def edit(model, state, instruction, *, builds=builds):
                     builds.append(model.name)

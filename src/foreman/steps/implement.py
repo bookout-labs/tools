@@ -10,10 +10,11 @@ from foreman import lane_integration
 from foreman import proof as check_proof
 from foreman import workspace as worktrees
 from foreman.check_output import CheckOutput, ReportUnreadable
+from foreman.contract import check_red
 from foreman.dispatch import DISPATCH, DispatchResult
 from foreman.github import ForgeError
 from foreman.lane_wave import prepare_wave, run_wave
-from foreman.lane_workspace import LaneProof, slice_edit_problem
+from foreman.lane_workspace import LaneProof, LaneWorkspace, slice_edit_problem
 from foreman.lanes import pinned_lanes
 from foreman.outcomes import Halt, stopped
 from foreman.proof import survived
@@ -258,6 +259,7 @@ def tests(
     checks = update.get("checks", prior)
     output = CheckOutput(run.check_log)
     checked = None
+    command = checks.check
     try:
         work = work.model_copy(
             update={"owned": run.dispatch("implement", state, "").fingerprint()}
@@ -281,7 +283,16 @@ def tests(
         evidence = weakness
         if not weakness:
             try:
-                checked = workspace.check(base=state["run"].base_sha, log=output)
+                red_check, checked = check_red(
+                    workspace, base=state["run"].base_sha, log=output
+                )
+                command = red_check or command
+                visible = lane.prior.declarations if lane else None
+                if red_check is not None and visible is not None:
+                    report = checked.report()
+                    visible = {
+                        test: label for test, label in visible.items() if test in report
+                    }
                 evidence = check_proof.red_proof(
                     workspace,
                     state,
@@ -290,7 +301,7 @@ def tests(
                     run.dispatch("implement", state, "").journal,
                     child=child,
                     log=run.check_log,
-                    visible=lane.prior.declarations if lane else None,
+                    visible=visible,
                 )
             except ReportUnreadable as exc:
                 evidence = str(exc)
@@ -315,7 +326,7 @@ def tests(
     if child:
         checks = prior
     ran = (
-        f"\n\nCheck {checks.check!r} {worktrees.ended(checked.exit)} with the tests.\n\n{output.text}"
+        f"\n\nCheck {command!r} {worktrees.ended(checked.exit)} with the tests.\n\n{output.text}"
         if checked
         else ""
     )
@@ -495,6 +506,10 @@ def edit(
                         declarations,
                         lane.prior.declarations if lane else None,
                     )
+                    if not weakness and isinstance(workspace, LaneWorkspace):
+                        workspace.record_checked_tree(
+                            work.attempt_head, tree, evidence.report()
+                        )
                     if (
                         not weakness
                         and not lane

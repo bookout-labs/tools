@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from typing_extensions import override
 
+from foreman.check_output import TestReport
 from foreman.github import reread_git
 from foreman.outcomes import Halt, stopped
 from foreman.proof import batch_tests, weakened_paths
@@ -162,6 +163,14 @@ class LaneWorkspace(LiveWorkspace):
             containers=parent.containers,
         )
         self.skill_mounts = parent.skill_mounts
+        self._checked_tree: tuple[str, str, TestReport] | None = None
+        self._checked_reports: dict[str, TestReport] = {}
+
+    def record_checked_tree(self, parent: str, tree: str, report: TestReport) -> None:
+        self._checked_tree = parent, tree, report
+
+    def checked_report(self, head: str) -> TestReport | None:
+        return self._checked_reports.get(head)
 
     def _registered(self) -> bool:
         listed = self._git(
@@ -312,6 +321,8 @@ class LaneWorkspace(LiveWorkspace):
                     self.root, "HEAD differs from the expected slice commit.", ()
                 )
             )
+        if self._checked_tree and self._checked_tree[:2] == (parent, tree):
+            self._checked_reports[observed.head] = self._checked_tree[2]
         return observed.head
 
     def publish_slice(
