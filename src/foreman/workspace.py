@@ -80,6 +80,7 @@ from foreman.review_context import ReviewContext, ReviewSide
 
 if TYPE_CHECKING:
     from foreman.github import GitRead
+    from foreman.stage_output import HumanAnswer, PlanState, SpecCandidate, StoredSlice
 
 FULL_SHA = re.compile(r"[0-9a-fA-F]{40}")
 VERIFY_SKILL_MOUNT = "verify-skill"
@@ -352,21 +353,24 @@ class LargePlanIndex(TypedDict):
 class LargePlan:
     drawing: str
     index: str
+    preapproved: bool = False
 
     @classmethod
     def from_body(cls, body: str) -> Self | None:
         fields = body.partition("\n")[0].split()
         if fields[:2] != ["large", "plan"]:
             return None
+        preapproved = fields[2:3] == ["approved"]
+        fields = fields[3:] if preapproved else fields[2:]
         if (
-            len(fields) != 4
-            or commit_sha(fields[2]) is None
-            or repository_parts(fields[3]) is None
+            len(fields) != 2
+            or commit_sha(fields[0]) is None
+            or repository_parts(fields[1]) is None
         ):
             raise InvalidOutput(
-                "Use large plan <full commit SHA> <plan index path> on the issue body's first line."
+                "Use large plan [approved] <full commit SHA> <plan index path> on the issue body's first line."
             )
-        return cls(fields[2].lower(), fields[3])
+        return cls(fields[0].lower(), fields[1], preapproved)
 
     @classmethod
     def from_request(cls, request: str) -> Self | None:
@@ -375,6 +379,125 @@ class LargePlan:
     def read(self, workspace: "Workspace", base: str) -> LargePlanIndex:
         index, _ = self._read(workspace, base)
         return index
+
+    @staticmethod
+    def approval_revision(candidate: str) -> str:
+        from foreman.stage_output import spec_digest
+
+        return spec_digest(["large plan preapproval", candidate])
+
+    @classmethod
+    def owner_approved(cls, plan: "PlanState") -> bool:
+        if plan.spec_candidate is None:
+            return False
+        candidate = plan.spec_candidate["revision"]
+        revision = cls.approval_revision(candidate)
+        return any(
+            qa["stage"] == "spec_check"
+            and qa.get("candidate") == candidate
+            and qa.get("revision") == revision
+            for qa in plan.human_qa
+        )
+
+    def record_approval(self, candidate: "SpecCandidate", owner: str) -> "HumanAnswer":
+        from foreman.redaction import register_public_digests, register_public_shas
+
+        target = candidate.target
+        assert target is not None
+        base, digest = target["base"], candidate.revision
+        register_public_shas((self.drawing, base))
+        register_public_digests((digest,))
+        return {
+            "stage": "spec_check",
+            "question": f"Owner pre-approval by {owner} on issue #{target['issue']} for `{self.drawing}:{self.index}` at base `{base}`.",
+            "answer": f"approve {self.drawing} {base} {digest}",
+            "revision": self.approval_revision(digest),
+            "candidate": digest,
+        }
+
+    def check_replay(
+        self,
+        workspace: "Workspace",
+        index: LargePlanIndex,
+        base: str,
+        verify_skill: str,
+    ) -> None:
+        from foreman.replay_rig import read_replay_pins
+
+        if len(index.get("lanes", [])) > 1:
+            read_replay_pins(
+                workspace,
+                base,
+                self.drawing,
+                verify_skill,
+                index["fixture"],
+                index["starting_state"],
+            )
+
+    def read_slices(
+        self, workspace: "Workspace", index: LargePlanIndex, *, disjoint: bool = False
+    ) -> list["StoredSlice"]:
+        from foreman.stage_output import StoredSlice
+
+        path = index["slices"]
+        contents = workspace.tracked_file(self.drawing, path)
+        if contents is None:
+            raise InvalidOutput(
+                f"Correct slices in {self.index}: {path} must be a tracked file at {self.drawing}."
+            )
+        try:
+            slices = TypeAdapter(list[StoredSlice]).validate_python(
+                yaml.safe_load(contents)
+            )
+        except (UnicodeError, yaml.YAMLError, ValidationError) as exc:
+            raise InvalidOutput(f"{path}: {exc}") from exc
+        if len(index.get("lanes", [])) > 1 and (
+            missing := [
+                item.title for item in slices if "files" not in item.model_fields_set
+            ]
+        ):
+            raise InvalidOutput("Declare exact files for " + ", ".join(missing) + ".")
+        if disjoint:
+            owners: dict[str, str] = {}
+            for item in slices:
+                for path in item.files:
+                    owner = owners.setdefault(path, item.title)
+                    if owner != item.title:
+                        raise InvalidOutput(
+                            f"{path} is declared by both {owner} and {item.title}."
+                        )
+        return slices
+
+    def approval_question(
+        self, workspace: "Workspace", index: LargePlanIndex, expected: str
+    ) -> str:
+        contents = workspace.tracked_file(self.drawing, index["keep_or_drop"])
+        assert contents is not None
+        text = re.split(
+            r"^ {0,3}(?:`{3,}|~{3,}|#{1,6}[ \t]+(?:probes\b|negative controls\b|(?:executable )?source inventory\b))",
+            contents.decode(),
+            maxsplit=1,
+            flags=re.MULTILINE | re.IGNORECASE,
+        )[0]
+        if heading := re.search(
+            r"^ {0,3}(#{1,6})[ \t]+keep[- ]or[- ]drop\b",
+            text,
+            re.MULTILINE | re.IGNORECASE,
+        ):
+            following = re.split(
+                rf"^ {{0,3}}#{{1,{len(heading[1])}}}[ \t]+",
+                text[heading.end() :],
+                maxsplit=1,
+                flags=re.MULTILINE,
+            )[0]
+            text = text[heading.start() : heading.end()] + following
+        summary = text.strip()
+        return (
+            "Approve this drawing and base comparison?\n\n"
+            + (f"{summary}\n\n" if 0 < len(summary) <= 12_000 else "")
+            + f"Full keep-or-drop file at `{self.drawing}:{index['keep_or_drop']}`.\n\n"
+            f"Reply with `{expected}` or `cancel`."
+        )
 
     def _read(
         self, workspace: "Workspace", base: str

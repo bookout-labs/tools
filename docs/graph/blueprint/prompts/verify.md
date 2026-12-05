@@ -7,6 +7,10 @@ checkout. Follow the verify skill from the read-only copy Foreman supplies. Open
 that copy. Use the published checkout for files outside the skill directory. Build and start the app
 with test values and test accounts, then drive each acceptance criterion through the real user path.
 Use the named proof when it can run.
+When `checks.verified_head` matches the published head and `checks.check_exit_code` is `0`,
+Foreman already ran and passed the full repository check (`checks.check`) at this exact head.
+Skip repeating that command. Use the named proofs, drive the live behavior, and follow Foreman's
+instructions for the pinned synthetic replay when the plan calls for one.
 Use Foreman's facts for the skill's Git checks of the head and changed paths. Leave the skill's Git check of
 checkout cleanliness to Foreman. To verify a file-content criterion, read its exact bytes from
 the checkout. A contract criterion calls the related repository's real service started from its

@@ -4,11 +4,9 @@ from collections.abc import Callable
 from functools import partial
 from typing import TypeVar
 
-import yaml
 from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import interrupt
-from pydantic import TypeAdapter, ValidationError
 
 from foreman.config import family
 from foreman.contracts import InvalidOutput
@@ -30,7 +28,7 @@ from foreman.github import (
 from foreman.github_http import observe_write
 from foreman.lanes import resolve_lanes
 from foreman.outcomes import Halt, stopped
-from foreman.replay_rig import read_replay_pins
+from foreman.redaction import register_public_shas
 from foreman.spec_check import SpecHistory
 from foreman.stage_output import (
     Assumption,
@@ -78,14 +76,18 @@ def draft(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     ):
         return {}
     target = state["run"].target()
-    if selection := LargePlan.from_request(state["run"].request):
-        try:
+    try:
+        if selection := LargePlan.from_request(state["run"].request):
             run.workspace.fetch_commit(selection.drawing)
-            selection.read(run.workspace, target["base"])
-        except InvalidOutput as exc:
-            return stopped(Halt.invalid_output, str(exc))
-        except WorkspaceError as exc:
-            return stopped(Halt.git_failed, str(exc))
+            index = selection.read(run.workspace, target["base"])
+            if selection.preapproved and (start := run.start):
+                issue = run.forge.load_issue(target["repo"], target["issue"])
+                if issue["author"].casefold() == start.human_login.casefold():
+                    return validate(state, run, preapproval=(index, issue["author"]))
+    except InvalidOutput as exc:
+        return stopped(Halt.invalid_output, str(exc))
+    except (ForgeError, WorkspaceError) as exc:
+        return stopped(Halt.git_failed, str(exc))
 
     def bound(current: DeliveryState) -> list[object]:
         plan = current["plan"]
@@ -95,11 +97,16 @@ def draft(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     return update
 
 
-def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
-    if (stop := human_stop(state, run)).get("stop"):
+def validate(
+    state: DeliveryState,
+    run: StageRun,
+    *,
+    preapproval: tuple[LargePlanIndex, str] | None = None,
+) -> DeliveryUpdate:
+    if not preapproval and (stop := human_stop(state, run)).get("stop"):
         return stop
     plan = state["plan"]
-    if plan.spec_candidate is not None or plan.spec_rejection:
+    if not preapproval and (plan.spec_candidate is not None or plan.spec_rejection):
         return {}
     target = state["run"].target()
     repo, base = target["repo"], target["base"]
@@ -107,25 +114,31 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     verify_skill = state.get("checks", ChecksState()).verify_skill
     supplied = plan.slice is not None and not plan.spec_gate
     pending = [plan.slice] if supplied and plan.slice is not None else plan.slices
-    # A supplied slice carries its parent plan's assumptions, which are checked as a draft's are.
-    assumptions = [
-        Assumption.model_validate(item)
-        for item in (
-            pending[0].get("assumptions", []) if supplied else plan.assumptions
-        )
-    ]
-    if any(
-        (scope := item.get("repository")) and scope.lower() != repo for item in pending
-    ):
-        return stopped(
-            Halt.invalid_output,
-            "foreign_repository: slice scope differs from the admitted repository.",
-        )
-
     index: LargePlanIndex | None = None
     try:
-        items = [parse_output(StoredSlice, item) for item in pending]
         selection = LargePlan.from_request(state["run"].request)
+        if preapproval:
+            assert selection is not None
+            index, _ = preapproval
+            items = selection.read_slices(run.workspace, index, disjoint=True)
+            assumptions: list[Assumption] = []
+            for item in items:
+                for assumption in item.assumptions:
+                    if assumption not in assumptions:
+                        assumptions.append(assumption)
+        else:
+            items = [parse_output(StoredSlice, item) for item in pending]
+            assumptions = [
+                Assumption.model_validate(record)
+                for record in (
+                    pending[0].get("assumptions", []) if supplied else plan.assumptions
+                )
+            ]
+        if any(item.repository and item.repository.lower() != repo for item in items):
+            return stopped(
+                Halt.invalid_output,
+                "foreign_repository: slice scope differs from the admitted repository.",
+            )
         if selection and (
             len(items) < 2 or any(item.kind != "feature" for item in items)
         ):
@@ -136,24 +149,15 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         check_proofs(items, plan.work_kind)
         check_assumptions(items, assumptions, state.get("related", []))
         if selection:
-            index = selection.read(run.workspace, base)
-            if len(index.get("lanes", [])) > 1:
-                read_replay_pins(
-                    run.workspace,
-                    base,
-                    selection.drawing,
-                    verify_skill,
-                    index["fixture"],
-                    index["starting_state"],
-                )
+            index = index if index is not None else selection.read(run.workspace, base)
+            selection.check_replay(run.workspace, index, base, verify_skill)
         if supplied and plan.issue_kind == "slice":
-            # A filed slice's files are checked in the pinned tree, and it keeps its stored record. Admit owns its blockers.
             check_files(items, run.workspace, base, verify_skill)
             slices = pending
         else:
             slices = clean_slices(items, run.workspace, base, verify_skill)
     except InvalidSlicePlan as exc:
-        if (
+        if preapproval or (
             index is not None
             and len(index.get("lanes", [])) > 1
             and exc.reason["kind"] == "file_path"
@@ -172,33 +176,26 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     except WorkspaceError as exc:
         return stopped(Halt.git_failed, str(exc))
     if selection and index is not None:
-        assignments = index.get("lanes", [])
         try:
-            indexed = run.workspace.tracked_file(selection.drawing, index["slices"])
-            assert indexed is not None
-            pinned = TypeAdapter(list[StoredSlice]).validate_python(
-                yaml.safe_load(indexed)
-            )
-            if len(assignments) > 1 and (
-                missing := [
-                    item.title
-                    for item in pinned
-                    if "files" not in item.model_fields_set
-                ]
-            ):
-                raise InvalidOutput(
-                    "Declare exact files for " + ", ".join(missing) + "."
+            expected = (
+                slices
+                if preapproval
+                else clean_slices(
+                    selection.read_slices(run.workspace, index),
+                    run.workspace,
+                    base,
+                    verify_skill,
                 )
-            expected = clean_slices(pinned, run.workspace, base, verify_skill)
+            )
             resolve_lanes(index, expected, run.workspace, base, verify_skill)
-        except (InvalidOutput, UnicodeError, yaml.YAMLError, ValidationError) as exc:
+        except InvalidOutput as exc:
             return stopped(
                 Halt.invalid_output,
                 f"Correct the slices in the pinned plan index: {exc}",
             )
         except WorkspaceError as exc:
             return stopped(Halt.git_failed, str(exc))
-        if rejection := pinned_slice_rejection(expected, slices):
+        if not preapproval and (rejection := pinned_slice_rejection(expected, slices)):
             return reject_candidate(
                 plan,
                 spec_digest([target, plan.spec, pending]),
@@ -207,11 +204,11 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                 rejection,
                 spec_rejections_at_start=spec_rejections_at_start,
             )
-        if len(assignments) == 1:
+        if (assignments := index.get("lanes")) and len(assignments) == 1:
             by_title = {item["title"]: item for item in slices}
             slices = [by_title[title] for title in assignments[0].slices]
     stage = "triage" if supplied else "spec"
-    model = state.get("models_used", {}).get(stage)
+    model = None if preapproval else state.get("models_used", {}).get(stage)
     provenance = pending[0].get("provenance") if supplied else None
     author = (
         SpecAuthor.model_validate(provenance["author"])
@@ -223,7 +220,7 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         )
     )
     kind: WorkKind = plan.work_kind or "feature"
-    spec = plan.spec + (selection.instructions() if selection else "")
+    spec = state["run"].request.partition("\n")[0] if preapproval else plan.spec
     candidate = SpecCandidate(
         slices=[
             CandidateSlice.model_validate(
@@ -236,12 +233,12 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             for item in slices
         ],
         assumptions=assumptions,
-        spec=spec,
+        spec=spec + (selection.instructions() if selection else ""),
         work_kind=kind,
         author=author,
         target=target,
     )
-    if candidate.revision in plan.rejected_revisions:
+    if not preapproval and candidate.revision in plan.rejected_revisions:
         return reject_candidate(
             plan,
             candidate.revision,
@@ -249,22 +246,25 @@ def validate(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             run.max_rounds,
             spec_rejections_at_start=spec_rejections_at_start,
         )
-    # One candidate slice is built by this run, whether the issue carried it or spec drafted it. More are filed as children.
     single = len(slices) == 1
     planning = candidate.update(
         plan if single else plan.model_copy(update={"slice": None}), single=single
     )
-    # An answer to the draft's question is scoped to the candidate that draft produced.
     answers: list[HumanAnswer] = [
         {**qa, "candidate": candidate.revision}
         if qa["stage"] == "spec" and "candidate" not in qa
         else qa
         for qa in plan.human_qa
     ]
+    if preapproval:
+        assert selection is not None
+        answers.append(selection.record_approval(candidate, preapproval[1]))
     return {
         "plan": planning.model_copy(
             update={
                 "spec_gate": "ready",
+                "issue_kind": "parent" if preapproval else plan.issue_kind,
+                "spec_rejection": None,
                 "assumptions": [item.record() for item in assumptions],
                 "human_qa": answers,
             }
@@ -282,6 +282,8 @@ def check(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             Halt.invalid_output,
             "The checker verdict does not clear the current repository-bound plan.",
         )
+    if LargePlan.owner_approved(plan):
+        return {}
     update: DeliveryUpdate = {}
 
     def settle(current: DeliveryState, answer: str) -> DeliveryUpdate:
@@ -317,17 +319,15 @@ def check(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     if selection := LargePlan.from_request(target.request):
         digest = candidate["revision"]
         base = target.base_sha
+        expected = f"approve {selection.drawing} {base} {digest}"
         try:
             index = selection.read(run.workspace, base)
-            table = run.workspace.tracked_file(selection.drawing, index["keep_or_drop"])
-            assert table is not None
-            dispositions = table.decode()
+            question = selection.approval_question(run.workspace, index, expected)
         except (InvalidOutput, UnicodeError) as exc:
             return {**update, **stopped(Halt.invalid_output, str(exc))}
         except WorkspaceError as exc:
             return {**update, **stopped(Halt.git_failed, str(exc))}
-        expected = f"approve {selection.drawing} {base} {digest}"
-        question = f"Approve this drawing and base comparison?\n\n{dispositions}\n\nReply with `{expected}` or `cancel`."
+        register_public_shas((selection.drawing, base))
         review = update.get("review", state["review"])
         revision = spec_digest(
             [
@@ -563,7 +563,7 @@ def compile_stage(
         if stop := ended(state):
             return stop
         plan = state["plan"]
-        if not SpecHistory.cleared(plan):
+        if not (LargePlan.owner_approved(plan) or SpecHistory.cleared(plan)):
             return "changes"
         return "validated_single" if plan.slice is not None else "validated_parent"
 
