@@ -176,7 +176,7 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
                 return stopped(
                     Halt.base_check_failed,
                     f"Check {checks.check!r} {worktrees.ended(result)} at the pinned base "
-                    f"{target.base_sha}.\n\n{output.text}",
+                    f"{target.base_sha}.\n\n{output.failure(checked)}",
                 )
             checks = checks.model_copy(update={"base_tests": checked.report()})
         attempt = worktrees.WorkState(
@@ -210,7 +210,7 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             return stopped(
                 Halt.base_check_failed,
                 f"Check {checks.check!r} {worktrees.ended(result)} at the base head {head}. "
-                f"Nothing was merged.\n\n{output.text}",
+                f"Nothing was merged.\n\n{output.failure(checked)}",
             )
         checks = checks.model_copy(
             update={"merged_base": head, "base_tests": checked.report()}
@@ -329,7 +329,8 @@ def tests(
     if child:
         checks = prior
     ran = (
-        f"\n\nCheck {command!r} {worktrees.ended(checked.exit)} with the tests.\n\n{output.text}"
+        f"\n\nCheck {command!r} {worktrees.ended(checked.exit)} with the tests.\n\n"
+        f"{output.failure(checked)}"
         if checked
         else ""
     )
@@ -477,7 +478,7 @@ def edit(
         if not weakness and checks.verify == "pass" and checks.checked_tree == tree:
             return finish({})
         output = CheckOutput(run.check_log)
-        result, exit_code, stable = None, None, True
+        evidence, result, exit_code, stable = None, None, None, True
         if not weakness:
             # A check command owns nothing in the checkout, so the attempt keeps the branch and head the check ran on.
             checked = workspace.inspect()
@@ -540,10 +541,11 @@ def edit(
         )
         return finish({})
     # A check ended at its limit is a failed check, and Workspace removed the container it ran in.
+    diagnostics = output.failure(evidence) if evidence else output.text
     failure = weakness or (
-        f"Check {checks.check!r} {worktrees.ended(result)}, so Foreman ended it.\n\n{output.text}"
+        f"Check {checks.check!r} {worktrees.ended(result)}, so Foreman ended it.\n\n{diagnostics}"
         if isinstance(result, worktrees.TimedOut)
-        else output.text
+        else diagnostics
         if exit_code
         else "The check passed but changed the candidate tree. Make the check leave the tree unchanged."
     )

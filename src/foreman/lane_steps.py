@@ -118,7 +118,8 @@ def lane_steps(run: StageRun, plan: LanePlan, branch: str) -> LaneSteps:
                             update={
                                 "halt": LaneHalt(
                                     code=Halt.base_check_failed,
-                                    detail=f"The check {ended(evidence.exit)} at attempt parent {parent}.\n\n{output.text}",
+                                    detail=f"The check {ended(evidence.exit)} at attempt parent {parent}.\n\n"
+                                    f"{output.failure(evidence)}",
                                 )
                             }
                         )

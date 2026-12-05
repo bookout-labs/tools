@@ -27,6 +27,13 @@ _PUBLIC_DIGEST = re.compile(r"[0-9a-f]{64}")
 _PUBLIC_RUN_IDS: set[str] = set()
 _PUBLIC_RUN_ID = re.compile(r"[0-9a-f]{32}")
 _JWT_SIGNATURE_CHARS = frozenset(ascii_letters + digits + "-_+/=")
+_GITHUB_TOKEN = re.compile(r"\b(?:ghs_\d+_[A-Za-z0-9_.-]+|gh[pousr]_[A-Za-z0-9]+)")
+_GITHUB_PERMALINK = re.compile(
+    r"""(?<![^\s(<"'`\[])https://github\.com"""
+    r"(?P<path>/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/"
+    r"(?:blob|tree|commit|commits|compare|pull|issues)/[A-Za-z0-9_./~+-]+)"
+    r"""(?:#[A-Za-z0-9_.~-]+)?(?=$|[\s)>"'`\]])"""
+)
 
 
 @dataclass(frozen=True)
@@ -155,9 +162,7 @@ def _matches(
         while start != -1:
             yield _Match(start, start + len(value), "Test Value", 0)
             start = text.find(value, start + len(value))
-    for match in re.finditer(
-        r"\b(?:ghs_\d+_[A-Za-z0-9_.-]+|gh[pousr]_[A-Za-z0-9]+)", text
-    ):
+    for match in _GITHUB_TOKEN.finditer(text):
         yield _Match(*match.span(), "GitHub Token", 0)
     for match in re.finditer(
         r"(?i)authorization\s*:\s*(?:bearer|basic)\s+[^\s\"']+", text
@@ -166,6 +171,11 @@ def _matches(
     offset = 0
     for raw_line in text.splitlines(keepends=True):
         line = raw_line.rstrip("\r\n")
+        paths = [
+            match.span("path")
+            for match in _GITHUB_PERMALINK.finditer(line)
+            if not _GITHUB_TOKEN.search(match.group())
+        ]
         for plugin in plugins:
             priority = 0
             if isinstance(plugin, KeywordDetector):
@@ -182,6 +192,18 @@ def _matches(
                         or value in _PUBLIC_DIGESTS
                     ) and value not in _TEST_VALUES:
                         continue
+                    if _PUBLIC_SHA.fullmatch(value) and any(
+                        path_start <= start and stop <= path_end
+                        for path_start, path_end in paths
+                    ):
+                        continue
+                elif plugin.secret_type == "Base64 High Entropy String" and any(
+                    # The detector can start at the literal "com" before the path.
+                    (start == path_start - 3 or path_start <= start)
+                    and path_start < stop <= path_end
+                    for path_start, path_end in paths
+                ):
+                    continue
                 first, end = offset + start, offset + stop
                 if isinstance(plugin, PrivateKeyDetector):
                     first, end = _private_key_span(text, first, line[start:stop])

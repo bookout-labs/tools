@@ -19,6 +19,18 @@ _ESCAPE = re.compile(
     r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]*[@-~])"
 )
 _MARKER = "[... output omitted ...]\n"
+_FAILURE = re.compile(
+    r"^[ \t]*(?:not ok |(?:--- )?FAIL(?:ED)?\b|[✖×]|AssertionError\b|"
+    r"(?:[\w.]+)?Error:|Traceback\b|panic:|(?:\S+[:)][ \t]+)?error TS\d+\b)"
+)
+_OUTPUT_BYTES, _OUTPUT_LINES = 8191, 127
+_HEAD_BYTES, _HEAD_LINES = 2048, 32
+_EXCERPT_LINES, _EXCERPT_LINE_BYTES = 8, 192
+_TAIL_BYTES, _TAIL_LINES = _OUTPUT_BYTES - _HEAD_BYTES, _OUTPUT_LINES - _HEAD_LINES
+_OMITTED_TAIL_BYTES = (
+    _TAIL_BYTES - len(_MARKER) - 1 - _EXCERPT_LINES * (_EXCERPT_LINE_BYTES + 1)
+)
+_OMITTED_TAIL_LINES = _TAIL_LINES - 1 - _EXCERPT_LINES
 
 
 def _window(text: str, size: int, lines: int, *, tail: bool = False) -> str:
@@ -36,6 +48,7 @@ class CheckOutput:
     def __init__(self, log: CheckLog | None = None):
         self.log = log
         self.head = self.tail = ""
+        self.failures: list[str] = []
         self.omitted: bool = False
         self.key_block = PrivateKeyBlock()
         self.values = tuple(
@@ -53,6 +66,11 @@ class CheckOutput:
             )
         )
 
+    def _redact(self, line: str) -> str:
+        for value in self.values:
+            line = line.replace(value, "[redacted:Credential]")
+        return redact(line)
+
     def __call__(self, output: str) -> None:
         if self.log:
             self.log(output)
@@ -60,18 +78,33 @@ class CheckOutput:
         output = re.sub(r"\r\n|[\r\v\f\x1c-\x1e\x85\u2028\u2029]", "\n", output)
         output = output.encode("utf-8", errors="replace").decode("utf-8")
         for line in output.splitlines(keepends=True):
-            line = self.key_block(line)
-            for value in self.values:
-                line = line.replace(value, "[redacted:Credential]")
-            clean = redact(line)
+            clean = self._redact(self.key_block(line))
             rest = clean
             if not self.tail and not self.omitted:
                 combined = self.head + clean
-                self.head = _window(combined, 2048, 32)
+                self.head = _window(combined, _HEAD_BYTES, _HEAD_LINES)
                 rest = combined[len(self.head) :]
             pending = self.tail + rest
-            self.tail = _window(pending, 6144, 96, tail=True)
-            self.omitted = self.omitted or self.tail != pending
+            if not self.omitted:
+                self.tail = _window(pending, _TAIL_BYTES, _TAIL_LINES, tail=True)
+                if self.tail == pending:
+                    continue
+                self.omitted = True
+            self.tail = _window(
+                pending, _OMITTED_TAIL_BYTES, _OMITTED_TAIL_LINES, tail=True
+            )
+            cut = len(pending) - len(self.tail)
+            if cut and pending[cut - 1] != "\n":
+                # Inspect a whole evicted line before a byte cut can erase its prefix.
+                _, _, complete = self.tail.partition("\n")
+                if complete:
+                    self.tail = complete
+                cut = len(pending) - len(complete)
+            for evicted in pending[:cut].splitlines():
+                if len(self.failures) == _EXCERPT_LINES:
+                    break
+                if _FAILURE.match(evicted):
+                    self.failures.append(_window(evicted, _EXCERPT_LINE_BYTES, 1))
 
     @property
     def text(self) -> str:
@@ -79,12 +112,26 @@ class CheckOutput:
             return "[no check output]"
         if not self.omitted:
             return self.head + self.tail
-        head = _window(
-            self.head,
-            8191 - len((self.tail + _MARKER).encode("utf-8")),
-            127 - len(self.tail.splitlines()),
-        )
-        return head.rstrip("\n") + "\n" + _MARKER + self.tail
+        separator = "\n" if self.head and not self.head.endswith("\n") else ""
+        excerpts = "".join(line + "\n" for line in self.failures)
+        return self.head + separator + _MARKER + excerpts + self.tail
+
+    def failure(self, evidence: "CheckEvidence") -> str:
+        failures: list[str] = []
+        if evidence.exit and isinstance(evidence.tests, dict):
+            for test, counts in evidence.tests.items():
+                if counts["failed"] <= 0:
+                    continue
+                if len(failures) == _EXCERPT_LINES:
+                    failures.append("  ... more failing tests")
+                    break
+                name = self._redact(" ".join(_ESCAPE.sub("", test).splitlines()))
+                excerpt = _window(name, _EXCERPT_LINE_BYTES, 1, tail=True)
+                prefix = "…" if excerpt != name else ""
+                failures.append(f"- {prefix}{excerpt}")
+        if failures:
+            return "Failing JUnit tests:\n" + "\n".join(failures) + "\n\n" + self.text
+        return self.text
 
 
 TestResult = Literal["passed", "failed", "skipped"]

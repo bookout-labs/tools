@@ -1,6 +1,10 @@
 from unittest.mock import patch
 
-from foreman.check_output import CheckOutput
+from foreman.check_output import (
+    CheckEvidence,
+    CheckOutput,
+    ReportUnreadable,
+)
 from foreman.redaction import redact
 from tests import unittest
 
@@ -39,8 +43,8 @@ class CheckOutputTest(unittest.TestCase):
                         len((output.head + output.tail).encode()), 8192
                     )
                 text = output.text
-                self.assertLessEqual(len(text.encode()), 8192)
-                self.assertLessEqual(len(text.splitlines()), 128)
+                self.assertLessEqual(len(text.encode()), 8191)
+                self.assertLessEqual(len(text.splitlines()), 127)
                 self.assertEqual(logged, chunks)
                 self.assertNotIn("\x1b", text)
                 self.assertNotIn("\r", text)
@@ -50,6 +54,48 @@ class CheckOutputTest(unittest.TestCase):
         self.assertTrue(output.text.startswith("start\n"))
         self.assertTrue(output.text.endswith("end\n"))
         self.assertIn("output omitted", output.text)
+
+    def test_omitted_middle_preserves_redacted_failures_within_output_cap(self):
+        token = "ghp_" + "a" * 36
+        failures = [
+            f"not ok 1 - permission denied for {token}",
+            "FAIL test/accounts.test.ts",
+            "FAILED tests/test_accounts.py::test_permission",
+            "✖ tenant lookup",
+            "    AssertionError: wrong role",
+            "src/accounts.ts(1,2): error TS2322: incompatible role",
+            "Error: bad account",
+            "Traceback (most recent call last):",
+        ]
+        for passing in ("ok 2 - passing\n", "ok 2 - passing " + "α " * 200 + "\n"):
+            with self.subTest(line_bytes=len(passing.encode())):
+                output = CheckOutput()
+                output("check started\n" + passing * 110)
+                output("warning: report mentions Error: elsewhere\n")
+                output("\n".join(failures) + "\n")
+                output(passing * 110 + "# pass 110\n# fail 0\n")
+
+                self.assertTrue(output.text.startswith("check started\n"))
+                self.assertIn("[... output omitted ...]", output.text)
+                self.assertTrue(output.text.endswith("# pass 110\n# fail 0\n"))
+                for failure in failures:
+                    self.assertIn(
+                        failure.replace(token, "[redacted:GitHub Token]"), output.text
+                    )
+                self.assertNotIn(token, output.text)
+                self.assertNotIn("warning: report mentions", output.text)
+                self.assertLessEqual(len(output.text.encode()), 8191)
+                self.assertLessEqual(len(output.text.splitlines()), 127)
+
+    def test_byte_window_keeps_the_failure_when_it_evicts_part_of_a_line(self):
+        output = CheckOutput()
+        output("ok 1 - setup\n" * 32)
+        failure = "not ok 2 - role is missing\n"
+        output(failure)
+        output("ok 3 - " + "x" * 6111 + "\n")
+        output("ok 4 - unrelated\n" * 120)
+        self.assertIn(failure, output.text)
+        self.assertTrue(output.text.endswith("ok 4 - unrelated\n"))
 
     def test_full_redaction_precedes_clipping(self):
         secrets = [
@@ -82,6 +128,43 @@ class CheckOutputTest(unittest.TestCase):
         for secret in secrets:
             self.assertNotIn(secret, output.text)
         self.assertIn("redacted", output.text)
+
+    def test_failing_junit_summary_is_bounded_and_redacted(self):
+        token = "ghp_" + "a" * 36
+        nested_path = "accounts/" * 40 + "account.ts"
+        cases = {
+            f'["{nested_path}", ["accounts"], "AccountTest", "rejects expired credentials {token}"]': {
+                "passed": 1,
+                "failed": 1,
+                "skipped": 0,
+            },
+            "accepts valid credentials": {"passed": 1, "failed": 0, "skipped": 0},
+            **{
+                f"failed case {index}: " + "α" * 1000: {
+                    "passed": 0,
+                    "failed": 1,
+                    "skipped": 0,
+                }
+                for index in range(30)
+            },
+        }
+        output = CheckOutput()
+        output("Only the passing sub-suite reported to stdout.\n")
+        formatted = output.failure(CheckEvidence(1, cases, []))
+        summary, diagnostics = formatted.split("\n\n", 1)
+        self.assertIn("rejects expired credentials [redacted:GitHub Token]", summary)
+        self.assertIn("more failing tests", summary)
+        self.assertLessEqual(len(summary.encode()), 2048)
+        self.assertNotIn(token, summary)
+        self.assertNotIn("accepts valid credentials", summary)
+        self.assertNotIn("failed case 29", summary)
+        self.assertEqual(diagnostics, output.text)
+        for evidence in (
+            CheckEvidence(0, cases, []),
+            CheckEvidence(1, {}, []),
+            CheckEvidence(1, ReportUnreadable("no report"), []),
+        ):
+            self.assertEqual(output.failure(evidence), output.text)
 
     def test_private_key_framing_preserves_diagnostics(self):
         for block in (

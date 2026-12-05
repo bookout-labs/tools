@@ -105,7 +105,8 @@ def integration_checks(
             evidence = candidate.check(base=base, log=output)
             if evidence.exit or candidate.tree(None) != tree:
                 raise ReportUnreadable(
-                    f"Repository check {ended(evidence.exit)} or changed the combined tree.\n\n{output.text}"
+                    f"Repository check {ended(evidence.exit)} or changed the combined tree.\n\n"
+                    f"{output.failure(evidence)}"
                 )
             checks = state["checks"].model_copy(
                 update={

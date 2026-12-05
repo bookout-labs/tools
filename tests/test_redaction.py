@@ -72,6 +72,55 @@ SYNTHETIC_CASES = {
 
 
 class RedactionTest(unittest.TestCase):
+    def test_github_permalinks_survive_entropy_redaction(self):
+        sha = "026d3808650e38b4dd32cf068b552b6f68dd163d"
+        for path in (
+            f"blob/{sha}/engine/marketing/routes.ts#L6-L9",
+            f"tree/{sha}/engine/marketing",
+            f"commit/{sha}",
+            f"commits/{sha}/engine/marketing/routes.ts",
+            f"compare/main...{sha}",
+            "pull/42/files",
+            "issues/42#issuecomment-42",
+        ):
+            permalink = f"[Neighboring route](https://github.com/Acme/App/{path})"
+            with self.subTest(path=path):
+                self.assertEqual(redact(permalink), permalink)
+
+    @patch("foreman.redaction._TEST_VALUES", new_callable=set)
+    def test_github_permalinks_still_redact_secrets(self, _test_values):
+        root = "https://github.com/Acme/App/blob"
+        base64 = "AbCdEfGhIjKlMnOpQrStUvWxYz01234567"
+        register_test_values(["registeredcanary"])
+        cases = (
+            (
+                f"{root}/{SYNTHETIC_SHA}/file.ts?token={base64}",
+                base64,
+                "Base64 High Entropy String",
+            ),
+            (
+                f"{root}/{SYNTHETIC_SHA}/file.ts?token={SYNTHETIC_HEX}",
+                SYNTHETIC_HEX,
+                "Hex High Entropy String",
+            ),
+            (
+                "https://user:synthetic-pass@github.com/Acme/App/pull/42",
+                "synthetic-pass",
+                "Basic Auth Credentials",
+            ),
+            (f"{root}/{SYNTHETIC_GITHUB}/file.ts", SYNTHETIC_GITHUB, "GitHub Token"),
+            (f"{root}/ghs_123_synthetic/file.ts", "ghs_123_synthetic", "GitHub Token"),
+            (f"{root}/{SYNTHETIC_JWT}/file.ts", SYNTHETIC_JWT, "JSON Web Token"),
+            (f"{root}/main/registeredcanary.ts", "registeredcanary", "Test Value"),
+            (base64, base64, "Base64 High Entropy String"),
+            (SYNTHETIC_HEX, SYNTHETIC_HEX, "Hex High Entropy String"),
+        )
+        for value, secret, kind in cases:
+            with self.subTest(kind=kind, value=value):
+                clean = redact(value)
+                self.assertIn(f"[redacted:{kind}]", clean)
+                self.assertNotIn(secret, clean)
+
     @patch("foreman.redaction._PUBLIC_DIGESTS", new_callable=set)
     @patch("foreman.redaction._TEST_VALUES", new_callable=set)
     def test_only_registered_lowercase_replay_seals_escape_hex_entropy(

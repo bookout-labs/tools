@@ -22,6 +22,7 @@ import test_lane_workspace
 from foreman.accept import Accepted
 from foreman.adapters import Outcome
 from foreman.budget import budget_stop, reservation_with_known_charges
+from foreman.check_output import CheckEvidence
 from foreman.config import load_config
 from foreman.delivery import LiveRun, compile_delivery
 from foreman.dispatch import DispatchRun
@@ -896,6 +897,38 @@ class WaveTest(TestCase):
 
 
 class GitWaveTest(TestCase):
+    def test_lane_base_check_halt_reports_junit_and_omitted_failure(self):
+        test_lane_workspace.LaneWorkspaceTest.setUp(self)
+        (alpha, *_) = PLAN.lanes
+        plan = LanePlan((alpha,), PLAN.integration)
+        branch = test_lane_workspace.PARENT_BRANCH
+        workspace = LaneWorkspace(self.parent, branch, alpha.id)
+        lane = StageRun(workspace, DryRun(), None, 3, Mock(), Mock())
+        run = replace(lane, workspace=self.parent, for_lane=lambda *_: lane)
+        initial = state_for(plan, base=self.base)
+        state = {
+            **initial,
+            "run": initial["run"].model_copy(update={"request": "Build"}),
+            "lane_build": LaneBuild(cursors={alpha.id: LaneCursor()}),
+        }
+
+        def fail(*, base, log):
+            log("ok 1 - setup\n" * 120)
+            log("FAIL accounts.test.ts\n")
+            log("ok 2 - unrelated suite\n" * 120 + "# fail 0\n")
+            cases = {
+                "rejects expired credentials": {"passed": 0, "failed": 1, "skipped": 0}
+            }
+            return CheckEvidence(1, cases, [])
+
+        steps = lane_steps(run, plan, branch)
+        with patch.object(workspace, "check", side_effect=fail):
+            cursor = steps.prepare(alpha, state, LaneCursor())()
+        self.assertEqual(cursor.halt.code, Halt.base_check_failed)
+        self.assertIn("rejects expired credentials", cursor.halt.detail)
+        self.assertIn("FAIL accounts.test.ts", cursor.halt.detail)
+        self.assertTrue(cursor.halt.detail.endswith("# fail 0\n"))
+
     def test_dependent_prepare_reuses_the_exact_published_green_report(self):
         test_lane_workspace.LaneWorkspaceTest.setUp(self)
         upstream, downstream = PLAN.lanes[:2]
