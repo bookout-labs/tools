@@ -1092,6 +1092,55 @@ class IntegrationTest(TestCase):
         }
         return state, tips, commits
 
+    def test_integration_commit_preserves_run_id_on_commit_and_resume(self):
+        from foreman.lane_integration import commit_integration, prepare_integration
+        from foreman.publication import commit_message
+
+        state, tips, _ = self.finished_lanes()
+        run_id = "1e57260db6ba4305be79f844587a23ff"
+        state["review"] = ReviewState(review_run_id=run_id)
+        run = StageRun(self.parent, DryRun(), None, 3, Mock(), Mock())
+        checked = prepare_integration(state, run, self.plan)
+        self.assertNotIn("halt", checked, checked)
+        state = applied(state, checked)
+        parents = (self.base, *tips.values())
+        message = f"{commit_message(state, GPT)}\nForeman-Integration: {run_id}"
+        head = self.base
+
+        with patch("foreman.lane_integration.pinned_lanes", return_value=self.plan):
+            for resume in (False, True):
+                with (
+                    self.subTest(resume=resume),
+                    patch("foreman.redaction._PUBLIC_RUN_IDS", new=set()),
+                ):
+                    result = commit_integration(state, run)
+                    observed = self.parent.inspect().head
+                    if resume:
+                        self.assertEqual(observed, head)
+                    else:
+                        self.assertNotEqual(observed, head)
+                    head = observed
+                    self.assertNotIn("halt", result, result)
+                    self.assertEqual(result["work"].head_sha, head)
+                    self.assertEqual(
+                        self.git("show", "-s", "--format=%B", head), message
+                    )
+                    self.assertTrue(self.parent.committed(parents, message))
+
+    def test_unstable_commit_tree_redacts_message_before_writing_git(self):
+        parents = (self.base,)
+        secret = "3eaf4d20b6719c85d8710cefa64592bd"
+        message = f"Commit checked tree\n\nFixture {secret}"
+        head = self.parent.commit_tree(
+            self.parent.tree(self.base), parents, message, stable=False
+        )
+        self.assertEqual(
+            self.git("show", "-s", "--format=%B", head),
+            "Commit checked tree\n\nFixture [redacted:Hex High Entropy String]",
+        )
+        self.parent.fast_forward(head)
+        self.assertTrue(self.parent.committed(parents, message))
+
     def test_exact_prerequisites_and_combined_tree(self):
         from foreman.lane_integration import prepare_integration
 

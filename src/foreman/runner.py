@@ -59,7 +59,7 @@ from foreman.outcomes import (
     ready_step,
 )
 from foreman.readiness import Escape, MergeState, MergeWait, Observation
-from foreman.redaction import register_public_shas
+from foreman.redaction import register_public_run_ids, register_public_shas
 from foreman.release import release
 from foreman.report import Running, run_report
 from foreman.scorers import Ask, score_run
@@ -1090,6 +1090,7 @@ def _with_run_report(
 
 
 def _register_run_shas(state: DeliveryState | DeliveryResult) -> None:
+    register_public_run_ids((state["review"].review_run_id,))
     work, merge = state.get("work", WorkState()), state.get("merge", MergeState())
     register_public_shas(
         (

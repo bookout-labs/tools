@@ -12,6 +12,7 @@ from foreman.outcomes import Halt, stopped
 from foreman.pr_explanation import combine_implementations
 from foreman.proof import digest, weakened
 from foreman.publication import commit_message
+from foreman.redaction import register_public_run_ids
 from foreman.stage_output import ImplementOutput
 from foreman.state import ChecksState, DeliveryState, DeliveryUpdate
 from foreman.workspace import ImplementationRejected, LiveWorkspace, Workspace, ended
@@ -167,6 +168,8 @@ def prepare_integration(
 
 def commit_integration(state: DeliveryState, run: "StageRun") -> DeliveryUpdate:
     assert "work" in state and "lane_build" in state
+    review = state["review"]
+    register_public_run_ids((review.review_run_id,))
     work, checks, workspace = state["work"], state["checks"], run.workspace
     assert isinstance(workspace, LiveWorkspace)
     plan = pinned_lanes(workspace, state)
@@ -196,8 +199,7 @@ def commit_integration(state: DeliveryState, run: "StageRun") -> DeliveryUpdate:
             "Publication needs an accepted lane builder model.",
         )
     message = (
-        commit_message(state, model)
-        + f"\nForeman-Integration: {state['review'].review_run_id}"
+        commit_message(state, model) + f"\nForeman-Integration: {review.review_run_id}"
     )
     observed = workspace.inspect()
     if not observed.clean or observed.branch != work.branch:
