@@ -3,7 +3,7 @@
 import json
 import re
 import shlex
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -107,7 +107,7 @@ def _escape_prose_text(text: str) -> str:
     )
 
 
-def _format_prose(block: str) -> str:
+def _format_prose(block: str, transform: Callable[[str], str]) -> str:
     out: list[str] = []
     for index, part in enumerate(_BLANK_LINE.split(block)):
         if index % 2:
@@ -134,31 +134,37 @@ def _format_prose(block: str) -> str:
             if close == -1:
                 pos = opened.end()
                 continue
-            out.extend((_escape_prose_text(part[cursor:pos]), part[pos:close]))
+            out.extend((transform(part[cursor:pos]), part[pos:close]))
             cursor = pos = close
-        out.append(_escape_prose_text(part[cursor:]))
+        out.append(transform(part[cursor:]))
     return "".join(out)
 
 
-def prose(text: str, *, allow_shas: Iterable[str] = ()) -> str:
-    # Closing references and the managed markers belong to Foreman.
-    redacted = redact(text.strip(), allow_shas=allow_shas).replace("\r\n", "\n")
-    if not redacted:
-        return ""
+def _rewrite_prose(text: str, transform: Callable[[str], str]) -> str:
     output: list[str] = []
     prose_lines: list[str] = []
     fences = _FenceTracker()
-    for line in redacted.split("\n"):
+    for line in text.split("\n"):
         if fences.consume(line):
             if prose_lines:
-                output.append(_format_prose("\n".join(prose_lines)))
+                output.append(_format_prose("\n".join(prose_lines), transform))
                 prose_lines.clear()
             output.append(line)
         else:
             prose_lines.append(line)
     if prose_lines:
-        output.append(_format_prose("\n".join(prose_lines)))
-    return "\n".join(output).replace(START, _ESCAPED_START).replace(END, _ESCAPED_END)
+        output.append(_format_prose("\n".join(prose_lines), transform))
+    return "\n".join(output)
+
+
+def prose(text: str, *, allow_shas: Iterable[str] = ()) -> str:
+    # Closing references and the managed markers belong to Foreman.
+    redacted = redact(text.strip(), allow_shas=allow_shas).replace("\r\n", "\n")
+    return (
+        _rewrite_prose(redacted, _escape_prose_text)
+        .replace(START, _ESCAPED_START)
+        .replace(END, _ESCAPED_END)
+    )
 
 
 def _implementation_sections(text: str) -> dict[str, str]:
@@ -181,13 +187,38 @@ def _implementation_sections(text: str) -> dict[str, str]:
     return parsed
 
 
+_CLOSES_ISSUE = re.compile(
+    r"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)"
+    r"(?=:?\s+(?:(?:[\w.-]+/[\w.-]+)?#|https://github\.com/[\w.-]+/[\w.-]+/issues/)\d+\b)",
+    re.IGNORECASE,
+)
+
+
+def _neutralize_closures(text: str) -> str:
+    def address(match: re.Match[str]) -> str:
+        verb = match.group()
+        replacement = {"s": "addresses", "d": "addressed"}.get(
+            verb[-1].lower(), "address"
+        )
+        return replacement.capitalize() if verb[0].isupper() else replacement
+
+    return _CLOSES_ISSUE.sub(address, text)
+
+
 def combine_implementations(texts: Iterable[str]) -> str:
     sections = [_implementation_sections(text) for text in texts]
     combined: list[str] = []
-    for heading in HEADINGS:
-        paragraphs = [section[heading] for section in sections if section.get(heading)]
-        if paragraphs:
-            combined.extend((f"### {heading}", *paragraphs))
+    for heading in HEADINGS[:-1]:
+        reports = [
+            f"#### Slice report {number}\n\n{_rewrite_prose(section[heading], _neutralize_closures)}"
+            for number, section in enumerate(sections, 1)
+            if section.get(heading)
+        ]
+        if reports:
+            combined.append(f"### {heading}")
+            if heading == HEADINGS[2]:
+                combined.append("These results describe individual slice revisions.")
+            combined.extend(reports)
     return "\n\n".join(combined)
 
 

@@ -116,13 +116,18 @@ docs/graph/blueprint/prompts/implement_tests.md:
       by test or contract,
 
       following the repository''s test conventions. Write only test and fixture files.
-      Leave source,
 
-      `.foreman/`, the pinned verify skill directory and `.github/workflows/` untouched.
-      A contract criterion tests
+      For a large plan, create or edit only files in the slice''s declared `files:`
+      list.
 
-      against the related repository''s real service, started as the contract says,
-      or its recorded
+      Inline fixtures and helpers in a declared test file if their separate paths
+      are unlisted.
+
+      Leave source, `.foreman/`, the pinned verify skill directory and `.github/workflows/`
+      untouched.
+
+      A contract criterion tests against the related repository''s real service, started
+      as the contract says, or its recorded
 
       contract at the pinned commit, never a mock of that boundary. Each test must
       fail at the base for

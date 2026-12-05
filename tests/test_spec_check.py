@@ -32,7 +32,7 @@ from foreman.stage_output import (
     parse_output,
 )
 from foreman.stages import STAGES, clean_slices
-from foreman.state import RunState, StartSettings
+from foreman.state import ReviewState, RunState, StartSettings
 from foreman.steps import StageRun, spec
 from foreman.worker import assignment
 from foreman.workspace import LiveWorkspace, RelatedCheckout
@@ -1486,6 +1486,59 @@ class SpecCheckTests(unittest.TestCase):
 
 
 class LargePlanAdmissionTests(unittest.TestCase):
+    def test_keep_or_drop_table_is_shown_once_and_the_approval_stays_in_worker_context(
+        self,
+    ):
+        from foreman.stage_output import HumanPrompt
+
+        drawing, base = "a" * 40, "b" * 40
+        target = RunState(
+            repo="a/b",
+            issue=8,
+            request=f"Build the plan\n\nlarge plan {drawing} plan.yaml",
+            base_sha=base,
+        )
+        checked = candidate(target=target.target())
+        history = accept(SpecHistory(), output(), checked).history
+        plan = checked.update(
+            PlanState(spec_history=history.model_dump()), single=False
+        )
+        index = {**plan_index(base), "keep_or_drop": "plans/current-state.md"}
+        table = "| Admission difference | Keep the existing route |\n" * 360
+        workspace = Mock()
+        workspace.tracked_file.side_effect = lambda _, path: {
+            "plan.yaml": json.dumps(index).encode(),
+            index["keep_or_drop"]: table.encode(),
+        }.get(path, b"Pinned context")
+        run = StageRun(workspace, Mock(), None, 3, Mock(), Mock())
+        exact = f"approve {drawing} {base} {checked.revision}"
+
+        with patch.object(
+            spec, "interrupt", return_value={"answer": exact}
+        ) as interrupt:
+            approved = spec.check(
+                {"run": target, "plan": plan, "review": ReviewState()}, run
+            )
+
+        human_prompt = HumanPrompt.model_validate(interrupt.call_args.args[0])
+        self.assertIn(table, human_prompt.question)
+        self.assertIn(exact, human_prompt.question)
+        worker_prompt = assignment(
+            "spec_check",
+            {"run": target, "plan": approved["plan"]},
+            "Check the plan.",
+            None,
+        )
+        (answer,) = json.loads(worker_prompt.split("Delivery state:\n")[1])[
+            "human_answers"
+        ]
+        self.assertNotIn("Admission difference", worker_prompt)
+        for reference in (drawing, base, checked.revision, index["keep_or_drop"]):
+            self.assertIn(reference, answer["question"])
+        self.assertEqual(answer["answer"], exact)
+        self.assertEqual(answer["candidate"], checked.revision)
+        self.assertEqual(answer["revision"], human_prompt.revision)
+
     def test_selection_and_index_are_read_at_the_pinned_drawing(self):
         from foreman.workspace import LargePlan
 

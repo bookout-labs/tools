@@ -91,7 +91,9 @@ class PullRequestExplanationTest(unittest.TestCase):
             )
             source = f"{WHY}\n\n{block}\n\n{indent}See #42.\n\n{PROOF}\n\n{EXAMPLES}\n\n{REVERSE}\n\nRevert this PR."
             with self.subTest(opening=opening, result="sections"):
-                self.assertEqual(combine_implementations((source,)), source)
+                self.assertIn(
+                    f"{block}\n\n{indent}See #42.", combine_implementations((source,))
+                )
             with self.subTest(opening=opening, result="PR body"):
                 body = replace_section("Closes #8", self.render(source))
                 self.assertIn(
@@ -123,8 +125,40 @@ class PullRequestExplanationTest(unittest.TestCase):
         )
         self.assertEqual(
             proof_in(self.render(combined)),
-            f"{EXAMPLES}\n\nSuccess: `items list` printed all rows.",
+            "These results describe individual slice revisions.\n\n"
+            f"#### Slice report 1\n\n{EXAMPLES}\n\n"
+            "#### Slice report 2\n\nSuccess: `items list` printed all rows.",
         )
+
+    def test_combined_parent_body_scopes_slice_claims_to_their_reports(self):
+        combined = combine_implementations(
+            (
+                f"{WHY}\n\nCloses #101. The list shows archived items.\n\n"
+                f"{WHERE}\n\nThe listing workflow changed.\n\n"
+                f"{PROOF}\n\n{EXAMPLES}\n\n`pytest` passed 8 tests.\n\n"
+                f"{REVERSE}\n\nRevert just the list commit.",
+                f"{WHY}\n\nThe new filter fixes #102.\n\n"
+                f"{WHERE}\n\nResolves #102 in the filtering workflow.\n\n"
+                f"{PROOF}\n\n`pytest` passed 12 tests.\n\n"
+                "`items find 'Closes #102'` printed one match.\n\n"
+                "```text\nCloses #102\n```\n\n"
+                f"{REVERSE}\n\nLeave the list commit and revert the filter commit.",
+            )
+        )
+        body = replace_section("Closes #8", self.render(combined))
+        self.assertTrue(body.startswith("Closes #8\n\n"))
+        self.assertIn("#### Slice report 1\n\nAddresses &#35;101.", body)
+        self.assertIn("#### Slice report 2\n\nThe new filter addresses &#35;102.", body)
+        self.assertIn("#### Slice report 2\n\nAddresses &#35;102 in", body)
+        self.assertIn(
+            f"#### Slice report 1\n\n{EXAMPLES}\n\n`pytest` passed 8 tests.", body
+        )
+        self.assertIn("#### Slice report 2\n\n`pytest` passed 12 tests.", body)
+        self.assertIn("`items find 'Closes #102'` printed one match.", body)
+        self.assertIn("```text\nCloses #102\n```", body)
+        self.assertNotIn("revert the filter commit", body)
+        self.assertNotIn("Revert just the list commit", body)
+        self.assertIn("After merge, request a revert of this pull request.", body)
 
     def test_published_proof_preserves_safe_anchors_and_redacts_credentials(self):
         anchor = "[setup](https://example.com/docs/Foo_(bar)#1-setup)"
