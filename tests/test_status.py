@@ -87,6 +87,7 @@ class StatusNotificationTest(unittest.TestCase):
             Status(DONE_LABEL, "The pull request merged."),
             Status(DOING_LABEL, "Waiting for a ruling.", [prompt.reply]),
             Status(DOING_LABEL, f"Waiting for a ruling.\n{prompt.reply}"),
+            Status(None, f"Waiting for a ruling.\n{prompt.reply}", ["Option: café"]),
         )
         for status in cases:
             with self.subTest(status=status), TemporaryDirectory() as directory:
