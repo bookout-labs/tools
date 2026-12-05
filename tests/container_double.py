@@ -49,12 +49,15 @@ class HostContainers:
         cwd: Path,
         log: CheckLog | None,
         timeout: float,
+        idle_timeout: float | None = None,
         cancel: Future[None] | None = None,
     ) -> int | TimedOut:
         self.ran.append(Ran(name, cwd, command, timeout))
         if name not in self.live:
             return 1
         if command in self.hangs and self.hang_in(cwd):
+            if idle_timeout is not None and idle_timeout < timeout:
+                return TimedOut(idle_timeout, idle=True)
             return TimedOut(timeout)
         env = {**os.environ, **self.specs[name].secrets}
         with subprocess.Popen(

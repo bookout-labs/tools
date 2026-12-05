@@ -945,7 +945,7 @@ class PermissionsTest(unittest.TestCase):
         stopped = Event()
         replies = Queue()
 
-        def run(name, command, *, cwd, log, timeout, cancel):
+        def run(name, command, *, cwd, log, timeout, cancel, idle_timeout=None):
             if command == "slow":
                 cancel.add_done_callback(lambda _: stopped.set())
                 started.set()

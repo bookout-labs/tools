@@ -3,17 +3,23 @@
 Workspace owns the run's container. This module is the container host it drives, the docker CLI on the Foreman host.
 """
 
+import codecs
 import csv
 import io
+import locale
 import os
 import subprocess
+import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from pathlib import Path
+from time import monotonic
 from typing import Protocol
 from uuid import uuid4
+
+from foreman.process_group import stop_group
 
 CheckLog = Callable[[str], None]
 # The contract's setup field: a container has thirty minutes to be ready, from the start of the image pull to the end of the
@@ -38,15 +44,16 @@ class TimedOut:
     """A command Foreman ended at its limit. It is never an exit code."""
 
     seconds: float
+    idle: bool = False
 
 
 def ended(result: int | TimedOut) -> str:
     """How a command ended, for its evidence."""
-    return (
-        f"did not end within {result.seconds:.0f} seconds"
-        if isinstance(result, TimedOut)
-        else f"exited with {result}"
-    )
+    if not isinstance(result, TimedOut):
+        return f"exited with {result}"
+    if result.idle:
+        return f"produced no output for {result.seconds:g} seconds and was stopped"
+    return f"did not end within {result.seconds:.0f} seconds"
 
 
 @dataclass(frozen=True)
@@ -78,6 +85,7 @@ class ContainerHost(Protocol):
         cwd: Path,
         log: CheckLog | None,
         timeout: float,
+        idle_timeout: float | None = None,
         cancel: Future[None] | None = None,
     ) -> int | TimedOut: ...
     def running(self, name: str) -> bool: ...
@@ -132,6 +140,7 @@ def stream(
     log: CheckLog | None,
     timeout: float,
     *,
+    idle_timeout: float | None = None,
     cancel: Future[None] | None = None,
 ) -> int | TimedOut:
     """Stream output and wait for exit. A supervised exec takes EOF as its stop signal."""
@@ -140,36 +149,70 @@ def stream(
         stdin=subprocess.PIPE if cancel is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
-        errors="replace",
+        start_new_session=cancel is None,
     ) as process:
         control = process.stdin
         if cancel is not None and control is not None:
             cancel.add_done_callback(lambda _: control.close())
         output = process.stdout
-        assert output is not None
+        assert isinstance(output, io.BufferedReader)
+        last_output = monotonic()
+        wall_deadline = last_output + timeout
 
         def pump() -> None:
-            for line in output:
+            nonlocal last_output
+            encoding = "utf-8" if sys.flags.utf8_mode else locale.getencoding()
+            decoder = io.IncrementalNewlineDecoder(
+                codecs.getincrementaldecoder(encoding)(errors="replace"), True
+            )
+            pending = ""
+            while chunk := output.read1(io.DEFAULT_BUFFER_SIZE):
+                last_output = monotonic()
                 if log is not None:
-                    log(line)
+                    *lines, tail = decoder.decode(chunk).split("\n")
+                    if lines:
+                        lines[0] = pending + lines[0]
+                        for line in lines:
+                            log(line + "\n")
+                        pending = tail
+                    else:
+                        pending += tail
+            if log is not None and (pending := pending + decoder.decode(b"", True)):
+                log(pending)
 
         reader = threading.Thread(target=pump, daemon=True)
         reader.start()
+
+        def wait() -> int | TimedOut:
+            while True:
+                observed = last_output
+                deadline, expired = wall_deadline, TimedOut(timeout)
+                if idle_timeout is not None and observed + idle_timeout < deadline:
+                    deadline, expired = (
+                        observed + idle_timeout,
+                        TimedOut(idle_timeout, idle=True),
+                    )
+                reader.join(max(0, deadline - monotonic()))
+                draining = reader.is_alive()
+                if expired.idle and last_output != observed:
+                    continue
+                if not draining:
+                    try:
+                        return process.wait(max(0, deadline - monotonic()))
+                    except subprocess.TimeoutExpired:
+                        pass
+                return expired
+
         try:
-            code = process.wait(timeout)
-        except BaseException as exc:
-            if control is None:
-                process.kill()
-            else:
-                control.close()
-            process.wait()
-            reader.join()
-            if isinstance(exc, subprocess.TimeoutExpired):
-                return TimedOut(timeout)
-            raise
-        reader.join()
-        return code
+            return wait()
+        finally:
+            if process.returncode is None:
+                if control is None:
+                    stop_group(process, grace=0)
+                else:
+                    control.close()
+                    process.wait()
+                reader.join()
 
 
 # Docker exec keeps its stdin open with --interactive. The command gets its own group and still reads /dev/null.
@@ -265,16 +308,18 @@ class DockerHost:
         cwd: Path,
         log: CheckLog | None,
         timeout: float,
+        idle_timeout: float | None = None,
         cancel: Future[None] | None = None,
     ) -> int | TimedOut:
         args = ["docker", "exec", "--workdir", str(cwd)]
-        if cancel is None:
+        if cancel is None and idle_timeout is None:
             return stream([*args, name, "sh", "-c", command], log, timeout)
         return stream(
             [*args, "--interactive", name, "sh", "-c", SUPERVISED_EXEC, "sh", command],
             log,
             timeout,
-            cancel=cancel,
+            idle_timeout=idle_timeout,
+            cancel=cancel or Future(),
         )
 
     def running(self, name: str) -> bool:
