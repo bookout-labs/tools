@@ -351,14 +351,21 @@ def _has_open_reply(text: str, facts: Sequence[str]) -> bool:
 
 
 def _notify_status(repo: str, number: int, status: Status, text: str) -> None:
-    command = os.environ.get("FOREMAN_NOTIFY_CMD", "").strip()
-    if not command:
-        return
-    if status.label not in (
+    if status.label in (
         NEEDS_ANSWER_LABEL,
         STOPPED_LABEL,
         DONE_LABEL,
-    ) and not _has_open_reply(text, status.facts):
+    ) or _has_open_reply(text, status.facts):
+        notify_command(
+            repo=repo, number=number, label=status.label, text=text, facts=status.facts
+        )
+
+
+def notify_command(
+    *, repo: str, number: int, label: str | None, text: str, facts: Sequence[str]
+) -> None:
+    command = os.environ.get("FOREMAN_NOTIFY_CMD", "").strip()
+    if not command:
         return
     try:
         argv = shlex.split(command)
@@ -369,9 +376,9 @@ def _notify_status(repo: str, number: int, status: Status, text: str) -> None:
                 "repo": repo,
                 "issue": number,
                 "url": f"https://github.com/{repo}/issues/{number}",
-                "label": status.label,
+                "label": label,
                 "text": text,
-                "facts": list(status.facts),
+                "facts": list(facts),
             }
         )
         subprocess.run(

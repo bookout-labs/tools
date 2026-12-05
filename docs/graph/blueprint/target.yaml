@@ -236,8 +236,11 @@ rules:
     Set FOREMAN_NOTIFY_CMD on the Foreman host to receive status notifications.
     After write_status successfully updates the issue, Foreman runs the command for Needs answer, Stopped, Done,
     or an open "foreman answer " reply line in the status text or facts. The command receives UTF-8 JSON on stdin
-    with repo, issue, url, label, text, and facts. The command has a 15-second timeout. Command failures leave
-    the run state unchanged. An unset or blank value disables notifications.
+    with repo, issue, url, label, text, and facts. When the receiver runs foreman start or foreman wake and gets
+    an exit code other than 0, 3, or 75, it also runs the command with label "Stopped", a plain host-only exit
+    notice, and facts naming the action and exit code. The receiver uses only the exit code from the subprocess
+    and leaves GitHub issue labels and comments untouched. Both paths use a 15-second timeout and ignore command
+    failures. An unset or blank value disables notifications.
 context:
   - [GitHub checks, GitHub merge queue, Enforces repository rules]
   - [GitHub merge queue, Foreman, Reports the merge result]

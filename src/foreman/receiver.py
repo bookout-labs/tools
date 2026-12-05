@@ -19,11 +19,12 @@ from typing_extensions import override
 
 from foreman.accept import REPOSITORY, Accepted, AcceptError, SavedRuns, accept_event
 from foreman.credentials import CredentialFailure, credentials
-from foreman.github import Forge, ForgeError
+from foreman.github import STOPPED_LABEL, Forge, ForgeError
 from foreman.redaction import redact
 from foreman.release import release
 from foreman.settings import SettingsStore
 from foreman.state import SCHEMA_VERSION, CheckpointVersionError
+from foreman.status import notify_command
 from foreman.studio import PORT as PORT
 from foreman.studio.host import LOCAL
 from foreman.studio.settings_ui import SettingsUI, is_settings_path
@@ -109,6 +110,17 @@ def run_answer(
         args.extend(("--merged-pr", str(answer.merged_pr)))
     if answer.action != "recheck" and (code := command(args)):
         print(f"{answer.action} {answer.repo}#{answer.issue} exited {code}", flush=True)
+        if answer.action in ("start", "wake") and code not in (3, 75):
+            notify_command(
+                repo=answer.repo,
+                number=answer.issue,
+                label=STOPPED_LABEL,
+                text=(
+                    f"Foreman {answer.action} exited unexpectedly with code {code}. "
+                    "Check the receiver log on the Foreman host; the GitHub issue label was not updated by this notice."
+                ),
+                facts=(f"Action: {answer.action}", f"Exit code: {code}"),
+            )
     dependents: list[Future[None]] = []
     for issue in released(answer):
         repo, _, number = issue.rpartition("#")

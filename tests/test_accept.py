@@ -4,13 +4,14 @@ import io
 import json
 import os
 import socket
+import subprocess
 import threading
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -19,7 +20,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from foreman.accept import Accepted, AcceptError, MergeRun, OpenRun, accept_event
 from foreman.cli import main, started_by
 from foreman.github import BATCH_CHILD, BOT_LOGIN, ForgeError
-from foreman.receiver import MAX_BODY, listener
+from foreman.receiver import MAX_BODY, listener, run_answer
 from foreman.stage_output import (
     HumanPrompt,
     StoredSlice,
@@ -47,6 +48,10 @@ from test_runner import (
     worker_reply,
 )
 from tests import unittest
+
+
+def setUpModule():
+    unittest.enterModuleContext(patch.dict(os.environ, {"FOREMAN_NOTIFY_CMD": ""}))
 
 
 def delivery(label="Ready", action="labeled", **issue):
@@ -1140,6 +1145,102 @@ class AnswerWakeTest(WakeTest):
 
 
 SECRET = b"synthetic webhook secret"
+
+
+class ReceiverNotificationTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(redirect_stdout(io.StringIO()))
+        self.enterContext(
+            patch.dict(os.environ, {"FOREMAN_NOTIFY_CMD": 'notify "issue status"'})
+        )
+
+    def test_unexpected_start_and_wake_exits_notify(self):
+        for action in ("start", "wake"):
+            for code in (1, 2, -9):
+                with (
+                    self.subTest(action=action, code=code),
+                    patch("foreman.status.subprocess.run") as notify,
+                ):
+                    run_answer(
+                        Accepted(action, "Example/Engine", 7),
+                        Mock(return_value=code),
+                        lambda _: [],
+                        Mock(),
+                    )
+                    notify.assert_called_once()
+                    kwargs = notify.call_args.kwargs
+                    self.assertEqual(
+                        notify.call_args.args, (["notify", "issue status"],)
+                    )
+                    self.assertEqual(kwargs["encoding"], "utf-8")
+                    self.assertEqual(
+                        json.loads(kwargs["input"]),
+                        {
+                            "repo": "Example/Engine",
+                            "issue": 7,
+                            "url": "https://github.com/Example/Engine/issues/7",
+                            "label": "Stopped",
+                            "text": (
+                                f"Foreman {action} exited unexpectedly with code {code}. "
+                                "Check the receiver log on the Foreman host; the GitHub issue label was not updated by this notice."
+                            ),
+                            "facts": [f"Action: {action}", f"Exit code: {code}"],
+                        },
+                    )
+
+    def test_expected_exits_escape_and_recheck_skip_notification(self):
+        cases = [(action, code) for action in ("start", "wake") for code in (0, 3, 75)]
+        for action, code in [*cases, ("escape", 1), ("recheck", 1)]:
+            with (
+                self.subTest(action=action, code=code),
+                patch("foreman.status.subprocess.run") as notify,
+            ):
+                command = Mock(return_value=code)
+                run_answer(
+                    Accepted(action, "Example/Engine", 7), command, lambda _: [], Mock()
+                )
+                notify.assert_not_called()
+                if action == "recheck":
+                    command.assert_not_called()
+
+    def test_notification_failure_or_timeout_still_starts_released_dependents(self):
+        answer = Accepted("wake", "Example/Engine", 7)
+        for error in (None, subprocess.TimeoutExpired("notify", 15)):
+            with (
+                self.subTest(error=error),
+                patch(
+                    "foreman.status.subprocess.run",
+                    side_effect=error,
+                    return_value=subprocess.CompletedProcess(["notify"], 7),
+                ) as notify,
+            ):
+                dependent_command = Mock(return_value=0)
+                run_answer(
+                    answer,
+                    lambda _: 1,
+                    lambda released: ["Example/Engine#8"] if released == answer else [],
+                    dependent_command,
+                )
+                notify.assert_called_once()
+                self.assertIs(notify.call_args.kwargs["check"], False)
+                dependent_command.assert_called_once_with(
+                    ["start", "--repo", "Example/Engine", "--issue", "8"]
+                )
+
+    def test_unset_and_blank_commands_disable_receiver_notification(self):
+        answer = Accepted("start", "Example/Engine", 7)
+        for command in (None, " \t"):
+            with (
+                self.subTest(command=command),
+                patch.dict(os.environ),
+                patch("foreman.status.subprocess.run") as notify,
+            ):
+                if command is None:
+                    os.environ.pop("FOREMAN_NOTIFY_CMD", None)
+                else:
+                    os.environ["FOREMAN_NOTIFY_CMD"] = command
+                run_answer(answer, lambda _: 1, lambda _: [], Mock())
+                notify.assert_not_called()
 
 
 class ReceiverTest(unittest.TestCase):
