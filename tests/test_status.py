@@ -26,9 +26,9 @@ from foreman.github import (
     LiveForge,
 )
 from foreman.outcomes import HALTS, PAUSES, RELEASED_STOPS, Halt
-from foreman.readiness import Escape, MergeState
-from foreman.report import BLUEPRINT_VERSION, COLUMNS, run_report
-from foreman.runner import run_live_delivery
+from foreman.readiness import Escape, MergeState, ProductionCheckRun
+from foreman.report import BLUEPRINT_VERSION, COLUMNS, Running, run_report
+from foreman.runner import _reported_heads, run_live_delivery
 from foreman.stage_output import HumanPrompt, VerifyState
 from foreman.stages import STAGES
 from foreman.state import ChecksState, DeliveryResult, PlanState, ReviewState, RunState
@@ -206,6 +206,37 @@ class StatusNotificationTest(unittest.TestCase):
 
 
 class StatusTest(unittest.TestCase):
+    def test_repeated_step_pairs_and_lane_rows_in_the_run_report(self):
+        wave = ["implement.prepare", "implement.lane_wave"]
+        report = run_report(
+            result("", steps=[*wave, *wave, *wave]),
+            None,
+            lane_calls=[
+                Running("implement", "builder", [], "storage"),
+                Running("implement_tests", "builder", [], "web", 42),
+                Running("trace_check", "checker", []),
+            ],
+        )
+        self.assertEqual(facts(report)["Steps taken"], " ".join(wave))
+        self.assertEqual(
+            [row[1] for row in rows(report)],
+            ["edit (storage)", "tests (web #42)", "lane_wave (trace)"],
+        )
+
+    def test_done_status_names_the_production_confirmation(self):
+        merged = result(
+            "merged",
+            merge=MergeState(
+                production_check=ProductionCheckRun(
+                    command="check production", exit_code=0, at="2026-12-04T17:00:00Z"
+                )
+            ),
+        )
+        shown = status_of(merged, "merge", None)
+        self.assertEqual(shown.label, DONE_LABEL)
+        self.assertTrue(shown.text.startswith("The reviewed pull request merged."))
+        self.assertIn("Foreman verified the change in production.", shown.text)
+
     def test_every_checkpoint_maps_to_one_label(self):
         self.assertIsNone(status_of(result("blocked"), "triage", None))
         self.assertIsNone(status_of(result(""), "spec", None))
@@ -687,6 +718,22 @@ class RunReportTest(WakeTest):
             f"print('{printed}'); sys.exit(0 if n else 7)\""
         )
 
+    def test_done_replaces_the_running_headline_when_slice_history_is_unavailable(self):
+        def heads(workspace, state, lanes=None):
+            if state.get("stop") == "merged":
+                raise WorkspaceError("The delivery history is unavailable.")
+            return _reported_heads(workspace, state, lanes)
+
+        with patch("foreman.runner._reported_heads", side_effect=heads):
+            merged = self.walk([{"triage": "plan"}, BUILT, APPROVE])
+
+        self.assertEqual(merged["stop"], "merged")
+        self.assertTrue(shows(self.github, "Example/Engine", 8, DONE_LABEL))
+        shown = self.github.status["Example/Engine", 8]
+        self.assertTrue(shown.startswith("The reviewed pull request merged."))
+        self.assertEqual(facts(shown)["Step"], "report")
+        self.assertFalse(any(row[4] == "running" for row in rows(shown)))
+
     def test_tr17_every_rewrite_reports_the_step_under_way_and_only_what_foreman_names(
         self,
     ):
@@ -767,6 +814,18 @@ class RunReportTest(WakeTest):
         self.assertTrue(running)
         for body in running:
             self.assertEqual(rows(body)[-1][5:], ["", ""])
+            self.assertEqual(sum(row[4] == "running" for row in rows(body)), 1)
+        self.assertEqual(
+            list(
+                dict.fromkeys(
+                    row[1]
+                    for body in running
+                    for row in rows(body)[-1:]
+                    if row[0] == "review"
+                )
+            ),
+            ["inspect (a)", "inspect (b)", "inspect (c)"],
+        )
         final = bodies[-1]
         self.assertEqual(
             (
@@ -779,9 +838,15 @@ class RunReportTest(WakeTest):
         self.assertEqual(len(rows(final)), len(waiting["attempts"]))
         for row, attempt in zip(rows(final), waiting["attempts"], strict=True):
             self.assertEqual(len(row), len(COLUMNS))
-            self.assertEqual(f"{row[0]}.{row[1]}", STAGES[attempt["stage"]].step)
+            self.assertEqual(
+                f"{row[0]}.{row[1].partition(' (')[0]}", STAGES[attempt["stage"]].step
+            )
             self.assertEqual((row[2], row[4]), (attempt["model"], attempt["outcome"]))
         self.assertIn("quota", [row[4] for row in rows(final)])
+        self.assertEqual(
+            [row[1] for row in rows(final) if row[0] == "review"],
+            ["inspect (a)", "inspect (b)", "inspect (c)"],
+        )
         self.assertTrue(any("@" in row[3] and "(" in row[3] for row in rows(final)))
         self.assertEqual(self.github.status["Example/Engine", 8], final)
         self.assert_one_stage()

@@ -14,6 +14,7 @@ from foreman import state as delivery_state
 from foreman import steps as stage_steps
 from foreman.contract import CONTRACT_PATH, parse_contract, run_production_check
 from foreman.outcomes import Halt, stopped
+from foreman.redaction import register_public_shas
 from foreman.review_round import ReviewRound, history
 from foreman.stage_output import HumanPrompt, StoredSlice, merge_marker, spec_digest
 from foreman.studio.production import pending_release
@@ -60,11 +61,7 @@ class Reviewed:
         )
 
     @property
-    def answers(
-        self,
-    ) -> list[
-        str
-    ]:  # The human's saved answers at the head_unverified gate. The last one may cancel the run.
+    def answers(self) -> list[str]:
         return [
             saved["answer"]
             for saved in self.state["plan"].human_qa
@@ -95,6 +92,7 @@ class Reviewed:
         ):
             time.sleep(min(REREAD_SECONDS, left))
             observation = forge.readiness(repo, issue, branch, head)
+        register_public_shas((observation.pr.head.sha, observation.pr.base.sha))
         return observation, merge.model_copy(
             update={"observation": observation.model_dump(mode="json")}
         )
@@ -169,6 +167,7 @@ def arm(
         state.get("merge", readiness.MergeState()),
     )
     (repo, issue, branch, head), (report, number) = pull.target, pull.report
+    register_public_shas((state["run"].base_sha, head, report.base if report else ""))
     merge = readiness.MergeState(
         status="not_armed",
         receipt=saved_merge.receipt,

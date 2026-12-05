@@ -13,8 +13,13 @@ from foreman._raw import is_dict
 from foreman.budget import attempt_cost_usd, total_spend, work_tokens
 from foreman.config import SkillPin
 from foreman.readiness import MergeState
-from foreman.review_round import history
-from foreman.stage_output import VerifyState
+from foreman.review_round import PASSES, ReviewHistory, history
+from foreman.stage_output import (
+    AttemptRecord,
+    ReviewPass,
+    ReviewSelectionRecord,
+    VerifyState,
+)
 from foreman.stages import STAGES
 from foreman.state import CutOffCall, DeliveryResult, DeliveryState, StartSettings
 from foreman.usd import spend_text
@@ -86,6 +91,57 @@ def _row(cells: Sequence[str]) -> str:
     return "| " + " | ".join(cells) + " |"
 
 
+def _compact_steps(steps: list[str]) -> str:
+    shown: list[str] = []
+    index = 0
+    while index < len(steps):
+        pair = steps[index : index + 2]
+        if len(shown) >= 2 and pair == shown[-2:]:
+            index += 2
+        else:
+            shown.append(steps[index])
+            index += 1
+    return " ".join(shown)
+
+
+def _review_passes(
+    attempts: list[AttemptRecord], reviews: ReviewHistory
+) -> dict[int, ReviewPass]:
+    recorded = [
+        (index, attempt["provenance"])
+        for index, attempt in enumerate(attempts)
+        if attempt["stage"] == "review" and "provenance" in attempt
+    ]
+    accepted: list[tuple[ReviewPass, ReviewSelectionRecord]] = [
+        (review_pass, round.provenance[review_pass].record())
+        for round in reviews.rounds
+        for review_pass in PASSES
+        if review_pass in round.provenance
+    ]
+    if [selection for _, selection in recorded] != [
+        selection for _, selection in accepted
+    ]:
+        return {}
+    return {
+        index: review_pass
+        for (index, _), (review_pass, _) in zip(recorded, accepted, strict=True)
+    }
+
+
+def _drawn_step(
+    stage: str,
+    lane: str | None,
+    child: int | None,
+    review_pass: ReviewPass | None,
+) -> tuple[str, str]:
+    drawn_stage, _, step = STAGES[stage].step.partition(".")
+    owner = " ".join(part for part in (lane, f"#{child}" if child else None) if part)
+    label = owner or ("trace" if step == "lane_wave" else review_pass)
+    if label:
+        step += f" ({label})"
+    return drawn_stage, step
+
+
 def run_report(
     state: DeliveryState | DeliveryResult,
     start: StartSettings | None,
@@ -111,18 +167,20 @@ def run_report(
         if (raw := state.get(key)) is not None
     }
     attempts = state.get("attempts", [])
+    reviews = history({"rounds": state["review"].review_findings})
+    review_passes = _review_passes(attempts, reviews)
     lines = [
         f"Repository: {run.repo}",
         f"Issue: #{run.issue}",
         f"Blueprint version: {BLUEPRINT_VERSION}",
         f"Stage: {stage}",
         f"Step: {step}",
-        f"Steps taken: {' '.join(steps)}",
+        f"Steps taken: {_compact_steps(steps)}",
         f"Skill pins: {'; '.join(f'{_repository(pin)}@{pin.commit} {pin.directory}' for pin in pins.values())}",
         # Each count is the one its stage compares with max_review_rounds.
         f"Plan revisions: {plan.spec_failures}",
         f"Failed checks: {checks.verify_failures}",
-        f"Blocking rounds: {history({'rounds': state['review'].review_findings}).blocking}",
+        f"Blocking rounds: {reviews.blocking}",
     ]
     if start is not None:
         active = attempts[start.budget_attempt_offset :]
@@ -173,12 +231,14 @@ def run_report(
             f"Score: {score['scorer']} {score['label'] or 'unknown'}{model}. Scorer spend: {spend}, outside the run's budget."
         )
     table = [_row(COLUMNS), _row(["---"] * len(COLUMNS))]
-    for attempt in attempts:
+    for index, attempt in enumerate(attempts):
         child = attempt.get("slice_issue")
-        drawn_stage, _, drawn_step = STAGES[attempt["stage"]].step.partition(".")
-        if child is not None:
-            lane = (lane_by_child or {}).get(child)
-            drawn_step += f" ({lane} #{child})" if lane else f" (#{child})"
+        drawn_stage, drawn_step = _drawn_step(
+            attempt["stage"],
+            (lane_by_child or {}).get(child) if child is not None else None,
+            child,
+            review_passes.get(index),
+        )
         table.append(
             _row(
                 [
@@ -203,9 +263,14 @@ def run_report(
         (cut_off and Running(**cut_off), ["interrupted", "unknown", "unknown"]),
     ]:
         if call:
-            drawn_stage, _, drawn_step = STAGES[call.stage].step.partition(".")
-            if call.lane is not None:
-                drawn_step += f" ({call.lane} #{call.child})"
+            review_pass = (
+                reviews.next_pass(target["headRefOid"], target["baseRefOid"])
+                if call.stage == "review" and target is not None
+                else None
+            )
+            drawn_stage, drawn_step = _drawn_step(
+                call.stage, call.lane, call.child, review_pass
+            )
             table.append(
                 _row(
                     [

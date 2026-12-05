@@ -38,6 +38,8 @@ from foreman.delivery import (
 from foreman.dispatch import Handler
 from foreman.doctor import REFUSALS, GreenChecks, NotReady, ReadFailed, repository
 from foreman.github import (
+    DOING_LABEL,
+    DONE_LABEL,
     READY_LABEL,
     Forge,
     ForgeError,
@@ -59,7 +61,11 @@ from foreman.outcomes import (
     ready_step,
 )
 from foreman.readiness import Escape, MergeState, MergeWait, Observation
-from foreman.redaction import register_public_run_ids, register_public_shas
+from foreman.redaction import (
+    register_public_digests,
+    register_public_run_ids,
+    register_public_shas,
+)
 from foreman.release import release
 from foreman.report import Running, run_report
 from foreman.scorers import Ask, score_run
@@ -74,6 +80,7 @@ from foreman.stage_output import (
     HumanPrompt,
     Reservation,
     SpecCandidate,
+    VerifyState,
     parse_output,
 )
 from foreman.state import (
@@ -1063,13 +1070,25 @@ def _with_run_report(
         if plan
         else {}
     )
+    attempts = state.get("attempts", [])
+    recorded = {attempt.get("attempt_id") for attempt in attempts}
+    lane_calls = (
+        [
+            saved.running
+            for saved in _wave_calls(current, plan)
+            if saved.reservation not in recorded
+        ]
+        if state.get("steps", [])[-1:] == ["implement.lane_wave"]
+        and status.label == DOING_LABEL
+        else []
+    )
     report = run_report(
         state,
         start,
-        call,
+        None if lane_calls else call,
         cut_off,
         lane_heads=_reported_heads(workspace, current, plan),
-        lane_calls=[saved.running for saved in _wave_calls(current, plan)],
+        lane_calls=lane_calls,
         lane_by_child=by_child,
     )
     questions = question_status(current, plan) if plan else []
@@ -1077,7 +1096,7 @@ def _with_run_report(
         estimate_status(
             start.max_tokens,
             start.max_budget_usd,
-            state.get("attempts", [])[start.budget_attempt_offset :],
+            attempts[start.budget_attempt_offset :],
         )
         if start is not None
         else ""
@@ -1091,10 +1110,20 @@ def _with_run_report(
 
 def _register_run_shas(state: DeliveryState | DeliveryResult) -> None:
     register_public_run_ids((state["review"].review_run_id,))
+    if (verify := state.get("verify", VerifyState())).synthetic is not None:
+        register_public_digests((verify.synthetic["digest"],))
     work, merge = state.get("work", WorkState()), state.get("merge", MergeState())
+    run = state["run"]
+    drawing = LargePlan.from_request(run.request) if run.base_sha else None
+    target = (state.get("dispatch_plan") or {}).get("target")
+    rounds = state["review"].review_findings
+    review_base = rounds[-1].get("base") if rounds else None
     register_public_shas(
         (
-            state["run"].base_sha,
+            run.base_sha,
+            drawing.drawing if drawing else "",
+            target["baseRefOid"] if target else "",
+            review_base if isinstance(review_base, str) else "",
             state.get("pstack_pin", {}).get("commit", ""),
             state.get("matt_skills_pin", {}).get("commit", ""),
             *(related.commit for related in state.get("related", [])),
@@ -1126,14 +1155,20 @@ def _shown(
     status = status_of(result, last, prompt, entry=entry)
     if status is None or not result["run"].base_sha:
         return status
-    return _with_run_report(
-        status,
-        workspace,
-        result,
-        result.get("start"),
-        cut_off=result.get("cut_off"),
-        wave=_saved_wave(saved) if saved else None,
-    )
+    start, cut_off = result.get("start"), result.get("cut_off")
+    try:
+        return _with_run_report(
+            status,
+            workspace,
+            result,
+            start,
+            cut_off=cut_off,
+            wave=_saved_wave(saved) if saved else None,
+        )
+    except (WorkspaceError, InvalidOutput):
+        if status.label != DONE_LABEL:
+            raise
+        return replace(status, report=run_report(result, start, cut_off=cut_off))
 
 
 class HaltEntry(NamedTuple):
@@ -1464,6 +1499,8 @@ def run_live_delivery(
         view = shape(saver)
         saved = _asked(view, saver, config)
         saved_values = checkpoint_state(saved.values)
+        if saved_values is not None:
+            _register_run_shas(saved_values)
         start = saved_values["start"] if saved_values is not None else None
         # get_state includes the Command's update when an interrupted stage is still running.
         same_start = (
@@ -1606,8 +1643,15 @@ def run_live_delivery(
         ) -> Outcome:
             """A worker call starts once dispatch has saved its reservation, so the report shows it running."""
             if (
-                found := call_under_way(graph.get_state(config, subgraphs=True))
-            ) is not None:
+                node != "review"
+                and (found := call_under_way(graph.get_state(config, subgraphs=True)))
+                is not None
+                and found.running.stage == node
+                and not any(
+                    attempt.get("attempt_id") == found.reservation
+                    for attempt in found.state.get("attempts", [])
+                )
+            ):
                 rewrite(found.state, found.running)
             return dispatcher(node, model, state, instruction)
 

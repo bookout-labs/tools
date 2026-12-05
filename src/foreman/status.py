@@ -290,7 +290,11 @@ def status_of(
             DOING_LABEL,
             f"Foreman is running {stage} and waits for GitHub to merge the pull request.\n\n{detail}",
         )
-    return Status(DONE_LABEL, OUTCOMES[stop])
+    outcome = OUTCOMES[stop]
+    check = result.get("merge", MergeState()).production_check
+    if stop == "merged" and check is not None and check.exit_code == 0:
+        outcome += "\n\nForeman verified the change in production."
+    return Status(DONE_LABEL, outcome)
 
 
 def question_status(state: DeliveryState | DeliveryResult, plan: LanePlan) -> list[str]:

@@ -61,6 +61,7 @@ def inspect(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     head = state["checks"].verified_head
     target = (state.get("dispatch_plan") or {}).get("target")
     last = rounds[-1] if rounds else None
+    register_public_shas((state["run"].base_sha, last.base if last else ""))
     try:
         if not head:
             raise WorktreeInspectionFailed("The run did not record a verified HEAD.")
@@ -77,7 +78,6 @@ def inspect(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
             and (target["headRefOid"], target["baseRefOid"]) == (head, last.base)
         ):
             return {"stop": ""}
-        # The reviewer runs its commands in the run's container, built again when the run has none, as Verify does.
         run.workspace.prepare_container(base=state["run"].base_sha, log=run.check_log)
     except ContainerUnavailable as exc:
         return stopped(Halt.env_unavailable, str(exc))
@@ -85,8 +85,7 @@ def inspect(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         return stopped(Halt.dirty_worktree, str(exc))
     except WorkspaceError as exc:
         return stopped(Halt.git_failed, str(exc))
-    if "lane_build" in state:
-        run = replace(run, dispatch=partial(review_dispatch, run))
+    run = replace(run, dispatch=partial(review_dispatch, run))
 
     def settle(current: DeliveryState, answer: str) -> DeliveryUpdate:
         # The human's ruling on a disputed scope or rule settles it for the fresh review of this head.
@@ -268,7 +267,7 @@ def post(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
         report.base,
     ) != (target.headRefOid, target.baseRefOid):
         return review_head_moved(state)
-    register_public_shas((target.headRefOid, target.baseRefOid))
+    register_public_shas((state["run"].base_sha, target.headRefOid, target.baseRefOid))
     scope = TypeAdapter(ReviewScope).validate_python(plan["scope"])
     route = "blocking" if report.blockers else "none"
     body = [
