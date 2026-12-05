@@ -889,6 +889,10 @@ class GitWaveTest(TestCase):
         branch = test_lane_workspace.PARENT_BRANCH
         lane = LaneWorkspace(self.parent, branch, "alpha")
         lane.open(self.base)
+        lane_container, _ = lane.container_route(self.base)
+        sibling = LaneWorkspace(self.parent, branch, "beta")
+        sibling.open(self.base)
+        sibling_container, _ = sibling.container_route(self.base)
         (lane.root / "alpha.txt").write_text("approved")
         work = WorkState(branch=lane.branch, base="main", attempt_head=self.base)
         checks = ChecksState(checked_tree=lane.tree(None))
@@ -910,7 +914,12 @@ class GitWaveTest(TestCase):
         with sqlite3.connect(":memory:") as connection:
             journal = AttemptJournal(connection)
             local = StageRun(
-                lane, dry, None, 3, Mock(return_value=Mock(journal=journal)), Mock()
+                lane,
+                dry,
+                None,
+                3,
+                Mock(return_value=Mock(journal=journal, workspace=lane)),
+                Mock(),
             )
             run = replace(
                 local,
@@ -918,7 +927,9 @@ class GitWaveTest(TestCase):
                 start=StartSettings(
                     human_login="owner", max_tokens=10, max_budget_usd="1"
                 ),
-                for_lane=lambda branch, name: local,
+                for_lane=lambda branch, name: (
+                    local if name == "alpha" else replace(local, workspace=sibling)
+                ),
             )
             steps = lane_steps(run, plan, branch)
             without_model = (
@@ -960,6 +971,12 @@ class GitWaveTest(TestCase):
             )
             pushing = applied(committed, prepare_wave(committed, run, plan, steps))
             push = lane.push
+            self.assertEqual(self.host.live, {lane_container, sibling_container})
+
+            with patch.object(lane, "push", side_effect=WorkspaceError("rejected")):
+                failed = run_wave(pushing, run, plan, steps)
+            self.assertEqual(failed["halt"], Halt.publication_unreconciled)
+            self.assertEqual(self.host.live, {lane_container, sibling_container})
 
             def lost(*args, **kwargs):
                 push(*args, **kwargs)
@@ -967,8 +984,10 @@ class GitWaveTest(TestCase):
 
             with patch.object(lane, "push", side_effect=lost) as request:
                 run_wave(pushing, run, plan, steps)
+                self.assertEqual(self.host.live, {sibling_container})
                 published = applied(pushing, run_wave(pushing, run, plan, steps))
             self.assertEqual(request.call_count, 1)
+            self.assertEqual(self.host.stopped, [lane_container])
             self.assertEqual(
                 published["lane_build"].cursors["alpha"].work.published_head, first
             )
@@ -1523,7 +1542,7 @@ class IntegrationTest(TestCase):
         from foreman.github import DOING_LABEL
 
         repo = self.parent.repo
-        early, _, other, consumer, _ = self.items
+        early, late, other, consumer, _ = self.items
         question = (
             "proof.md · current behavior leaves archived rows alone. Example: row 7 stays archived. "
             "Keep row 7 as-is (no migration) or restore it (requires a revised drawing). Recommend keeping it."
@@ -1553,6 +1572,10 @@ class IntegrationTest(TestCase):
                 markers.append(self.question_marker(status))
                 self.assertEqual(
                     deliver(f"{markers[0]}\n{proposed}"), [Accepted("wake", repo, 7)]
+                )
+            elif item == late:
+                self.assertEqual(
+                    workspace.container_route(self.base)[0], alpha_container
                 )
             elif item == consumer:
                 self.assertNotIn(proposed, answers)
@@ -1606,12 +1629,14 @@ class IntegrationTest(TestCase):
         # The consumer sees the confirmed early commit, which is an ancestor of alpha's eventual tip.
         push = LiveWorkspace.push
         alpha = None
+        alpha_container = None
 
         def confirmed(workspace, branch, target, **kwargs):
-            nonlocal alpha
+            nonlocal alpha, alpha_container
             push(workspace, branch, target, **kwargs)
             if branch.endswith("/alpha") and alpha is None:
                 alpha = workspace.remote_head(branch)
+                alpha_container = workspace.container_route(self.base)[0]
 
         with patch.object(LiveWorkspace, "push", confirmed):
             ready = walk(wake=True)

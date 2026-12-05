@@ -2,6 +2,7 @@
 
 import fcntl
 import os
+import posixpath
 import re
 import subprocess
 import tarfile
@@ -14,6 +15,7 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import BaseModel, ConfigDict
 
 from foreman.config import ModelSpec, SkillPin
+from foreman.slices import active, only
 from foreman.stage_output import WorkKind
 from foreman.workspace import Workspace, WorkspaceError
 
@@ -30,6 +32,9 @@ SkillFailureReason = Literal["pin_unavailable", "method_missing"]
 PACKAGE_SKILLS = Path(__file__).resolve().with_name("skills")
 # pstack create-verification-skill writes the target repository's own skill under one of these.
 TARGET_SKILL_DIRECTORIES = (".cursor/skills", ".claude/skills")
+SKILL_PATH = re.compile(
+    r"`([\w./*?-]+)`|(?<![\w./~$-])([\w.*?-]+(?:/[\w.*?-]*)+|[\w-]+\.[\w.-]+)"
+)
 REMOTE_SCHEME = re.compile(r"^(?!file://)[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 TRANSIENT_FETCH_ERROR = re.compile(
     r"returned error: (?:408|429|500|502|503|504)\b"
@@ -305,6 +310,67 @@ def target_skills(workspace: str, path: str) -> list[Path]:
     return list(found.values())
 
 
+def _formal_scope(
+    state: "DeliveryState", workspace: Workspace
+) -> set[str] | frozenset[str]:
+    plan = only(state["plan"], active(workspace, state))
+    if declared := {name for item in plan.build_slices for name in item["files"]}:
+        return declared
+    work = state.get("work")
+    base = (work.attempt_head if work else "") or state["run"].base_sha
+    try:
+        return (
+            workspace.changed_files(base, workspace.tree(None)) if base else frozenset()
+        )
+    except WorkspaceError:
+        return frozenset()
+
+
+def _formal_skills(
+    checkout: Path, skills: list[Path], touched: set[str] | frozenset[str]
+) -> list[Path]:
+    if not touched:
+        return skills
+    try:
+        tracked = set(
+            git(checkout, "ls-tree", "-rtz", "--name-only", "HEAD").split("\0")
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return skills
+    affected = touched | {
+        str(directory)
+        for name in touched
+        for directory in PurePosixPath(name).parents
+        if directory.parts
+    }
+
+    def matches(ref: str, paths: set[str] | frozenset[str]) -> bool:
+        return ref in paths or (
+            ("*" in ref or "?" in ref)
+            and any(PurePosixPath(f"/{name}").match(f"/{ref}") for name in paths)
+        )
+
+    selected: list[Path] = []
+    for skill in skills:
+        try:
+            content = skill.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            selected.append(skill)
+            continue
+        folder = skill.parent.relative_to(checkout).as_posix()
+        references = set[str]()
+        for quoted, plain in SKILL_PATH.findall(content):
+            ref = quoted or plain.rstrip(".")
+            if ref.startswith("../"):
+                ref = posixpath.join(folder, ref)
+            references.add(posixpath.normpath(ref))
+        if any(matches(ref, affected) for ref in references) or not any(
+            matches(ref, tracked) for ref in references
+        ):
+            selected.append(skill)
+    return selected
+
+
 def loaded_builder_methods(
     builder: "BuilderSession",
     attempts: Sequence["AttemptRecord"],
@@ -380,7 +446,12 @@ def stage_methods(
             continue
         if method.kind == "target_skill":
             checkout = state["run"].workspace
-            for found in target_skills(checkout, method.path):
+            found_skills = target_skills(checkout, method.path)
+            if found_skills and method.path.startswith("formal-"):
+                found_skills = _formal_skills(
+                    Path(checkout), found_skills, _formal_scope(state, workspace)
+                )
+            for found in found_skills:
                 methods.append(found.relative_to(checkout).as_posix())
                 instructions.append(
                     f"Read {found} in full and follow it to verify the change."
