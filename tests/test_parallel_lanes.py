@@ -831,6 +831,89 @@ class WaveTest(TestCase):
 
 
 class GitWaveTest(TestCase):
+    def test_dependent_prepare_reuses_the_exact_published_green_report(self):
+        test_lane_workspace.LaneWorkspaceTest.setUp(self)
+        upstream, downstream = PLAN.lanes[:2]
+        plan = LanePlan(
+            (upstream, replace(downstream, prerequisites=upstream.slices)),
+            PLAN.integration,
+        )
+        branch = test_lane_workspace.PARENT_BRANCH
+        workspaces = {
+            name: LaneWorkspace(self.parent, branch, name) for name in ("alpha", "beta")
+        }
+        alpha, beta = workspaces.values()
+        alpha.open(self.base)
+        (alpha.root / "alpha.txt").write_text("approved")
+        initial = state_for(plan, base=self.base)
+        state = {
+            **initial,
+            "run": initial["run"].model_copy(update={"request": "Build"}),
+            "lane_build": LaneBuild(
+                cursors={
+                    "alpha": LaneCursor(
+                        next=LaneNext(step="edit"),
+                        work=WorkState(
+                            branch=alpha.branch,
+                            base="main",
+                            attempt_head=self.base,
+                            built=True,
+                            candidate={"tree": alpha.tree(None)},
+                        ),
+                        checks=ChecksState(base_tests={}),
+                        model=GPT,
+                    ),
+                    "beta": LaneCursor(),
+                }
+            ),
+        }
+        with sqlite3.connect(":memory:", check_same_thread=False) as connection:
+            dispatch = Mock(
+                return_value=Mock(
+                    journal=AttemptJournal(connection), fingerprint=lambda *_: "owned"
+                )
+            )
+            run = StageRun(
+                self.parent,
+                DryRun(),
+                None,
+                3,
+                dispatch,
+                Mock(),
+                start=StartSettings(
+                    human_login="owner", max_tokens=10, max_budget_usd="1"
+                ),
+            )
+            run = replace(
+                run,
+                for_lane=lambda branch, name: replace(run, workspace=workspaces[name]),
+            )
+
+            def wave(state):
+                steps = lane_steps(run, plan, branch)
+                pending = applied(state, prepare_wave(state, run, plan, steps))
+                return applied(pending, run_wave(pending, run, plan, steps))
+
+            for expected in ("mutate", "commit", "publish", "prepare"):
+                state = wave(state)
+                upstream_cursor = state["lane_build"].cursors["alpha"]
+                self.assertEqual(upstream_cursor.next.step, expected)
+                self.assertNotIn("halt", state, state)
+
+            head = upstream_cursor.work.published_head
+            self.assertEqual(head, upstream_cursor.checks.verified_head)
+            self.assertEqual(upstream_cursor.checks.base_tests, {})
+            with patch.object(beta, "check", wraps=beta.check) as check:
+                reused = wave(state)["lane_build"].cursors["beta"]
+                check.assert_not_called()
+                self.assertEqual(reused.work.attempt_head, head)
+                self.assertTrue(reused.checks.base_tests)
+
+                workspaces["alpha"] = LaneWorkspace(self.parent, branch, "alpha")
+                checked = wave(state)["lane_build"].cursors["beta"]
+                check.assert_called_once()
+                self.assertEqual(checked.checks.base_tests, reused.checks.base_tests)
+
     def test_im25_a_surviving_lane_mutation_moves_its_cursor_to_edit_before_the_cap(
         self,
     ):

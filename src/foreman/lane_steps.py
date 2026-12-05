@@ -73,6 +73,7 @@ def lane_steps(run: StageRun, plan: LanePlan, branch: str) -> LaneSteps:
         assert isinstance(workspace, LaneWorkspace)
         base, work = state["run"].base_sha, cursor.work
         parent = work.published_head
+        report = None
         try:
             if parent is None:
                 assert (
@@ -82,6 +83,17 @@ def lane_steps(run: StageRun, plan: LanePlan, branch: str) -> LaneSteps:
                     confirmed(base, state["lane_build"]) if lane.prerequisites else {}
                 )
                 parent = prerequisite_start(run.workspace, base, plan, lane, earlier)
+                if parent in earlier.values():
+                    report = next(
+                        (
+                            saved
+                            for stage in stages.values()
+                            if isinstance(stage.workspace, LaneWorkspace)
+                            and (saved := stage.workspace.checked_report(parent))
+                            is not None
+                        ),
+                        None,
+                    )
             workspace.open(parent)
         except WorkspaceError as exc:
             failed = cursor.model_copy(update={"halt": _lane_halt(exc)})
@@ -97,17 +109,20 @@ def lane_steps(run: StageRun, plan: LanePlan, branch: str) -> LaneSteps:
                 if selection := LargePlan.from_request(state["run"].request):
                     selection.export(workspace, base)
                 workspace.prepare_container(base=base, log=run.check_log)
-                output = CheckOutput(run.check_log)
-                evidence = workspace.check(base=base, log=output)
-                if evidence.exit:
-                    return cursor.model_copy(
-                        update={
-                            "halt": LaneHalt(
-                                code=Halt.base_check_failed,
-                                detail=f"The check {ended(evidence.exit)} at attempt parent {parent}.\n\n{output.text}",
-                            )
-                        }
-                    )
+                baseline = report
+                if baseline is None:
+                    output = CheckOutput(run.check_log)
+                    evidence = workspace.check(base=base, log=output)
+                    if evidence.exit:
+                        return cursor.model_copy(
+                            update={
+                                "halt": LaneHalt(
+                                    code=Halt.base_check_failed,
+                                    detail=f"The check {ended(evidence.exit)} at attempt parent {parent}.\n\n{output.text}",
+                                )
+                            }
+                        )
+                    baseline = evidence.report()
                 after = workspace.inspect()
                 if not after.clean or after.head != parent:
                     raise UnrecognizedCheckout(
@@ -116,7 +131,7 @@ def lane_steps(run: StageRun, plan: LanePlan, branch: str) -> LaneSteps:
             except (ContainerUnavailable, WorkspaceError, ReportUnreadable) as exc:
                 return cursor.model_copy(update={"halt": _lane_halt(exc)})
             checked = cursor.checks.for_attempt().model_copy(
-                update={"base_tests": evidence.report()}
+                update={"base_tests": baseline}
             )
             next_step = (
                 "tests" if any(map(needs_tests, state["plan"].build_slices)) else "edit"

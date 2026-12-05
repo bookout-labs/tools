@@ -5,7 +5,7 @@ import re
 import subprocess
 from collections.abc import Hashable
 from pathlib import Path
-from typing import Annotated, Literal, Protocol
+from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 
 import yaml
 from pydantic import (
@@ -18,7 +18,12 @@ from pydantic import (
 )
 from typing_extensions import override
 
+from foreman.check_output import CheckEvidence, check_reports
 from foreman.process_group import owned_group
+
+if TYPE_CHECKING:
+    from foreman.container import CheckLog
+    from foreman.workspace import Workspace
 
 FOREMAN_DIRECTORY = ".foreman"
 CONTRACT_PATH = f"{FOREMAN_DIRECTORY}/contract.yaml"
@@ -123,6 +128,7 @@ class Contract(_Strict):
     """A field without a default becomes required in the slice that first uses it. A field with one stays optional."""
 
     check: Command
+    red_check: Command | None = None
     check_timeout_seconds: Seconds = 1800
     verify_skill: RelativePath
     test_report: RelativePath | Annotated[list[RelativePath], Field(min_length=1)]
@@ -196,6 +202,22 @@ def parse_contract(text: bytes) -> Contract:
                 for error in exc.errors()
             )
         ) from exc
+
+
+def check_red(
+    workspace: "Workspace", *, base: str, log: "CheckLog | None"
+) -> tuple[str | None, CheckEvidence]:
+    text = workspace.tracked_file(base, CONTRACT_PATH)
+    contract = parse_contract(text) if text is not None else None
+    if contract is None or contract.red_check is None:
+        return None, workspace.check(base=base, log=log)
+    command = contract.red_check
+    workspace.prepare_container(base=base, log=log)
+    return command, check_reports(
+        workspace.root,
+        contract.reports,
+        lambda: workspace.run(command, base=base, log=log),
+    )
 
 
 def run_production_check(

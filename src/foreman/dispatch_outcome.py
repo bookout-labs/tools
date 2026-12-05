@@ -26,6 +26,14 @@ if TYPE_CHECKING:
     from foreman.stage_output import Reservation
 
 
+def _interrupted(outcome: Outcome | None) -> bool:
+    return (
+        outcome is not None
+        and outcome.kind == "failed"
+        and outcome.detail.strip().casefold() == "interrupted"
+    )
+
+
 def settle(
     state: DispatchState,
     run: DispatchRun,
@@ -49,9 +57,8 @@ def settle(
         update["sessions"] = held
     if run.edits and evidence is None:
         update["session"] = None
-    if (
-        outcome and outcome.kind == "failed"
-    ):  # Invalid output stays stopped, charged like any attempt.
+    interrupted = _interrupted(outcome)
+    if outcome and outcome.kind == "failed" and not interrupted:
         return {
             **update,
             "halt": Halt.invalid_output,
@@ -88,15 +95,26 @@ def settle(
                 "halt": Halt.git_failed,
                 "detail": "Could not read the worker's resulting worktree.",
             }
-        if evidence.fingerprint != run.fingerprint():
+        fingerprint_stage = stage if reservation["fingerprint"] else ""
+        if evidence.fingerprint != run.fingerprint(stage=fingerprint_stage):
             return {
                 **update,
                 "halt": Halt.dirty_worktree,
                 "detail": "The worktree differs from the saved result.",
             }
-        if outcome.kind in {"quota", "cli_missing"}:
+        if interrupted and (
+            moved or (stage == "implement_tests" and not fingerprint_stage)
+        ):
+            return {
+                **update,
+                "halt": Halt.dirty_worktree,
+                "detail": "The interrupted worker left an unverified worktree. Its edits are preserved.",
+            }
+        if interrupted or outcome.kind in {"quota", "cli_missing"}:
             sessions = dict(held)
-            if run.edits and not (turn and turn["session"]) and outcome.session:
+            if interrupted:
+                sessions.pop(model.name, None)
+            elif run.edits and not (turn and turn["session"]) and outcome.session:
                 sessions[model.name] = outcome.session
             # A stopped continuation never resumes. The next model receives the original instruction.
             return {
@@ -168,7 +186,7 @@ def charge(
         else None,
     ).record()
     record["attempt_id"] = reservation["id"]
-    if outcome and outcome.kind in {"quota", "cli_missing"}:
+    if outcome and (outcome.kind in {"quota", "cli_missing"} or _interrupted(outcome)):
         record["detail"] = f"{model.name}: {outcome.kind}. {outcome.detail}".strip()
     if record["outcome"] == "cli_missing":
         return record
@@ -183,9 +201,14 @@ def charge(
     if missing := budget_policy.estimated_figures([record]):
         cause = "was interrupted" if outcome is None else "did not report all usage"
         figures = " and ".join(missing)
-        record["detail"] = (
+        estimate = (
             f"usage_unknown: {state['stage']} {model.name} {cause}; "
             f"charged the saved allowance for {figures}."
+        )
+        record["detail"] = (
+            f"{estimate} {outcome.detail}"
+            if outcome and _interrupted(outcome)
+            else estimate
         )
     return record
 
@@ -237,7 +260,10 @@ def read_evidence(
                         .misplaced(run.workspace.root, tree)
                     ):
                         return {"halt": Halt.dirty_worktree, "detail": detail}
-                    evidence = WorkerResult(run.clean(outcome), run.fingerprint(tree))
+                    stage = state["stage"] if reservation["fingerprint"] else ""
+                    evidence = WorkerResult(
+                        run.clean(outcome), run.fingerprint(tree, stage=stage)
+                    )
             except (InvalidOutput, WorkspaceError) as exc:
                 return {"halt": Halt.git_failed, "detail": str(exc)}
     result = evidence if isinstance(evidence, WorkerResult) else None

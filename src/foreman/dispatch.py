@@ -33,6 +33,7 @@ from foreman.worker import (
     WorkerResult,
     project_worker_state,
 )
+from foreman.workspace import WorktreeState
 
 
 class Handler(Protocol):
@@ -111,8 +112,8 @@ class DispatchRun:
             return self.plan
         return self.with_skills(self.plan, None)
 
-    def fingerprint(self, tree: worktrees.WorktreeState | None = None) -> str:
-        if not self.edits:
+    def fingerprint(self, tree: WorktreeState | None = None, *, stage: str = "") -> str:
+        if not self.edits and stage != "implement_tests":
             return ""
         tree = tree or self.workspace.inspect()
         return stage_output.spec_digest(
@@ -222,8 +223,8 @@ class DispatchRun:
         model: ModelSpec,
     ) -> Callable[[], WorkerResult] | DispatchFailure:
         """Check a reservation before send and return the worker call without journal access."""
-        stage, plan = state["stage"], state.get("plan")
-        assert plan is not None
+        assert (plan := state.get("plan")) is not None
+        fingerprint_stage = state["stage"] if reservation["fingerprint"] else ""
         try:
             if (
                 (saved := plan["target"])
@@ -233,7 +234,7 @@ class DispatchRun:
             ):
                 raise ReviewMoved()
             worker_state, instruction = self.invocation(state, reservation, model)
-            if reservation["fingerprint"] != self.fingerprint():
+            if reservation["fingerprint"] != self.fingerprint(stage=fingerprint_stage):
                 return {
                     "halt": Halt.dirty_worktree,
                     "detail": worktrees.dirty_report(
@@ -259,14 +260,14 @@ class DispatchRun:
         def invoke() -> WorkerResult:
             outcome = self.clean(
                 self.handler(
-                    stage,
+                    state["stage"],
                     model,
                     worker_state,
                     instruction,
                 )
             )
             try:
-                fingerprint: str | None = self.fingerprint()
+                fingerprint: str | None = self.fingerprint(stage=fingerprint_stage)
             except worktrees.WorkspaceError:
                 fingerprint = None
             return WorkerResult(outcome, fingerprint)
@@ -313,7 +314,7 @@ class DispatchRun:
                     }
                 )
             _ = self.plan  # Validate today's plan before preparing its methods.
-            fingerprint = self.fingerprint()
+            fingerprint = self.fingerprint(stage=stage)
             # A checkout this dispatch or the attempt already owns continues as it is, worker commits included.
             if self.edits and fingerprint not in (
                 saved := {state.get("fingerprint"), self.owned} - {None, ""}
@@ -452,7 +453,7 @@ def reconcile(state: DispatchState, runtime: Runtime[DispatchRun]) -> DispatchUp
         tried = "; ".join(
             a.get("detail") or ""
             for a in state.get("attempts", [])
-            if a["outcome"] in {"quota", "cli_missing"}
+            if a["outcome"] in {"quota", "cli_missing", "failed"}
         )
         return {
             "halt": Halt.worker_unavailable,
