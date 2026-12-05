@@ -22,6 +22,8 @@ _SETTINGS_LOCK = Lock()
 _TEST_VALUES: set[str] = set()
 _PUBLIC_SHAS: set[str] = set()
 _PUBLIC_SHA = re.compile(r"[0-9a-f]{40}")
+_PUBLIC_RUN_IDS: set[str] = set()
+_PUBLIC_RUN_ID = re.compile(r"[0-9a-f]{32}")
 _JWT_SIGNATURE_CHARS = frozenset(ascii_letters + digits + "-_+/=")
 
 
@@ -127,6 +129,14 @@ def register_public_shas(values: Iterable[str]) -> None:
         _PUBLIC_SHAS.update(value for value in values if _PUBLIC_SHA.fullmatch(value))
 
 
+def register_public_run_ids(values: Iterable[str]) -> None:
+    """Keep known Foreman run IDs out of hex entropy redaction."""
+    with _SETTINGS_LOCK:
+        _PUBLIC_RUN_IDS.update(
+            value for value in values if _PUBLIC_RUN_ID.fullmatch(value)
+        )
+
+
 def _matches(
     text: str, plugins: list[BasePlugin], allowed_shas: set[str]
 ) -> Iterator[_Match]:
@@ -156,7 +166,9 @@ def _matches(
                 if plugin.secret_type == "Hex High Entropy String":
                     value = line[start:stop]
                     if (
-                        value in allowed_shas or value in _PUBLIC_SHAS
+                        value in allowed_shas
+                        or value in _PUBLIC_SHAS
+                        or value in _PUBLIC_RUN_IDS
                     ) and value not in _TEST_VALUES:
                         continue
                 first, end = offset + start, offset + stop

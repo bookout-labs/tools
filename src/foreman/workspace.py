@@ -1704,7 +1704,7 @@ class LiveWorkspace:
                 *(arg for parent in parents for arg in ("-p", parent)),
                 "-F",
                 "-",
-                input_paths=os.fsencode(message),
+                input_paths=os.fsencode(message if stable else redact(message)),
                 environment=env,
             )
         ).strip()

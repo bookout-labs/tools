@@ -15,7 +15,12 @@ from detect_secrets.settings import default_settings, get_plugins
 from foreman.cli import main
 from foreman.delivery import run_delivery
 from foreman.github import LiveForge
-from foreman.redaction import redact, register_public_shas, register_test_values
+from foreman.redaction import (
+    redact,
+    register_public_run_ids,
+    register_public_shas,
+    register_test_values,
+)
 from foreman.stage_output import StoredSlice
 from foreman.stage_output import load_stored_slice as _load_slice
 from github_transport_fixture import patch_github
@@ -112,6 +117,30 @@ class RedactionTest(unittest.TestCase):
         self.assertEqual(
             redact(block, allow_shas=[SYNTHETIC_SHA, block]), "[redacted:Private Key]"
         )
+
+    @patch("foreman.redaction._PUBLIC_RUN_IDS", new_callable=set)
+    @patch("foreman.redaction._TEST_VALUES", new_callable=set)
+    def test_only_exact_public_run_ids_escape_hex_entropy_redaction(
+        self, _test_values, _public_run_ids
+    ):
+        public, unknown = SYNTHETIC_HEX[:32], SYNTHETIC_HEX[1:33]
+        test_value = "9e5c8b12a790dbef1c637e0b58d746ad"
+        invalid = (public.upper(), public[:-1], public + "a", SYNTHETIC_SHA)
+        entropy_marker = "[redacted:Hex High Entropy String]"
+        self.assertEqual(redact(public, allow_shas=[public]), entropy_marker)
+
+        register_public_run_ids((public, test_value, *invalid))
+        register_test_values((test_value,))
+        markers = f"Foreman-Integration: {public}\n<!-- foreman-verify:{public}:7 -->"
+        self.assertEqual(redact(markers), markers)
+        self.assertEqual(redact(test_value), "[redacted:Test Value]")
+        self.assertEqual(
+            redact(f'password="{public}"'), 'password="[redacted:Secret Keyword]"'
+        )
+        self.assertEqual(redact(f"ghp_{public}"), "[redacted:GitHub Token]")
+        for value in (*invalid, unknown):
+            with self.subTest(value=value):
+                self.assertEqual(redact(value), entropy_marker)
 
     def test_a_registered_test_value_is_removed_exactly_from_every_later_text_line_by_line(
         self,
