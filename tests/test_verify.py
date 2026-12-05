@@ -273,7 +273,7 @@ class VerifyTest(unittest.TestCase):
             ),
             "evidence": (
                 f"[Capture]({host_run}/foreman-verify/Example-Engine-8/{attempt}/scratch/captures/items.png) "
-                f"and `{scratch}/logs/drive.log`."
+                f"and `{scratch}/logs/drive.log`. State root: `/home/example/.local/state/foreman`."
             ),
         }
         saved = VerifyState(outcome="driven", tested_head=HEAD, criteria=[evidence])
@@ -287,6 +287,7 @@ class VerifyTest(unittest.TestCase):
         self.assertIn(f"at public base {branch_base}.", body)
         self.assertIn("[Capture](scratch/captures/items.png)", body)
         self.assertIn("`scratch/logs/drive.log`", body)
+        self.assertIn("State root: `[local path]`.", body)
         for prefix in (
             "/Users/",
             "/home/",

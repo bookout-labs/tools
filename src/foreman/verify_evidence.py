@@ -259,7 +259,7 @@ def review_dispatch(
 
 def public_evidence(text: str, scratch: Path | None) -> str:
     path_chars = r"[^\s`\"'<>()[\]{},;|]"
-    roots = [r"/Users/", rf"/{path_chars}*?\.local/state/foreman/"]
+    roots = [r"/Users/", rf"/{path_chars}*?\.local/state/foreman\b"]
     if scratch is not None:
         roots.insert(0, rf"{re.escape(str(scratch))}(?=/|$|[^\w./-])")
 
