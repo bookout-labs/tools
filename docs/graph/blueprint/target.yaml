@@ -874,12 +874,22 @@ stages:
       - >-
         At a wave boundary, settle receipts and charges before scheduling.
         Honor a counted stop, then a terminal halt, then an operational halt
-        or cap recovery that prevents further dispatch. Before the next wave,
+        or parent budget limit that prevents further dispatch. Before the next wave,
         reconcile replies under the parent issue lock. Drain eligible unpaid
         work when only a reservation blocks. A question removes only its
         owner from eligibility. A consumer stays ineligible while a required
         slice SHA is unconfirmed. Slices with all their exact prerequisites
         may continue. A trace question holds the trace and integration.
+      - >-
+        Each lane's active slice gets its own failed-check allowance of three.
+        Publishing a slice starts the next slice with a fresh allowance.
+        When a slice exhausts its allowance, pause its cursor. Dependents
+        that need its unconfirmed SHA wait while independent eligible work
+        continues. When no eligible lane work remains, Prepare halts with
+        `failed_check_cap`. Ready restores the paused slices with fresh
+        allowances, keeping their ownership, evidence, proof and confirmed
+        progress. The parent owns spend, cancellation, integration and merge.
+        Ready retains all charges against the parent's remaining budget.
       - >-
         Use the existing Implement question channel for a lane's undrawn
         choice. Require a drawing citation, current behavior and concrete
@@ -955,7 +965,10 @@ stages:
         different child criteria, preserve the published test paths and bytes,
         and require the candidate tree to stay unchanged during both checks.
         A failing check records its evidence and counts once against the
-        existing failed-check cap. Below that cap Prepare can be retried
+        parent's failed-check allowance of three. At the cap Prepare halts
+        with `failed_check_cap`. Ready restarts that allowance and rechecks
+        integration with the same confirmed lane tips and proof. Below that
+        cap Prepare can be retried
         through `implementation_rejected` after correcting the environment
         or command availability. A change to the pinned design follows
         the revised-drawing rule.
@@ -1006,7 +1019,19 @@ stages:
           calls and adopts the exact pushed head once. The consumer starts with both
           prerequisite commits. A verified exact tree supplies the report for the next slice in its lane and for a dependent lane with the same check profile. One checked integration head opens one parent PR.
       IM24: {given: "The ordinary acceptance test proof reaches the cap. In another run a posted Verify failure reaches it. In a third case the accepted builder model is absent at commit.", expect: "Ready retries tests in the first case and prepare in the second. Neither creates a duplicate Verify comment or an edit before required test proof. In the third case Ready rechecks accepted provenance before commit and the missing record yields the same halt without a worker call."}
-      IM25: {given: "A lane reaches the aggregate failed-check cap while a sibling settles its call, or the parent integration reaches it in prepare. Ready is added.", expect: "Settle the saved wave once. Prepare resumes the retained cursor or integration with a fresh aggregate allowance. Keep both lanes' proof, confirmed progress, charges and ownership. Resume can spend only the remaining budget."}
+      IM25:
+        given: >-
+          Independent slices accumulate one and two failed checks. In a separate run,
+          a lane publishes a slice after two failed checks, then exhausts its next
+          slice's allowance while independent work remains. The parent integration
+          can also reach its own cap in Prepare.
+        expect: >-
+          Sibling failures never add up to a halt, and a published slice's failures
+          never count against a later slice. Settle each saved wave once and continue
+          eligible lanes until only paused or dependent work remains. Then Prepare
+          reports failed_check_cap. Ready renews the paused slices' or integration's
+          allowance. Proof, confirmed progress, charges and ownership survive, and
+          resumed calls can spend only the remaining parent budget.
       IM26: {given: "A large-plan builder corrects an owned test assertion after a human answer, or replaces computed imports with static imports alongside the implementation", expect: "Edit accepts either change within its write set. Only the tree whose checks pass and whose independent controls fail the mapped assertions can publish. A surviving control, a loader failure, or a changed or failing earlier published test prevents publication."}
       PU1: {given: Timed-out push already placed the checked head on the remote, expect: Adopt without a second push.}
       PU2: {given: A PR open times out, expect: Adopt the verified matching PR once or report publication_unreconciled if observation cannot establish the outcome.}
