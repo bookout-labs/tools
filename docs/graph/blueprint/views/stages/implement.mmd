@@ -2,7 +2,7 @@ flowchart TD
     n0(["Enter stage"]):::terminal
     n1["Foreman · Read the issue for a stop, then prepare the attempt container, reconcile the worktree and run the check at the base. On a conflict repair, also check the base head and merge the base head into the owned branch"]:::step
     n2(["Acceptance test writer · Write acceptance tests from the plan and the base tree for ordinary issues and batches"]):::worker
-    n3(["Builder · Edit and run the check, writing the slice's tests alongside its source for filed slices"]):::worker
+    n3(["Builder · Edit within acceptance and write the filed slice's tests alongside its source. Foreman runs the full check after the builder returns."]):::worker
     n4(["Foreman · Prove filed slice assertions independently on the checked candidate and mutate a capped sample of changed lines outside test files"]):::worker
     n5["Foreman · Commit or adopt the checked tree"]:::step
     n6["Foreman · Publish the checked commit and explain the change to Joe"]:::step

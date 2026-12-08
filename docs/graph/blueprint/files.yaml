@@ -13,10 +13,12 @@ docs/graph/blueprint/prompts/implement.md:
       cleared slice and its acceptance.
 
       Read the related repository checkouts when the plan''s assumptions cite them.
-      Run the contract''s
+      Use focused local
 
-      check command, which includes the accepted tests, and fix concrete failures
-      within the allowance.
+      checks while editing and fix concrete failures within the allowance. After you
+      return, Foreman
+
+      runs the full contract check on the candidate, including the accepted tests.
 
       For ordinary issues and batches, leave verifier-written accepted tests intact.
       Keep existing repository tests passing. Update an

@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING
 
 from typing_extensions import override
 
-from foreman.check_output import TestReport
 from foreman.github import reread_git
 from foreman.outcomes import Halt, stopped
 from foreman.proof import confirmed_proof, weakened_paths
@@ -18,6 +17,7 @@ from foreman.workspace import (
     CommitSHA,
     ImplementationRejected,
     LiveWorkspace,
+    RelatedCheckout,
     UnrecognizedCheckout,
     Workspace,
     WorkspaceError,
@@ -35,6 +35,15 @@ if TYPE_CHECKING:
 class NoChangeProof:
     parent: str
     output: ImplementOutput
+
+
+@dataclass(frozen=True)
+class CheckProfile:
+    pinned_base: str
+    dependencies: tuple[tuple[str, str], ...]
+
+
+LaneCheckKey = tuple[str, CheckProfile]
 
 
 def lane_start(
@@ -116,14 +125,15 @@ class LaneWorkspace(LiveWorkspace):
             containers=parent.containers,
         )
         self.skill_mounts = parent.skill_mounts
-        self._checked_tree: tuple[str, str, TestReport] | None = None
-        self._checked_reports: dict[str, TestReport] = {}
 
-    def record_checked_tree(self, parent: str, tree: str, report: TestReport) -> None:
-        self._checked_tree = parent, tree, report
-
-    def checked_report(self, head: str) -> TestReport | None:
-        return self._checked_reports.get(head)
+    def check_key(
+        self, tree: str, base: str, related: Sequence[RelatedCheckout]
+    ) -> LaneCheckKey | None:
+        if self._contract(base).check_uses_git_history:
+            return None
+        return tree, CheckProfile(
+            base, tuple(sorted((pin.repository, pin.commit) for pin in related))
+        )
 
     def _registered(self) -> bool:
         listed = self._git(
@@ -275,8 +285,6 @@ class LaneWorkspace(LiveWorkspace):
                     self.root, "HEAD differs from the expected slice commit.", ()
                 )
             )
-        if self._checked_tree and self._checked_tree[:2] == (parent, tree):
-            self._checked_reports[observed.head] = self._checked_tree[2]
         return observed.head
 
     def publish_slice(

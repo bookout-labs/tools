@@ -24,7 +24,7 @@ from foreman.adapters import Outcome
 from foreman.budget import budget_stop, reservation_with_known_charges
 from foreman.check_output import CheckEvidence
 from foreman.config import load_config
-from foreman.contract import CONTRACT_PATH
+from foreman.contract import CONTRACT_PATH, parse_contract
 from foreman.delivery import LiveRun, compile_delivery
 from foreman.dispatch import DispatchRun
 from foreman.dry_run import SCRIPTED_USAGE, DryRun, ScriptHandler
@@ -936,11 +936,13 @@ class GitWaveTest(TestCase):
         self.assertIn("FAIL accounts.test.ts", cursor.halt.detail)
         self.assertTrue(cursor.halt.detail.endswith("# fail 0\n"))
 
-    def test_dependent_prepare_reuses_the_exact_published_green_report(self):
+    def test_same_lane_and_dependent_prepares_reuse_exact_published_green_report(self):
         test_lane_workspace.LaneWorkspaceTest.setUp(self)
         upstream, downstream = PLAN.lanes[:2]
+        first = upstream.slices
+        upstream = replace(upstream, slices=(*first, PLAN.lanes[2].slices[0]))
         plan = LanePlan(
-            (upstream, replace(downstream, prerequisites=upstream.slices)),
+            (upstream, replace(downstream, prerequisites=first)),
             PLAN.integration,
         )
         branch = test_lane_workspace.PARENT_BRANCH
@@ -1025,16 +1027,106 @@ class GitWaveTest(TestCase):
             head = upstream_cursor.work.published_head
             self.assertEqual(head, upstream_cursor.checks.verified_head)
             self.assertEqual(upstream_cursor.checks.base_tests, {})
-            with patch.object(beta, "check", wraps=beta.check) as check:
-                reused = wave(state)["lane_build"].cursors["beta"]
-                check.assert_not_called()
-                self.assertEqual(reused.work.attempt_head, head)
-                self.assertTrue(reused.checks.base_tests)
+            command = parse_contract(alpha.tracked_file(self.base, CONTRACT_PATH)).check
+            reused = wave(state)["lane_build"].cursors
+            self.assertEqual(
+                reused["alpha"].checks.base_tests, reused["beta"].checks.base_tests
+            )
+            for cursor in reused.values():
+                self.assertEqual(cursor.next.step, "edit")
+                self.assertEqual(cursor.work.attempt_head, head)
+                self.assertTrue(cursor.checks.base_tests)
+            self.assertEqual(
+                [row.cwd for row in self.host.ran if row.command == command],
+                [alpha.root],
+            )
 
-                workspaces["alpha"] = LaneWorkspace(self.parent, branch, "alpha")
-                checked = wave(state)["lane_build"].cursors["beta"]
-                check.assert_called_once()
-                self.assertEqual(checked.checks.base_tests, reused.checks.base_tests)
+            (alpha.root / "gamma.txt").write_text("new tree")
+            alpha.commit("Tree changed")
+            changed = alpha.inspect().head
+            cursor = upstream_cursor.model_copy(
+                update={
+                    "work": upstream_cursor.work.model_copy(
+                        update={"published_head": changed}
+                    )
+                }
+            )
+            steps = lane_steps(run, plan, branch)
+            self.assertEqual(steps.prepare(upstream, state, cursor)().next.step, "edit")
+            self.assertEqual(
+                [row.cwd for row in self.host.ran if row.command == command],
+                [alpha.root, alpha.root],
+            )
+
+            other = command.replace('name="check"', 'name="other profile"')
+            tree = alpha.replace_tree_file(
+                alpha.tree(self.base),
+                CONTRACT_PATH,
+                contract_text(other, wrapped=False),
+            )
+            other_base = alpha.commit_tree(
+                tree, (self.base,), "Other contract", stable=True
+            )
+            profile = {
+                **state,
+                "run": state["run"].model_copy(update={"base_sha": other_base}),
+            }
+            distinct = steps.prepare(upstream, profile, cursor)()
+            self.assertEqual(distinct.next.step, "edit")
+            self.assertTrue(
+                any("other profile" in test for test in distinct.checks.base_tests)
+            )
+            self.assertEqual(
+                [row.cwd for row in self.host.ran if row.command == other], [alpha.root]
+            )
+
+    def test_failed_and_history_sensitive_baselines_run_again(self):
+        test_lane_workspace.LaneWorkspaceTest.setUp(self)
+        (alpha, *_) = PLAN.lanes
+        plan = LanePlan((alpha,), PLAN.integration)
+        branch = test_lane_workspace.PARENT_BRANCH
+        workspace = LaneWorkspace(self.parent, branch, alpha.id)
+        workspace.open(self.base)
+        lane = StageRun(workspace, DryRun(), None, 3, Mock(), Mock())
+        run = replace(lane, workspace=self.parent, for_lane=lambda *_: lane)
+        steps = lane_steps(run, plan, branch)
+        initial = state_for(plan, base=self.base)
+        state = {
+            **initial,
+            "run": initial["run"].model_copy(update={"request": "Build"}),
+            "lane_build": LaneBuild(cursors={alpha.id: LaneCursor()}),
+        }
+        pinned = parse_contract(workspace.tracked_file(self.base, CONTRACT_PATH)).check
+        cursor = LaneCursor(work=WorkState(published_head=self.base))
+
+        for command, history in (
+            (f"{pinned}; exit 1", False),
+            (f"git log -1 --format=%s && {pinned}", True),
+        ):
+            with self.subTest(history=history):
+                contract = contract_text(command, wrapped=False)
+                if history:
+                    contract += b"\ncheck_uses_git_history: true\n"
+                tree = workspace.replace_tree_file(
+                    workspace.tree(self.base), CONTRACT_PATH, contract
+                )
+                base = workspace.commit_tree(
+                    tree, (self.base,), "Check profile", stable=True
+                )
+                profile = {
+                    **state,
+                    "run": state["run"].model_copy(update={"base_sha": base}),
+                }
+                for _ in range(2):
+                    prepared = steps.prepare(alpha, profile, cursor)()
+                    if history:
+                        self.assertEqual(prepared.next.step, "edit")
+                    else:
+                        self.assertEqual(prepared.halt.code, Halt.base_check_failed)
+                self.assertEqual(
+                    [row.cwd for row in self.host.ran if row.command == command],
+                    [workspace.root] * 2,
+                )
 
     def test_im25_a_surviving_lane_mutation_moves_its_cursor_to_edit_before_the_cap(
         self,
@@ -2490,6 +2582,9 @@ class FinalCandidateProofTest(TestCase):
             "from pathlib import Path\n"
             "import runpy, sys, xml.etree.ElementTree as xml\n"
             "sys.path.insert(0, str(Path.cwd()))\n"
+            "source = Path('listing.py')\n"
+            "if source.is_file():\n"
+            "    compile(source.read_text(), str(source), 'exec')\n"
             "suite = xml.Element('testsuite', name='slice')\n"
             "for path in sorted(Path.cwd().glob('test_*.py')):\n"
             "    case = xml.SubElement(suite, 'testcase', file=path.name, name='behavior')\n"
@@ -2737,16 +2832,32 @@ class FinalCandidateProofTest(TestCase):
                 self.assertIsNone(workspace.remote_head(workspace.branch))
 
     def test_IM26_failing_earlier_assertion_blocks_the_next_slice(self):
-        state, _, lane, workspace, forge, _, advance = self.fixture("imports")
+        failure = self.check_next_slice(
+            "imports", "def list_ids():\n    return ['leon', 'legistar']\n"
+        )
+        self.assertIn("test_listing.py", failure)
+
+    def test_build_failure_before_junit_names_compiler_error_without_missing_test_ids(
+        self,
+    ):
+        failure = self.check_next_slice("build", "def list_ids(:\n    return []\n")
+        self.assertIn(
+            f"failed before producing JUnit output for {TEST_REPORT}.",
+            failure,
+        )
+        self.assertIn("SyntaxError: invalid syntax", failure)
+        self.assertNotIn("(missing)", failure)
+        self.assertNotIn("#11 criterion", failure)
+
+    def check_next_slice(self, mode, source):
+        state, _, lane, workspace, forge, _, advance = self.fixture(mode)
         for _ in range(4):
             state = advance(state)
         cursor = state["lane_build"].cursors[lane.id]
         self.assert_published(workspace, cursor)
         parent = cursor.work.published_head
         baseline = workspace.check(base=self.base, log=None)
-        (workspace.root / "listing.py").write_text(
-            "def list_ids():\n    return ['leon', 'legistar']\n"
-        )
+        (workspace.root / "listing.py").write_text(source)
         work = WorkState(
             branch=workspace.branch,
             base="main",
@@ -2777,11 +2888,11 @@ class FinalCandidateProofTest(TestCase):
             prior_proofs=[cursor.checks.slice_proofs[11]],
         )
         self.assertEqual(edit["checks"].verify, "fail")
-        self.assertIn("test_listing.py", edit["checks"].failure_output)
         self.assertEqual(workspace.remote_head(workspace.branch), parent)
         self.assertEqual(
             workspace.changed_files(parent, workspace.tree(None)), {"listing.py"}
         )
+        return edit["checks"].failure_output
 
     def assert_published(self, workspace, cursor, *, paths=("test_listing.py",)):
         head = workspace.remote_head(workspace.branch)

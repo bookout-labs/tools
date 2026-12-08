@@ -176,14 +176,20 @@ def accept_red_tests(
                 )
                 command = red_check or command
                 assert checks.base_tests is not None
-                evidence = rejected(
-                    checks.base_tests,
-                    checked.report(),
-                    checks.test_report,
-                    batch_tests(receipt["output"])
-                    if state["plan"].batch_issues
-                    else None,
-                )
+                report = checked.report()
+                if checked.exit and checked.missing and not report:
+                    evidence = (
+                        "The check could not prove that the new tests fail at the base."
+                    )
+                else:
+                    evidence = rejected(
+                        checks.base_tests,
+                        report,
+                        checks.test_report,
+                        batch_tests(receipt["output"])
+                        if state["plan"].batch_issues
+                        else None,
+                    )
             except ReportUnreadable as exc:
                 evidence = str(exc)
     except (ContainerUnavailable, WorkspaceError) as exc:
