@@ -63,15 +63,6 @@ def active(workspace: "Workspace", state: "DeliveryState") -> int | None:
     return children[completed] if completed < len(children) else None
 
 
-def through(plan: "PlanState", child: int | None) -> "PlanState":
-    if child is None:
-        return plan
-    end = plan.batch_issues.index(child) + 1
-    return plan.model_copy(
-        update={"batch_issues": plan.batch_issues[:end], "slices": plan.slices[:end]}
-    )
-
-
 def only(plan: "PlanState", child: int | None) -> "PlanState":
     if child is None:
         return plan

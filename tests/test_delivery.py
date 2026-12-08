@@ -1101,7 +1101,8 @@ class WorkerInputTests(unittest.TestCase):
                 ("fixture-owner", 987654, "43.21"),
             )
         self.assertEqual(
-            set(STAGES) - {"trace_write", "trace_check"}, {node for node, _, _ in calls}
+            set(STAGES) - {"implement_proof", "trace_write", "trace_check"},
+            {node for node, _, _ in calls},
         )
         # The second builder call is sent after the first one's session was saved and attempts were recorded. No step holds the
         # start, whose login and caps every reader takes from the run context.

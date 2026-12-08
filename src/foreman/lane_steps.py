@@ -7,15 +7,13 @@ from foreman.dispatch import DispatchResult, DispatchRun
 from foreman.lane_tree import prerequisite_start
 from foreman.lane_wave import LaneSteps
 from foreman.lane_workspace import (
-    LaneProof,
     LaneWorkspace,
     NoChangeProof,
     confirmed_heads,
-    visible_tests,
 )
 from foreman.lanes import BuildLane, LanePlan
 from foreman.outcomes import Halt, stopped
-from foreman.proof import needs_tests
+from foreman.proof import confirmed_proof
 from foreman.publication import commit_message
 from foreman.stage_output import DispatchStage, ImplementOutput
 from foreman.state import (
@@ -28,7 +26,7 @@ from foreman.state import (
     LaneStep,
 )
 from foreman.steps import StageRun
-from foreman.steps.implement import edit, mutate, tests
+from foreman.steps.implement import edit, mutate
 from foreman.workspace import (
     ContainerUnavailable,
     ImplementationRejected,
@@ -49,8 +47,6 @@ def lane_steps(run: StageRun, plan: LanePlan, branch: str) -> LaneSteps:
         lane: BuildLane, state: DeliveryState, name: DispatchStage
     ) -> DispatchRun:
         work = state.get("work", WorkState())
-        if name == "implement_tests":
-            state = {**state, "builder_session": None}
         return stages[lane.id].dispatch(name, state, work.owned)
 
     def confirmed(base: str, build: LaneBuild) -> dict[int, str]:
@@ -134,12 +130,9 @@ def lane_steps(run: StageRun, plan: LanePlan, branch: str) -> LaneSteps:
             checked = cursor.checks.for_attempt().model_copy(
                 update={"base_tests": baseline}
             )
-            next_step = (
-                "tests" if any(map(needs_tests, state["plan"].build_slices)) else "edit"
-            )
             return cursor.model_copy(
                 update={
-                    "next": LaneNext(slice=cursor.next.slice, step=next_step),
+                    "next": LaneNext(slice=cursor.next.slice, step="edit"),
                     "checks": checked,
                     "dispatch": {},
                     "question": "",
@@ -168,11 +161,8 @@ def lane_steps(run: StageRun, plan: LanePlan, branch: str) -> LaneSteps:
         assert child is not None
         step = cursor.next.step
         next_step: LaneStep = step
-        accepted = cursor.accepted_receipts.copy()
         build = state.get("lane_build")
         assert build is not None
-        journal = dispatch(lane, state, "implement").journal
-        assert journal is not None
         cancelled = state.get("stop") == "cancelled"
         update: DeliveryUpdate
         try:
@@ -184,7 +174,7 @@ def lane_steps(run: StageRun, plan: LanePlan, branch: str) -> LaneSteps:
                     return cursor
                 next_step = "prepare"
             elif step == "mutate":
-                update = mutate(state, local, attempt_parent=work.attempt_head)
+                update = mutate(state, local, receipt=receipt)
                 next_step = (
                     "edit"
                     if update.get("checks", cursor.checks).verify == "survived"
@@ -192,40 +182,17 @@ def lane_steps(run: StageRun, plan: LanePlan, branch: str) -> LaneSteps:
                 )
             else:
                 receipts = {
-                    key: value
+                    issue: proof
                     for saved in build.cursors.values()
-                    for key, value in saved.accepted_receipts.items()
+                    for issue, proof in saved.checks.slice_proofs.items()
                 }
-                prior = visible_tests(
-                    workspace,
-                    work.attempt_head,
-                    confirmed(base, build),
-                    receipts,
-                    journal,
-                )
-                current = visible_tests(
-                    workspace,
-                    work.attempt_head,
-                    {child: work.attempt_head},
-                    accepted,
-                    journal,
-                ).declarations
-                proof = LaneProof(item, prior, current)
-                if step == "tests":
-                    assert receipt is not None
-                    update = tests(state, local, receipt=receipt, lane=proof)
-                    checked = update.get("checks", cursor.checks)
-                    if (
-                        not update.get("halt")
-                        and checked.accepted_digest
-                        and not checked.failure_output
-                    ):
-                        attempt_id = receipt.get("attempts", [])[-1].get("attempt_id")
-                        assert attempt_id is not None
-                        accepted[child] = attempt_id
-                        next_step = "edit"
-                elif step == "edit":
-                    update = edit(state, local, receipt=receipt, lane=proof)
+                prior = [
+                    confirmed_proof(issue, workspace.tree(head), receipts)
+                    for issue, head in confirmed(base, build).items()
+                    if workspace.contains_commit(work.attempt_head, head)
+                ]
+                if step == "edit":
+                    update = edit(state, local, receipt=receipt, prior_proofs=prior)
                     if (
                         not update.get("human_question")
                         and update.get("checks", cursor.checks).verify == "pass"
@@ -241,6 +208,8 @@ def lane_steps(run: StageRun, plan: LanePlan, branch: str) -> LaneSteps:
                         return cursor
                     no_change = None
                     if workspace.tree(work.attempt_head) == cursor.checks.checked_tree:
+                        journal = dispatch(lane, state, "implement").journal
+                        assert journal is not None
                         attempt = next(
                             row
                             for row in reversed(state.get("attempts", []))
@@ -261,7 +230,7 @@ def lane_steps(run: StageRun, plan: LanePlan, branch: str) -> LaneSteps:
                         item,
                         cursor.checks,
                         commit_message(state, cursor.model),
-                        prior.paths,
+                        {path for proof in prior for path in proof.paths},
                         proof=no_change,
                     )
                     update = {
@@ -288,8 +257,7 @@ def lane_steps(run: StageRun, plan: LanePlan, branch: str) -> LaneSteps:
         if published:
             checks = checks.model_copy(
                 update={
-                    "accepted_digest": "",
-                    "acceptance_tests": [],
+                    "candidate_tests": [],
                     "verify": "",
                     "failure_output": "",
                     "check_exit_code": None,
@@ -302,7 +270,6 @@ def lane_steps(run: StageRun, plan: LanePlan, branch: str) -> LaneSteps:
                 ),
                 "work": update.get("work", work),
                 "checks": checks,
-                "accepted_receipts": accepted,
                 "dispatch": {},
                 "question": update.get("human_question", ""),
                 "model": update.get("models_used", {}).get("implement", cursor.model),

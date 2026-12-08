@@ -18,6 +18,7 @@ from foreman.readiness import MergeState
 from foreman.skill_rules import SkillFailureReason
 from foreman.stage_output import (
     AttemptRecord,
+    CandidateAssertion,
     DispatchContinuation,
     DispatchPlanRecord,
     DispatchStage,
@@ -75,6 +76,12 @@ class StartSettings(BaseModel, frozen=True, extra="forbid"):
 FAILED = ("fail", "weakened", "survived")
 
 
+class SliceProof(BaseModel, frozen=True, extra="forbid"):
+    tree: str
+    tests: list[CandidateAssertion]
+    paths: list[str] = []
+
+
 class ChecksState(BaseModel, frozen=True, extra="forbid"):
     # Failed checks cannot be recovered after attempt observations are reset.
     verify_failures: int = 0
@@ -99,6 +106,8 @@ class ChecksState(BaseModel, frozen=True, extra="forbid"):
     verify: Literal["", "pass", "fail", "weakened", "survived"] = ""
     failure_output: str = ""
     checked_tree: str = ""
+    candidate_tests: list[str] = []
+    slice_proofs: dict[int, SliceProof] = {}
     verified_head: str = ""
 
     def candidate_base(self, pinned: str) -> str:
@@ -113,6 +122,7 @@ class ChecksState(BaseModel, frozen=True, extra="forbid"):
             base_tests=self.base_tests,
             acceptance_tests=self.acceptance_tests,
             accepted_digest=self.accepted_digest,
+            slice_proofs=self.slice_proofs,
             verify_failures=self.verify_failures,
             mutation=self.mutation,
             sample_cap=self.sample_cap,
@@ -123,7 +133,7 @@ class ChecksState(BaseModel, frozen=True, extra="forbid"):
         )
 
 
-SCHEMA_VERSION = 53
+SCHEMA_VERSION = 54
 
 
 def checkpoint_serializer() -> JsonPlusSerializer:
@@ -203,7 +213,7 @@ class BuilderSession(TypedDict):
     fingerprint: str
 
 
-LaneStep = Literal["prepare", "tests", "edit", "mutate", "commit", "publish"]
+LaneStep = Literal["prepare", "edit", "mutate", "commit", "publish"]
 
 
 class LaneNext(BaseModel, frozen=True, extra="forbid"):
@@ -228,7 +238,6 @@ class LaneCursor(BaseModel, frozen=True, extra="forbid"):
     dispatch: DispatchContinuation = {}
     question: str = ""
     halt: LaneHalt | None = None
-    accepted_receipts: dict[int, str] = {}
 
 
 class LaneCall(BaseModel, frozen=True, extra="forbid"):

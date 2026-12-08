@@ -69,6 +69,7 @@
 | Acceptance tests | Tests and fixtures a separate worker in the verifier role writes from the cleared plan and the base tree during Implement. Plain code proves the check collects them and that they fail at the base. The builder cannot edit them. |
 | Test ID | The case's file made relative to the checkout root, empty when the report names none, its enclosing suite names, its classname and its name, read from the contract's JUnit XML test reports. Cases that share an ID are one test with a count: it passed only if every case passed, and a lower count than the base's is a missing test. |
 | Checked tree | The exact tree whose unchanged contents passed the contract's check command, including the accepted tests. |
+| Final-candidate proof | A large-plan slice receipt that binds the independent criterion-to-test mapping and failed behavior controls to the exact green tree. |
 | Mutation check | After a passing check, plain code flips a capped sample of changed lines with the contract's pinned tool and reruns the tests. A mutation no test notices goes back to the builder as a finding. The builder adds a test that notices it or names it an equivalent mutation, with the reason no test can, and the next sample leaves it out. Review rules on each claim, and a rejected claim is a blocking finding. |
 | Receipt | Saved evidence of one observed GitHub, Git or worker result. |
 | PR explanation | The four sections Joe reads to understand the change, find it in the drawings, check what he would see, and stop or reverse it. |

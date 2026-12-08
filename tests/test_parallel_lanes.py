@@ -24,9 +24,11 @@ from foreman.adapters import Outcome
 from foreman.budget import budget_stop, reservation_with_known_charges
 from foreman.check_output import CheckEvidence
 from foreman.config import load_config
+from foreman.contract import CONTRACT_PATH
 from foreman.delivery import LiveRun, compile_delivery
 from foreman.dispatch import DispatchRun
 from foreman.dry_run import SCRIPTED_USAGE, DryRun, ScriptHandler
+from foreman.lane_questions import lane_questions
 from foreman.lane_steps import lane_steps
 from foreman.lane_wave import LaneSteps, prepare_wave, resume_lane_build, run_wave
 from foreman.lane_workspace import LaneWorkspace, NoChangeProof
@@ -46,7 +48,11 @@ from foreman.runner import (
     saved_run,
 )
 from foreman.skill_rules import SkillMissing
-from foreman.stage_output import LARGE_PLAN_TRACE, ImplementOutput, spec_digest
+from foreman.stage_output import (
+    LARGE_PLAN_TRACE,
+    ImplementOutput,
+    spec_digest,
+)
 from foreman.state import (
     SCHEMA_VERSION,
     ChecksState,
@@ -58,6 +64,7 @@ from foreman.state import (
     PlanState,
     ReviewState,
     RunState,
+    SliceProof,
     StartSettings,
     TraceCursor,
     WorkState,
@@ -71,7 +78,7 @@ from foreman.workspace import (
     LiveWorkspace,
     WorkspaceError,
 )
-from publication_fixture import VERIFY_SKILL_PATH
+from publication_fixture import TEST_REPORT, VERIFY_SKILL_PATH, contract_text
 from test_runner import FakeGitHub, comment
 from tests.skill_fixture import skill_fixture
 
@@ -992,7 +999,24 @@ class GitWaveTest(TestCase):
                 pending = applied(state, prepare_wave(state, run, plan, steps))
                 return applied(pending, run_wave(pending, run, plan, steps))
 
-            for expected in ("mutate", "commit", "publish", "prepare"):
+            state = wave(state)
+            cursor = state["lane_build"].cursors["alpha"]
+            self.assertEqual(cursor.next.step, "mutate")
+            state["lane_build"].cursors["alpha"] = cursor.model_copy(
+                update={
+                    "next": LaneNext(step="commit"),
+                    "checks": cursor.checks.model_copy(
+                        update={
+                            "slice_proofs": {
+                                11: SliceProof(
+                                    tree=cursor.checks.checked_tree, tests=[]
+                                )
+                            }
+                        }
+                    ),
+                }
+            )
+            for expected in ("publish", "prepare"):
                 state = wave(state)
                 upstream_cursor = state["lane_build"].cursors["alpha"]
                 self.assertEqual(upstream_cursor.next.step, expected)
@@ -1044,19 +1068,18 @@ class GitWaveTest(TestCase):
                 for_lane=lambda branch, name: local,
             )
             steps = lane_steps(run, plan, branch)
-            saved = applied(state, prepare_wave(state, run, plan, steps))
             proof = ChecksState(
                 verify="survived",
                 verify_failures=3,
                 failure_output="A mutation survived.",
             )
             with patch("foreman.steps.implement.survived", return_value=proof):
-                halted = applied(saved, run_wave(saved, run, plan, steps))
-        self.assertEqual(
-            (halted["halt"], halted["checks"].verify_failures, halted["attempts"]),
-            (Halt.failed_check_cap, 3, []),
-        )
-        retained = halted["lane_build"].cursors["alpha"]
+                retained = steps.advance(
+                    plan.lanes[0],
+                    {**state, "work": work},
+                    cursor,
+                    {"output": {"controls": [], "fixtures": []}},
+                )
         self.assertEqual(
             (retained.next.step, retained.checks, retained.halt), ("edit", proof, None)
         )
@@ -1076,7 +1099,7 @@ class GitWaveTest(TestCase):
         sibling_container, _ = sibling.container_route(self.base)
         (lane.root / "alpha.txt").write_text("approved")
         work = WorkState(branch=lane.branch, base="main", attempt_head=self.base)
-        checks = ChecksState(checked_tree=lane.tree(None))
+        checks = test_lane_workspace.checked_slice(lane, 11)
         state = {
             **state_for(plan, base=self.base),
             "lane_build": LaneBuild(
@@ -1257,10 +1280,12 @@ class IntegrationTest(TestCase):
             )
             worktree.open(initial)
             work = WorkState(branch=worktree.branch, base="main", attempt_head=initial)
+            receipts = {}
             for item in lane.slices:
                 if item.files:
                     self.edit(item, worktree.root)
-                checks = ChecksState(checked_tree=worktree.tree(None))
+                checks = test_lane_workspace.checked_slice(worktree, item.issue)
+                receipts.update(checks.slice_proofs)
                 proof = NoChangeProof(
                     work.attempt_head,
                     ImplementOutput(
@@ -1281,7 +1306,10 @@ class IntegrationTest(TestCase):
                 commits[item.issue] = head
                 work = work.model_copy(update={"attempt_head": head})
             cursors[lane.id] = LaneCursor(
-                next=LaneNext(slice=len(lane.slices)), work=work, model=GPT
+                next=LaneNext(slice=len(lane.slices)),
+                work=work,
+                model=GPT,
+                checks=ChecksState(slice_proofs=receipts),
             )
             tips[lane.id] = work.published_head
         work = WorkState(branch=test_lane_workspace.PARENT_BRANCH, base="main")
@@ -1290,6 +1318,11 @@ class IntegrationTest(TestCase):
             "work": work,
             "lane_build": LaneBuild(cursors=cursors),
         }
+        state["plan"] = state["plan"].model_copy(
+            update={
+                "slices": [{**item, "criteria": []} for item in state["plan"].slices]
+            }
+        )
         return state, tips, commits
 
     def test_integration_commit_preserves_run_id_on_commit_and_resume(self):
@@ -1432,80 +1465,47 @@ class IntegrationTest(TestCase):
         self.assertEqual(exhausted["halt"], Halt.failed_check_cap)
         self.assertEqual(exhausted["checks"].verify_failures, 3)
 
-    def test_accepted_test_receipts_require_unique_ids_and_preserve_files(self):
+    def test_integration_rejects_missing_stale_or_changed_slice_proof(self):
         from foreman.lane_integration import prepare_integration
 
-        state, _, _ = self.finished_lanes()
-        state["plan"] = state["plan"].model_copy(
-            update={
-                "slices": [
-                    {
-                        **item,
-                        "criteria": [
-                            {
-                                "text": "The existing fixture has proof.",
-                                "proof": {"kind": "test"},
-                            }
-                        ],
-                    }
-                    if item["title"] in {"Early work", "Other work"}
-                    else item
-                    for item in state["plan"].slices
-                ]
-            }
-        )
-        run = StageRun(
-            self.parent,
-            DryRun(),
-            None,
-            3,
-            Mock(return_value=Mock(journal=self.journal)),
-            Mock(),
-        )
-        rejected = prepare_integration(state, run, self.plan)
-        self.assertEqual(rejected["halt"], Halt.implementation_rejected)
-        self.assertIn(
-            "#11 criterion 1 has no declared test proof", rejected["halt_detail"]
-        )
-
+        state, _, commits = self.finished_lanes()
+        run = StageRun(self.parent, DryRun(), None, 3, Mock(), Mock())
         build = state["lane_build"]
-
-        def receipt(lane, child, path):
-            attempt = f"accepted-{lane}-{path}"
-            tests = [
-                {
-                    "path": path,
-                    "criterion": f"#{child} criterion 1",
-                    "test_id": '["", [""], "", "check"]',
+        cursor = build.cursors["alpha"]
+        tree = self.parent.tree(commits[11])
+        for candidate, expected in (
+            (None, "Slice #11 has no final-candidate proof"),
+            (
+                SliceProof(tree=self.parent.tree(self.base), tests=[]),
+                "Slice #11 has no final-candidate proof",
+            ),
+            (
+                SliceProof(tree=tree, tests=[], paths=["early.txt"]),
+                "Earlier published tests changed: early.txt",
+            ),
+        ):
+            with self.subTest(candidate=candidate):
+                receipts = dict(cursor.checks.slice_proofs)
+                if candidate is None:
+                    del receipts[11]
+                else:
+                    receipts[11] = candidate
+                changed = cursor.model_copy(
+                    update={
+                        "checks": cursor.checks.model_copy(
+                            update={"slice_proofs": receipts}
+                        )
+                    }
+                )
+                local = {
+                    **state,
+                    "lane_build": build.model_copy(
+                        update={"cursors": {**build.cursors, "alpha": changed}}
+                    ),
                 }
-            ]
-            self.journal.reserve(attempt)
-            self.journal.send(attempt)
-            self.journal.finish(
-                attempt, WorkerResult(Outcome("ran", {"tests": tests}), None)
-            )
-            cursor = build.cursors[lane]
-            return cursor.model_copy(update={"accepted_receipts": {child: attempt}})
-
-        alpha = receipt("alpha", 11, "items.txt")
-        beta = receipt("beta", 13, "other.txt")
-        state["lane_build"] = build.model_copy(
-            update={"cursors": {**build.cursors, "alpha": alpha, "beta": beta}}
-        )
-        duplicate = prepare_integration(state, run, self.plan)
-        self.assertEqual(duplicate["halt"], Halt.implementation_rejected)
-        self.assertIn(
-            "declared for both #11 criterion 1 and #13 criterion 1",
-            duplicate["halt_detail"],
-        )
-
-        alpha = receipt("alpha", 11, "early.txt")
-        state["lane_build"] = build.model_copy(
-            update={"cursors": {**build.cursors, "alpha": alpha}}
-        )
-        drift = prepare_integration(state, run, self.plan)
-        self.assertEqual(drift["halt"], Halt.implementation_rejected)
-        self.assertIn("Accepted test early.txt from slice #11", drift["halt_detail"])
+                rejected = prepare_integration(local, run, self.plan)
+                self.assertEqual(rejected["halt"], Halt.implementation_rejected)
+                self.assertIn(expected, rejected["halt_detail"])
 
     def test_git_conflicts_name_each_affected_path_and_source(self):
         from foreman.lane_integration import prepare_integration
@@ -1530,7 +1530,7 @@ class IntegrationTest(TestCase):
                     work = WorkState(
                         branch=workspace.branch, base="main", attempt_head=self.base
                     )
-                    checks = ChecksState(checked_tree=workspace.tree(None))
+                    checks = test_lane_workspace.checked_slice(workspace, item.issue)
                     head = workspace.commit_slice(work, item, checks, "Slice", ())
                     work = workspace.publish_slice(
                         work.model_copy(update={"head_sha": head}),
@@ -1643,6 +1643,10 @@ class IntegrationTest(TestCase):
 
         def lane_handler(workspace):
             def run(stage, model, state, prompt):
+                if stage == "implement_proof":
+                    return Outcome(
+                        "ran", {"controls": [], "fixtures": []}, usage=SCRIPTED_USAGE
+                    )
                 title = PlanState.model_validate(state["plan"]).slices[0]["title"]
                 item = next(item for item in self.items if item.title == title)
                 question = builder(item, workspace, state, prompt)
@@ -1782,8 +1786,9 @@ class IntegrationTest(TestCase):
         self.assertIsNotNone(beta)
         self.assertIsNone(build.cursors["alpha"].work.published_head)
         self.assertEqual(build.cursors["consumer"].next, LaneNext())
-        self.assertEqual(
-            len([row for row in gate["attempts"] if row.get("slice_issue")]), 3
+        self.assertCountEqual(
+            [row["stage"] for row in gate["attempts"] if row.get("slice_issue")],
+            ["implement", "implement", "implement", "implement_proof"],
         )
         self.assertEqual(
             [
@@ -2176,6 +2181,10 @@ class IntegrationTest(TestCase):
 
         def lane_handler(workspace):
             def run(stage, model, state, prompt):
+                if stage == "implement_proof":
+                    return Outcome(
+                        "ran", {"controls": [], "fixtures": []}, usage=SCRIPTED_USAGE
+                    )
                 title = PlanState.model_validate(state["plan"]).slices[0]["title"]
                 self.assertEqual(
                     Path(RunState.model_validate(state["run"]).workspace),
@@ -2435,8 +2444,17 @@ class IntegrationTest(TestCase):
         self.assertEqual(attempts[interrupted], 2)
         self.assertEqual(attempts[self.items[0].title], 1)
         charges = [row for row in gate["attempts"] if row.get("slice_issue")]
-        self.assertEqual(len(charges), len(children) + 1)
-        lane_models = {row["model"] for row in charges if row["outcome"] == "ran"}
+        self.assertCountEqual(
+            [
+                row["slice_issue"]
+                for row in charges
+                if row["stage"] == "implement_proof"
+            ],
+            children.values(),
+        )
+        builders = [row for row in charges if row["stage"] == "implement"]
+        self.assertEqual(len(builders), len(children) + 1)
+        lane_models = {row["model"] for row in builders if row["outcome"] == "ran"}
         first_review = gate["review"].review_findings[0]
         self.assertEqual(
             {item["id"] for item in first_review["findings"]},
@@ -2462,3 +2480,314 @@ class IntegrationTest(TestCase):
         self.assertEqual(forge.merge_calls, [(repo, 7, branch, fixed)])
         walk(wake=True)
         self.assertEqual(len(forge.merge_calls), 1)
+
+
+class FinalCandidateProofTest(TestCase):
+    def setUp(self):
+        test_lane_workspace.LaneWorkspaceTest.setUp(self)
+        root = self.parent.root
+        check = (
+            "from pathlib import Path\n"
+            "import runpy, sys, xml.etree.ElementTree as xml\n"
+            "sys.path.insert(0, str(Path.cwd()))\n"
+            "suite = xml.Element('testsuite', name='slice')\n"
+            "for path in sorted(Path.cwd().glob('test_*.py')):\n"
+            "    case = xml.SubElement(suite, 'testcase', file=path.name, name='behavior')\n"
+            "    try:\n"
+            "        runpy.run_path(str(path))['behavior']()\n"
+            "    except AssertionError as failure:\n"
+            "        xml.SubElement(case, 'failure', type='AssertionError', message=str(failure))\n"
+            "    except Exception as failure:\n"
+            "        xml.SubElement(case, 'error', type=type(failure).__name__, message=str(failure))\n"
+            "Path('reports').mkdir(exist_ok=True)\n"
+            f"xml.ElementTree(suite).write({TEST_REPORT!r})\n"
+            "sys.exit(int(any(len(case) for case in suite)))\n"
+        )
+        (root / ".foreman" / "behavior_check.py").write_text(check)
+        command = "python3 -B .foreman/behavior_check.py"
+        (root / CONTRACT_PATH).write_bytes(contract_text(command))
+        self.parent.commit("Pin fixture behavior check")
+        self.base = self.parent.inspect().head
+        self.start = StartSettings(
+            human_login="fixture-owner", max_tokens=100, max_budget_usd="1"
+        )
+        self.journal = AttemptJournal(
+            self.enterContext(sqlite3.connect(":memory:", check_same_thread=False))
+        )
+
+    def fixture(self, mode, *, proof_kind="test", include_drive=False):
+        test = "test_listing.py"
+        source = "listing.py"
+        branch = test_lane_workspace.PARENT_BRANCH
+        files = (source,) if proof_kind == "drive" else (source, test)
+        item = LaneSlice("Build sorted listing", files, 11)
+        lane = BuildLane(f"listing-{mode}", (item,), ())
+        plan = LanePlan((lane,), Integration(None, (), None))
+        workspace = LaneWorkspace(self.parent, branch, lane.id)
+        workspace.open(self.base)
+        base = workspace.check(base=self.base, log=None)
+        self.assertEqual(base.exit, 0)
+        source_text = (
+            "def list_ids():\n    ids = ['leon', 'legistar']\n    return sorted(ids)\n"
+        )
+        static = "from listing import list_ids\n"
+        dynamic = "from importlib import import_module\nlist_ids = import_module('listing').list_ids\n"
+        correct = "def behavior():\n    assert list_ids() == ['legistar', 'leon']\n"
+        buggy = correct.replace("['legistar', 'leon']", "['leon', 'legistar']")
+        weak = "def behavior():\n    assert len(list_ids()) == 2\n"
+        verifier = {
+            "fixtures": [],
+            "controls": [
+                {
+                    "path": source,
+                    "original": "return sorted(ids)",
+                    "replacement": "import missing_listing_module"
+                    if mode == "loader"
+                    else "return list(ids)",
+                    "assertions": [
+                        {
+                            "path": test,
+                            "test_id": json.dumps([test, ["slice"], "", "behavior"]),
+                            "criterion": "#11 criterion 1",
+                        },
+                    ],
+                }
+            ],
+        }
+        if proof_kind == "drive":
+            verifier["controls"] = []
+        calls = []
+
+        def dispatch(stage, caller, owned):
+            def handle(stage, model, state, prompt):
+                calls.append(stage)
+                if stage == "implement_proof":
+                    self.assertEqual(state["checks"].checked_tree, workspace.tree(None))
+                    return Outcome("ran", verifier, usage=SCRIPTED_USAGE)
+                question = None
+                (workspace.root / source).write_text(source_text)
+                test_text = static + correct
+                if mode == "answer" and not state.get("human_answers"):
+                    test_text = static + buggy
+                    question = "The drawing requires sorted output. Should the fixture expect legistar before leon?"
+                elif mode == "answer":
+                    self.assertEqual(
+                        state["human_answers"], ["Use alphabetical order."]
+                    )
+                    self.assertEqual(
+                        (workspace.root / test).read_text(), static + buggy
+                    )
+                elif mode == "imports":
+                    self.assertEqual(
+                        (workspace.root / test).read_text(), dynamic + correct
+                    )
+                elif mode == "weak":
+                    test_text = static + weak
+                if test in files:
+                    (workspace.root / test).write_text(test_text)
+                return Outcome(
+                    "ran",
+                    {
+                        "implementation": "Build the sorted listing.",
+                        "human_question": question,
+                        "no_change": None,
+                        "equivalent_mutations": [],
+                    },
+                    usage=SCRIPTED_USAGE,
+                )
+
+            return DispatchRun(
+                handle,
+                workspace,
+                self.journal,
+                "skills",
+                stage == "implement",
+                lambda: {
+                    "models": [GPT if stage == "implement" else CLAUDE],
+                    "target": None,
+                    "instruction": "",
+                    "methods": [],
+                    "scope": None,
+                },
+                lambda *_: None,
+                self.start,
+                owned,
+            )
+
+        def apply(stage, state, receipt):
+            parsed = ImplementOutput.model_validate(receipt["output"])
+            return {
+                "models_used": {"implement": GPT},
+                "human_question": parsed.human_question or "",
+            }
+
+        forge = FakeGitHub(["Ready"])
+        local = StageRun(workspace, forge, None, 3, dispatch, apply, start=self.start)
+        parent = replace(local, workspace=self.parent, for_lane=lambda *_: local)
+        state = state_for(plan, base=self.base)
+        state["work"] = WorkState(branch=branch, base="main")
+        criteria = []
+        if proof_kind != "drive":
+            proof = {"kind": proof_kind}
+            if proof_kind == "contract":
+                proof.update(repository="test/catalog", assumption="IDs are strings.")
+            criteria.append(
+                {
+                    "text": "The listing returns IDs in alphabetical order.",
+                    "proof": proof,
+                }
+            )
+        if include_drive or proof_kind == "drive":
+            criteria.append(
+                {
+                    "text": "The operator sees the listing in the app.",
+                    "proof": {"kind": "drive", "not_drivable": None},
+                }
+            )
+        state["plan"].slices[0]["criteria"] = criteria
+        work = WorkState(branch=workspace.branch, base="main", attempt_head=self.base)
+        if mode == "imports":
+            (workspace.root / test).write_text(dynamic + correct)
+            work = work.model_copy(
+                update={"owned": dispatch("implement", state, "").fingerprint()}
+            )
+        state["lane_build"] = LaneBuild(
+            cursors={
+                lane.id: LaneCursor(
+                    next=LaneNext(step="edit"),
+                    work=work,
+                    checks=ChecksState(base_tests=base.report()),
+                ),
+            }
+        )
+
+        def advance(current):
+            steps = lane_steps(parent, plan, branch)
+            ready = applied(current, prepare_wave(current, parent, plan, steps))
+            return applied(ready, run_wave(ready, parent, plan, steps))
+
+        return state, plan, lane, workspace, forge, calls, advance
+
+    def test_IM26_drive_criteria_do_not_require_assertions_to_publish(self):
+        for kind in ("test", "contract", "drive"):
+            with self.subTest(proof_kind=kind):
+                state, _, lane, workspace, _, _, advance = self.fixture(
+                    f"sorted-{kind}", proof_kind=kind, include_drive=True
+                )
+                for _ in range(4):
+                    state = advance(state)
+                cursor = state["lane_build"].cursors[lane.id]
+                paths = () if kind == "drive" else ("test_listing.py",)
+                self.assert_published(workspace, cursor, paths=paths)
+                self.assertEqual(
+                    [test.criterion for test in cursor.checks.slice_proofs[11].tests],
+                    [] if kind == "drive" else ["#11 criterion 1"],
+                )
+
+    def test_IM26_answer_resumes_edit_of_the_same_assertion_and_publishes(self):
+        state, plan, lane, workspace, forge, calls, advance = self.fixture("answer")
+        asked = advance(state)
+        cursor = asked["lane_build"].cursors[lane.id]
+        self.assertEqual(cursor.next.step, "edit")
+        self.assertIn("fixture expect legistar", cursor.question)
+        self.assertIsNone(workspace.remote_head(workspace.branch))
+        (question,) = lane_questions(asked, plan)
+        forge.ruling(f"{question.prompt.answer_marker}\nUse alphabetical order.")
+        checked = advance(asked)
+        self.assertEqual(checked["lane_build"].cursors[lane.id].next.step, "mutate")
+        published = advance(advance(advance(checked)))
+        final = published["lane_build"].cursors[lane.id]
+        self.assertEqual(calls, ["implement", "implement", "implement_proof"])
+        self.assert_published(workspace, final)
+
+    def test_IM26_static_import_replaces_computed_import_within_the_same_write_set(
+        self,
+    ):
+        state, _, lane, workspace, _, calls, advance = self.fixture("imports")
+        for _ in range(4):
+            state = advance(state)
+            self.assertNotIn("halt", state, state.get("halt_detail"))
+        cursor = state["lane_build"].cursors[lane.id]
+        self.assertEqual(calls, ["implement", "implement_proof"])
+        self.assert_published(workspace, cursor)
+        self.assertEqual(
+            workspace.changed_files(self.base, cursor.work.published_head),
+            {"listing.py", "test_listing.py"},
+        )
+        self.assertIn(
+            "from listing import list_ids",
+            (workspace.root / "test_listing.py").read_text(),
+        )
+
+    def test_IM26_surviving_or_loader_control_cannot_publish(self):
+        for mode in ("weak", "loader"):
+            with self.subTest(mode=mode):
+                state, _, lane, workspace, _, _, advance = self.fixture(mode)
+                green = advance(state)
+                self.assertEqual(
+                    green["lane_build"].cursors[lane.id].next.step, "mutate"
+                )
+                rejected = advance(green)
+                cursor = rejected["lane_build"].cursors[lane.id]
+                self.assertEqual(cursor.next.step, "edit")
+                self.assertIn(
+                    "must fail the named assertions", cursor.checks.failure_output
+                )
+                self.assertEqual(cursor.checks.slice_proofs, {})
+                self.assertIsNone(workspace.remote_head(workspace.branch))
+
+    def test_IM26_failing_earlier_assertion_blocks_the_next_slice(self):
+        state, _, lane, workspace, forge, _, advance = self.fixture("imports")
+        for _ in range(4):
+            state = advance(state)
+        cursor = state["lane_build"].cursors[lane.id]
+        self.assert_published(workspace, cursor)
+        parent = cursor.work.published_head
+        baseline = workspace.check(base=self.base, log=None)
+        (workspace.root / "listing.py").write_text(
+            "def list_ids():\n    return ['leon', 'legistar']\n"
+        )
+        work = WorkState(
+            branch=workspace.branch,
+            base="main",
+            attempt_head=parent,
+            published_head=parent,
+            built=True,
+            candidate={"tree": workspace.tree(None)},
+        )
+        plan = state["plan"].model_copy(
+            update={
+                "batch_issues": [12],
+                "slices": [
+                    {**state["plan"].slices[0], "files": ["listing.py"]},
+                ],
+            }
+        )
+        run = StageRun(workspace, forge, None, 3, Mock(), Mock(), start=self.start)
+        edit = implement.edit(
+            {
+                **state,
+                "work": work,
+                "plan": plan,
+                "checks": cursor.checks.for_attempt().model_copy(
+                    update={"base_tests": baseline.report()}
+                ),
+            },
+            run,
+            prior_proofs=[cursor.checks.slice_proofs[11]],
+        )
+        self.assertEqual(edit["checks"].verify, "fail")
+        self.assertIn("test_listing.py", edit["checks"].failure_output)
+        self.assertEqual(workspace.remote_head(workspace.branch), parent)
+        self.assertEqual(
+            workspace.changed_files(parent, workspace.tree(None)), {"listing.py"}
+        )
+
+    def assert_published(self, workspace, cursor, *, paths=("test_listing.py",)):
+        head = workspace.remote_head(workspace.branch)
+        self.assertIsNotNone(head)
+        self.assertEqual(head, cursor.work.published_head)
+        proof = cursor.checks.slice_proofs[11]
+        self.assertEqual(proof.tree, workspace.tree(head))
+        self.assertEqual(proof.paths, list(paths))
+        self.assertIn("return sorted(ids)", (workspace.root / "listing.py").read_text())

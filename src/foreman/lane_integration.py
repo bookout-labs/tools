@@ -1,16 +1,14 @@
 """Check the combined tree and reconcile its publication on the parent branch."""
 
-import os
 import shlex
 from typing import TYPE_CHECKING
 
 from foreman.check_output import CheckOutput, ReportUnreadable
 from foreman.lane_tree import assemble_tree, integration_sources
-from foreman.lane_workspace import visible_tests
 from foreman.lanes import LanePlan, pinned_lanes
 from foreman.outcomes import Halt, stopped
 from foreman.pr_explanation import combine_implementations
-from foreman.proof import digest, weakened
+from foreman.proof import confirmed_proof, published_assertions, weakened
 from foreman.publication import commit_message
 from foreman.redaction import register_public_run_ids
 from foreman.stage_output import ImplementOutput
@@ -43,31 +41,16 @@ def integration_checks(
         tree, (base,), "Foreman combined checkout", stable=True
     )
     receipts = {
-        child: receipt
+        child: proof
         for cursor in build.cursors.values()
-        for child, receipt in cursor.accepted_receipts.items()
+        for child, proof in cursor.checks.slice_proofs.items()
     }
-    journal = run.dispatch("implement", state, "").journal
-    paths: set[str] = set()
-    declarations: dict[str, str] = {}
-    if receipts:
-        assert journal is not None
-        assembled = workspace.tree_entries(tree)
-        for child, head in confirmed.items():
-            proof = visible_tests(workspace, head, {child: head}, receipts, journal)
-            source = workspace.tree_entries(head)
-            for path in proof.paths:
-                key = os.fsencode(path)
-                if key not in source or assembled.get(key) != source[key]:
-                    raise ImplementationRejected(
-                        f"Accepted test {path} from slice #{child} at {head} differs in the combined tree."
-                    )
-            paths.update(proof.paths)
-            for test, label in proof.declarations.items():
-                if (prior := declarations.setdefault(test, label)) != label:
-                    raise ImplementationRejected(
-                        f"Test {test} is declared for both {prior} and {label}."
-                    )
+    proofs = {
+        child: confirmed_proof(child, workspace.tree(head), receipts, state["plan"])
+        for child, head in confirmed.items()
+    }
+    declarations = published_assertions(workspace, tree, proofs.values())
+    paths = {path for proof in proofs.values() for path in proof.paths}
     output = CheckOutput(run.check_log)
     with workspace.detached_checkout(combined) as root:
         candidate = LiveWorkspace(
@@ -111,8 +94,7 @@ def integration_checks(
             checks = state["checks"].model_copy(
                 update={
                     "base_tests": state["checks"].base_tests or {},
-                    "acceptance_tests": sorted(paths),
-                    "accepted_digest": digest(root, sorted(paths)),
+                    "slice_proofs": proofs,
                     "equivalent_mutations": {
                         mutation: reason
                         for cursor in build.cursors.values()
@@ -126,7 +108,7 @@ def integration_checks(
                 state["plan"],
                 candidate.changed_files(base, tree),
                 evidence,
-                declarations,
+                prior=declarations,
             ):
                 raise ReportUnreadable(problem)
             if problem := projection_failure(candidate, plan, base, tree, output):

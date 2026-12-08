@@ -37,6 +37,7 @@ from foreman.stage_output import (
     AcceptanceTestsOutput,
     Assumption,
     AttemptRecord,
+    FinalCandidateProofOutput,
     ImplementOutput,
     PlanState,
     ResearchOutput,
@@ -510,8 +511,7 @@ def accept_tests(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
     """The acceptance test writer names the files it wrote in the checkout. Foreman proves them at implement.tests (IM5)."""
     state, workspace = context.state, context.workspace
     assert isinstance(output, AcceptanceTestsOutput) and workspace is not None
-    child = active(workspace, state)
-    plan = only(state["plan"], child)
+    plan = state["plan"]
     batch_tests: dict[str, str] = {}
     if plan.batch_issues:
         required = {
@@ -551,8 +551,6 @@ def accept_tests(output: StageOutput, context: Acceptance) -> "DeliveryUpdate":
                 "path relative to the repository root."
             )
     checks = state["checks"]
-    if child:
-        paths = sorted(set(paths).union(checks.acceptance_tests))
     return {"checks": checks.model_copy(update={"acceptance_tests": paths})}
 
 
@@ -1149,6 +1147,13 @@ class ImplementTestsStage(Stage):
     step = "implement.tests"
 
 
+class ImplementProofStage(Stage):
+    model_selector = "verify"
+    model_dependency = "implement"
+    worker = "verifier"
+    step = "implement.mutate"
+
+
 class TraceWriteStage(Stage):
     step = "implement.lane_wave"
     model_selector = "verify"
@@ -1301,6 +1306,18 @@ STAGES = {
         input_fields=("run", "plan", "work", "checks"),
         # It runs before any build, so no builder's family is there to avoid (workers.verifier).
         models=lambda name, state, config: list(config.nodes["verify"].models),
+    ),
+    "implement_proof": ImplementProofStage(
+        "implement_proof.md",
+        FinalCandidateProofOutput,
+        project=implementation_projection,
+        input_fields=("run", "plan", "work", "checks"),
+        models=lambda _, state, config: order_for(
+            "verify",
+            config,
+            state.get("models_used", {}),
+            state.get("implement_models"),
+        ),
     ),
     "trace_write": TraceWriteStage(
         "trace_write.md",

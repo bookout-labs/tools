@@ -838,7 +838,9 @@ class InvalidSlicePlan(InvalidOutput):
 GateStage = Literal["triage", "research", "spec", "spec_check", "implement", "review"]
 # Verify dispatches a worker but has no gates, so no human question or answer names it.
 TraceProcedure = Literal["trace_write", "trace_check"]
-DispatchStage = GateStage | TraceProcedure | Literal["verify", "implement_tests"]
+DispatchStage = (
+    GateStage | TraceProcedure | Literal["verify", "implement_tests", "implement_proof"]
+)
 
 
 @with_config(ConfigDict(extra="forbid"))
@@ -1274,6 +1276,34 @@ class AcceptanceTestsOutput(StageOutput):
     @override
     def update(self, context: UpdateContext) -> StageUpdate:
         raise NotImplementedError("implement_tests: use checks-bound stage acceptance")
+
+
+class CandidateAssertion(Contract):
+    criterion: TrimmedText
+    path: TrimmedText
+    test_id: TrimmedText = Field(description=JUNIT_TEST_ID)
+
+
+class CandidateControl(Contract):
+    path: TrimmedText = Field(description="Owned production source file.")
+    original: str = Field(
+        min_length=1, description="Exact text occurring once in the file."
+    )
+    replacement: str = Field(
+        description="Text that deliberately breaks the promised behavior."
+    )
+    assertions: list[CandidateAssertion] = Field(min_length=1)
+
+
+class FinalCandidateProofOutput(StageOutput):
+    controls: list[CandidateControl]
+    fixtures: list[TrimmedText] = Field(
+        description="Owned fixture files the assertions depend on."
+    )
+
+    @override
+    def update(self, context: UpdateContext) -> StageUpdate:
+        return {}
 
 
 class Finding(RecordContract[FindingRecord]):

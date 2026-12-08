@@ -18,26 +18,39 @@ from foreman.check_output import (
     TestReport,
     TestResult,
     canonical_test_id,
+    test_file_matches,
 )
 from foreman.container import ContainerUnavailable, TimedOut, ended
 from foreman.contract import (
     FOREMAN_DIRECTORY,
     WORKFLOWS_PATH,
+    check_red,
     protected,
     under_directory,
 )
-from foreman.slices import batch, through
+from foreman.outcomes import Halt, stopped
+from foreman.slices import only
 from foreman.stage_output import (
     AcceptanceTestsOutput,
+    CandidateAssertion,
+    FinalCandidateProofOutput,
     FindingRecord,
     SliceRecord,
     names_mutation,
 )
-from foreman.workspace import InvalidVerifySkill
+from foreman.workspace import (
+    ImplementationRejected,
+    InvalidVerifySkill,
+    LiveWorkspace,
+    UnrecognizedCheckout,
+    WorkspaceError,
+)
 
 if TYPE_CHECKING:
+    from foreman.dispatch import DispatchResult
     from foreman.stage_output import PlanState
-    from foreman.state import ChecksState, DeliveryState
+    from foreman.state import ChecksState, DeliveryState, DeliveryUpdate, SliceProof
+    from foreman.steps import StageRun
     from foreman.worker import AttemptJournal
     from foreman.workspace import CheckLog, Workspace
 
@@ -89,67 +102,22 @@ def batch_tests(output: object) -> dict[str, str]:
 def recorded_batch_tests(
     state: "DeliveryState",
     journal: "AttemptJournal | None",
-    plan: "PlanState | None" = None,
-    *,
-    exclude: int | None = None,
 ) -> dict[str, str]:
     """Read the latest validated writer receipt for each child whose tests have reached the check."""
-    plan = plan or state["plan"]
-    if not plan.batch_issues or journal is None:
+    if not state["plan"].batch_issues or journal is None:
         return {}
-    if not batch(state):
-        if not state["checks"].accepted_digest:
-            return {}
-        attempt_id = next(
-            (
-                entry.get("attempt_id")
-                for entry in reversed(state.get("attempts", []))
-                if entry["stage"] == "implement_tests" and entry["outcome"] == "ran"
-            ),
-            None,
-        )
-        receipt = journal.read(attempt_id) if attempt_id is not None else False
-        return {} if isinstance(receipt, bool) else batch_tests(receipt.outcome.output)
-
-    labels = {
-        label
-        for label, criterion in plan.build_criteria()
-        if criterion["proof"]["kind"] in {"test", "contract"}
-        and not label.startswith(f"#{exclude} ")
-    }
-    declarations: dict[str, str] = {}
-    build = state.get("lane_build")
-    accepted = (
-        {
-            receipt
-            for cursor in build.cursors.values()
-            for receipt in cursor.accepted_receipts.values()
-        }
-        if build
-        else None
+    if not state["checks"].accepted_digest:
+        return {}
+    attempt_id = next(
+        (
+            entry.get("attempt_id")
+            for entry in reversed(state.get("attempts", []))
+            if entry["stage"] == "implement_tests" and entry["outcome"] == "ran"
+        ),
+        None,
     )
-    for entry in reversed(state.get("attempts", [])):
-        if not labels:
-            break
-        if (
-            entry["stage"] != "implement_tests"
-            or entry["outcome"] != "ran"
-            or (attempt_id := entry.get("attempt_id")) is None
-        ):
-            continue
-        if accepted is not None and attempt_id not in accepted:
-            continue
-        receipt = journal.read(attempt_id)
-        if isinstance(receipt, bool):
-            continue
-        found = {
-            test: label
-            for test, label in batch_tests(receipt.outcome.output).items()
-            if label in labels
-        }
-        declarations.update(found)
-        labels.difference_update(found.values())
-    return declarations
+    receipt = journal.read(attempt_id) if attempt_id is not None else False
+    return {} if isinstance(receipt, bool) else batch_tests(receipt.outcome.output)
 
 
 def rejected(
@@ -157,13 +125,10 @@ def rejected(
     current: TestReport,
     reports: Sequence[str],
     batch_tests: Mapping[str, str] | None = None,
-    prior: Mapping[str, str] | None = None,
 ) -> str:
     """The evidence against the acceptance tests, or an empty string when the report lists new tests and each fails (IM5).
 
     The base passed its check without them, so a new test is an ID the base's report does not list."""
-    if prior and (regressed := _batch_test_failures(prior, current, "passed")):
-        return "The earlier slice tests must still pass. " + "\n".join(regressed)
     new = {test: cases for test, cases in current.items() if test not in base}
     if batch_tests and (unproven := _batch_test_failures(batch_tests, new, "failed")):
         return "The new batch tests must fail at the base. " + "\n".join(unproven)
@@ -182,52 +147,282 @@ def rejected(
     return ""
 
 
-def red_proof(
-    workspace: "Workspace",
-    state: "DeliveryState",
-    checked: CheckEvidence,
-    output: object,
-    journal: "AttemptJournal | None",
-    *,
-    child: int | None,
-    log: "CheckLog | None",
-    visible: Mapping[str, str] | None = None,
-) -> str:
+def accept_red_tests(
+    state: "DeliveryState", run: "StageRun", receipt: "DispatchResult"
+) -> "DeliveryUpdate":
     assert "work" in state
-    checks, plan, work, admitted = (
-        state["checks"],
-        state["plan"],
-        state["work"],
-        state["run"].base_sha,
-    )
-    baseline = checks.base_tests
-    assert baseline is not None
-    prior = None
-    if child is not None:
-        declared = AcceptanceTestsOutput.model_validate(output)
-        paths = workspace.changed_files(work.attempt_head, workspace.tree(None))
-        if outside := sorted(paths.difference(test.path for test in declared.tests)):
-            return (
-                "The test writer changed files outside its acceptance proof: "
-                + ", ".join(outside)
-            )
-        if visible is None and work.attempt_head != admitted:
-            parent = workspace.check(base=admitted, commit=work.attempt_head, log=log)
-            if parent.exit:
-                return f"The repository check did not pass at slice attempt parent {work.attempt_head}."
-            baseline = parent.report()
-        prior = (
-            recorded_batch_tests(state, journal, through(plan, child), exclude=child)
-            if visible is None
-            else visible
+    update = run.apply("implement_tests", state, receipt)
+    if halt := update.get("halt"):
+        return {**update, "stop": halt}
+    assert "output" in receipt
+    work, prior, workspace = state["work"], state["checks"], run.workspace
+    checks = update.get("checks", prior)
+    output = CheckOutput(run.check_log)
+    checked = None
+    command = checks.check
+    try:
+        work = work.model_copy(
+            update={"owned": run.dispatch("implement", state, "").fingerprint()}
         )
-    return rejected(
-        baseline,
-        checked.report(),
-        checks.test_report,
-        batch_tests(output) if plan.batch_issues else None,
-        prior,
+        base = checks.candidate_base(state["run"].base_sha)
+        weakness = weakened_paths(
+            workspace, checks, workspace.changed_files(base, workspace.tree(None))
+        )
+        evidence = weakness
+        if not weakness:
+            try:
+                red_check, checked = check_red(
+                    workspace, base=state["run"].base_sha, log=output
+                )
+                command = red_check or command
+                assert checks.base_tests is not None
+                evidence = rejected(
+                    checks.base_tests,
+                    checked.report(),
+                    checks.test_report,
+                    batch_tests(receipt["output"])
+                    if state["plan"].batch_issues
+                    else None,
+                )
+            except ReportUnreadable as exc:
+                evidence = str(exc)
+    except (ContainerUnavailable, WorkspaceError) as exc:
+        reason = (
+            Halt.env_unavailable
+            if isinstance(exc, ContainerUnavailable)
+            else Halt.git_failed
+        )
+        return {**update, **stopped(reason, str(exc)), "work": work, "checks": prior}
+    if not evidence:
+        accepted = checks.model_copy(
+            update={
+                "accepted_digest": digest(workspace.root, checks.acceptance_tests),
+                "verify": "",
+                "failure_output": "",
+            }
+        )
+        return {**update, "work": work, "checks": accepted}
+    ran = (
+        f"\n\nCheck {command!r} {ended(checked.exit)} with the tests.\n\n"
+        f"{output.failure(checked)}"
+        if checked
+        else ""
     )
+    checks = checks.model_copy(
+        update={
+            "verify": "weakened" if weakness else "",
+            "verify_failures": checks.verify_failures + 1,
+            "failure_output": evidence + ran,
+        }
+    )
+    if (failures := run.failed_checks(checks)) >= run.max_rounds:
+        detail = f"The acceptance tests were rejected {failures} times. {evidence}"
+        return {
+            **update,
+            **stopped(Halt.failed_check_cap, detail),
+            "work": work,
+            "checks": checks,
+        }
+    return {**update, "work": work, "checks": checks}
+
+
+def proof_tests(tests: Sequence[CandidateAssertion]) -> dict[str, str]:
+    return {canonical_test_id(test.test_id): test.criterion for test in tests}
+
+
+def proof_coverage(plan: "PlanState", tests: Sequence[CandidateAssertion]) -> str:
+    required = {
+        label
+        for label, criterion in plan.build_criteria()
+        if criterion["proof"]["kind"] in ("test", "contract")
+    }
+    declared = proof_tests(tests)
+    if missing := sorted(required.difference(declared.values())):
+        return "No independent assertion proof for " + ", ".join(missing)
+    if set(declared.values()) - required or len(tests) != len(declared):
+        return "Use each executable test ID once and map it to a pinned test or contract criterion."
+    return ""
+
+
+def confirmed_proof(
+    child: int,
+    tree: str,
+    receipts: Mapping[int, "SliceProof"],
+    plan: "PlanState | None" = None,
+) -> "SliceProof":
+    receipt = receipts.get(child)
+    if (
+        receipt is None
+        or receipt.tree != tree
+        or (plan is not None and proof_coverage(only(plan, child), receipt.tests))
+    ):
+        raise ImplementationRejected(
+            f"Slice #{child} has no final-candidate proof for tree {tree}."
+        )
+    return receipt
+
+
+def published_assertions(
+    workspace: "Workspace",
+    tree: str,
+    proofs: Collection["SliceProof"],
+) -> dict[str, str]:
+    tests: dict[str, str] = {}
+    for proof in proofs:
+        if drift := sorted(
+            workspace.changed_files(proof.tree, tree).intersection(proof.paths)
+        ):
+            raise ImplementationRejected(
+                "Earlier published tests changed: " + ", ".join(drift)
+            )
+        for test, criterion in proof_tests(proof.tests).items():
+            if tests.setdefault(test, criterion) != criterion:
+                raise ImplementationRejected(
+                    f"Test {test} proves multiple slice criteria."
+                )
+    return tests
+
+
+def green_ids(
+    evidence: CheckEvidence,
+    files: Collection[str],
+) -> list[str]:
+    return sorted(
+        test
+        for test, cases in evidence.report().items()
+        if _result(cases) == "passed"
+        and any(test_file_matches(test, path) for path in files)
+    )
+
+
+def candidate_proof(
+    workspace: LiveWorkspace,
+    state: "DeliveryState",
+    plan: "PlanState",
+    output: FinalCandidateProofOutput,
+    log: "CheckLog | None",
+) -> tuple[list[CandidateAssertion], str]:
+    assert "work" in state
+    checks = state["checks"]
+    parent, base = state["work"].attempt_head, state["run"].base_sha
+    tree = checks.checked_tree
+    files = set(plan.build_slices[0]["files"])
+    tests = [test for control in output.controls for test in control.assertions]
+    if problem := proof_coverage(plan, tests):
+        return [], problem
+    if invalid := sorted(
+        path
+        for path in set(output.fixtures)
+        if path not in files or workspace.tracked_path(tree, path) != "file"
+    ):
+        return [], "Behavior proof fixtures must be owned files: " + ", ".join(invalid)
+    protected_tests = (
+        {test.path for test in tests}
+        | set(output.fixtures)
+        | {path for proof in checks.slice_proofs.values() for path in proof.paths}
+    )
+    for test in tests:
+        if (
+            test.path not in files
+            or workspace.tracked_path(tree, test.path) != "file"
+            or not test_file_matches(canonical_test_id(test.test_id), test.path)
+            or canonical_test_id(test.test_id) not in checks.candidate_tests
+        ):
+            return (
+                [],
+                f"{test.criterion} must name a passing assertion in an owned test file: {test.test_id}",
+            )
+    for control in output.controls:
+        path = control.path
+        if (
+            path not in files
+            or path in protected_tests
+            or is_test_file(path)
+            or protected(path, checks.verify_skill)
+            or (source := workspace.tracked_file(tree, path)) is None
+        ):
+            return [], f"Behavior control must change an owned production file: {path}"
+        original, replacement = control.original.encode(), control.replacement.encode()
+        if original == replacement or source.count(original) != 1:
+            return [], f"Behavior control must replace one exact occurrence in {path}."
+        changed = workspace.replace_tree_file(
+            tree, path, source.replace(original, replacement, 1)
+        )
+        head = workspace.commit_tree(
+            changed, (parent,), "Foreman behavior control", stable=True
+        )
+        output_log = CheckOutput(log)
+        try:
+            evidence = workspace.check(base=base, commit=head, log=output_log)
+            report = evidence.report()
+        except ReportUnreadable as exc:
+            return (
+                [],
+                f"The behavior control in {path} produced no assertion evidence. {exc}",
+            )
+        declared = proof_tests(control.assertions)
+        if (
+            not isinstance(evidence.exit, int)
+            or evidence.exit == 0
+            or evidence.has_errors
+            or not declared.keys() <= evidence.assertions_failed
+            or _batch_test_failures(declared, report, "failed")
+        ):
+            return [], (
+                f"The behavior control in {path} must fail the named assertions: "
+                + ", ".join(declared)
+                + "\n\n"
+                + output_log.failure(evidence)
+            )
+    return tests, ""
+
+
+def prove_candidate(
+    state: "DeliveryState",
+    run: "StageRun",
+    child: int,
+    receipt: "DispatchResult",
+) -> "ChecksState":
+    from foreman.state import SliceProof
+
+    assert "work" in state and isinstance(run.workspace, LiveWorkspace)
+    checks, workspace = state["checks"], run.workspace
+    tree = checks.checked_tree
+    if workspace.tree(None) != tree:
+        raise UnrecognizedCheckout("The checkout differs from the green candidate.")
+    plan = only(state["plan"], child)
+    assert "output" in receipt
+    output = FinalCandidateProofOutput.model_validate(receipt["output"])
+    tests, failure = candidate_proof(workspace, state, plan, output, run.check_log)
+    if failure:
+        checks = checks.model_copy(
+            update={
+                "verify": "survived",
+                "verify_failures": checks.verify_failures + 1,
+                "failure_output": failure,
+            }
+        )
+    else:
+        paths = (
+            set(output.fixtures)
+            | {test.path for test in tests}
+            | {
+                path
+                for path in plan.build_slices[0]["files"]
+                if (
+                    is_test_file(path)
+                    or any(
+                        test_file_matches(test, path) for test in checks.candidate_tests
+                    )
+                )
+                and workspace.tracked_path(tree, path) == "file"
+            }
+        )
+        proof = SliceProof(tree=tree, tests=tests, paths=sorted(paths))
+        checks = checks.model_copy(
+            update={"slice_proofs": {**checks.slice_proofs, child: proof}}
+        )
+    return checks
 
 
 def digest(root: Path, paths: Sequence[str]) -> str:
@@ -371,6 +566,8 @@ def weakened(
             and label not in declared.values()
         ]
         lines += _batch_test_failures(declared, current, "passed")
+    if prior:
+        lines += _batch_test_failures(prior, current, "passed")
     if lines and outside:
         lines.append(
             f"The revert changes files merge commit {sha} did not change, so it may not delete tests: {', '.join(outside)}"

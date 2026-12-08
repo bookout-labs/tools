@@ -188,6 +188,7 @@ class CheckpointBoundaryTests(unittest.TestCase):
                         if name == "checks" and node in {
                             "implement",
                             "implement_tests",
+                            "implement_proof",
                         }:
                             expected_owner.update(
                                 base_tests={},

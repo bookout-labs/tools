@@ -1,15 +1,45 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from foreman.check_output import (
     CheckEvidence,
     CheckOutput,
     ReportUnreadable,
+    check_reports,
 )
 from foreman.redaction import redact
 from tests import unittest
 
 
 class CheckOutputTest(unittest.TestCase):
+    def test_node_v26_junit_distinguishes_assertions_from_aborts(self):
+        report = Path(__file__).with_name("fixtures") / "node-v26-junit.xml"
+        root = Path(self.enterContext(TemporaryDirectory()))
+
+        def run_check():
+            (root / "junit.xml").write_bytes(report.read_bytes())
+            return 1
+
+        evidence = check_reports(root, ["junit.xml"], run_check)
+        cases = evidence.report()
+        self.assertEqual(
+            {json.loads(test)[3]: counts["failed"] for test, counts in cases.items()},
+            {
+                "equal": 1,
+                "deep": 1,
+                "reference": 1,
+                "type": 1,
+                "/workspace/loader.mjs": 1,
+                "/workspace/syntax.mjs": 1,
+            },
+        )
+        self.assertEqual(
+            {json.loads(test)[3] for test in evidence.assertions_failed},
+            {"equal", "deep"},
+        )
+
     def test_window_and_normalization(self):
         for chunks in (
             [""],

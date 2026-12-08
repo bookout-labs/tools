@@ -207,7 +207,7 @@ def compile_delivery(
             export()
     prompts = {
         name: stage_text(name)
-        for name in (*MODEL_STAGES, "spec_check", "implement_tests")
+        for name in (*MODEL_STAGES, "spec_check", "implement_tests", "implement_proof")
     }
 
     def with_run_id(state: DeliveryState) -> DeliveryState:
@@ -300,8 +300,7 @@ def compile_delivery(
             workspace,
             run.journal,
             config.pstack.commit,
-            name == "implement"
-            or (name == "implement_tests" and isinstance(workspace, LaneWorkspace)),
+            name == "implement",
             prepare_plan,
             validate,
             run.start,
