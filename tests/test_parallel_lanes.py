@@ -7,8 +7,10 @@ import re
 import sqlite3
 import subprocess
 import sys
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier, Event, get_ident
@@ -21,7 +23,7 @@ from langgraph.graph import END, START, StateGraph
 import test_lane_workspace
 from foreman.accept import Accepted
 from foreman.adapters import Outcome
-from foreman.budget import budget_stop, reservation_with_known_charges
+from foreman.budget import budget_stop, reservation_with_known_charges, total_spend
 from foreman.check_output import CheckEvidence
 from foreman.config import load_config
 from foreman.contract import CONTRACT_PATH, parse_contract
@@ -59,7 +61,6 @@ from foreman.state import (
     DeliveryState,
     LaneBuild,
     LaneCursor,
-    LaneHalt,
     LaneNext,
     PlanState,
     ReviewState,
@@ -817,91 +818,6 @@ class WaveTest(TestCase):
             halted["lane_build"].cursors["alpha"].question, "Question for alpha?"
         )
 
-    def test_im25_check_cap_then_ready_preserves_active_sibling(self):
-        def fail(lane, state, cursor, result):
-            advanced = self.advance(lane, state, cursor, result)
-            if lane.id != "alpha":
-                return advanced.model_copy(
-                    update={"checks": ChecksState(verify_failures=2)}
-                )
-            return cursor.model_copy(
-                update={
-                    "checks": ChecksState(
-                        verify_failures=cursor.checks.verify_failures + 2
-                    ),
-                    "dispatch": {},
-                    "halt": LaneHalt(code=Halt.failed_check_cap, detail="cap"),
-                }
-            )
-
-        self.steps = replace(self.steps, advance=fail)
-        result = self.execute(self.prepare(self.state()))
-        self.assertEqual(result["halt"], Halt.failed_check_cap)
-        self.assertEqual(result["checks"].verify_failures, 4)
-        self.assertEqual(result["lane_build"].cursors["beta"].next.slice, 1)
-        self.assertEqual([row["slice_issue"] for row in result["attempts"]], [11, 12])
-        self.assertFalse(self.prepare(result)["lane_build"].wave)
-        self.assertIsNone(self.dry.pull_request)
-
-        fresh = self.start.model_copy(
-            update={
-                "failed_checks_at_start": 4,
-                "max_tokens": 1_000_000,
-                "max_budget_usd": "3",
-            }
-        )
-        self.run = replace(self.run, start=fresh)
-        self.start = fresh
-        resumed = {
-            **result,
-            "halt": None,
-            "stop": "",
-            "lane_build": resume_lane_build(result["lane_build"], fresh),
-        }
-        self.assertIsNone(resumed["lane_build"].cursors["alpha"].halt)
-        planned = self.prepare(resumed)
-        self.assertEqual(
-            [turn.lane for turn in planned["lane_build"].wave], ["alpha", "gamma"]
-        )
-        again = self.execute(planned)
-        self.assertEqual(
-            (again["halt"], again["checks"].verify_failures), (Halt.failed_check_cap, 8)
-        )
-        self.assertEqual(
-            again["lane_build"].cursors["beta"], result["lane_build"].cursors["beta"]
-        )
-        self.assertEqual(
-            [row["slice_issue"] for row in again["attempts"]], [11, 12, 11, 13]
-        )
-
-    def test_im25_integration_counts_only_failures_since_ready(self):
-        from foreman.check_output import ReportUnreadable
-        from foreman.lane_integration import prepare_integration
-
-        state = {
-            **self.state(),
-            "work": WorkState(),
-            "checks": ChecksState(verify_failures=2),
-        }
-        error = ReportUnreadable("Integration report is incomplete.")
-        with patch("foreman.lane_integration.integration_checks", side_effect=error):
-            capped = prepare_integration(state, self.run, PLAN)
-            self.assertEqual(
-                (capped["halt"], capped["checks"].verify_failures),
-                (Halt.failed_check_cap, 3),
-            )
-            fresh = replace(
-                self.run,
-                start=self.start.model_copy(update={"failed_checks_at_start": 3}),
-            )
-            rechecked = prepare_integration(applied(state, capped), fresh, PLAN)
-            self.assertEqual(
-                (rechecked["halt"], rechecked["checks"].verify_failures),
-                (Halt.implementation_rejected, 4),
-            )
-        self.assertEqual(rechecked["checks"].failure_output, str(error))
-        self.assertEqual(self.calls, [])
-
 
 class GitWaveTest(TestCase):
     def test_lane_base_check_halt_reports_junit_and_omitted_failure(self):
@@ -1172,9 +1088,8 @@ class GitWaveTest(TestCase):
                     cursor,
                     {"output": {"controls": [], "fixtures": []}},
                 )
-        self.assertEqual(
-            (retained.next.step, retained.checks, retained.halt), ("edit", proof, None)
-        )
+        self.assertEqual((retained.next.step, retained.checks), ("edit", proof))
+        self.assertEqual(retained.halt.code, Halt.failed_check_cap)
 
     def test_commit_and_lost_push_recover_through_saved_wave(self):
         test_lane_workspace.LaneWorkspaceTest.setUp(self)
@@ -1348,7 +1263,7 @@ class IntegrationTest(TestCase):
 
     def edit(self, item, root):
         if item == self.items[0]:
-            (root / "outside.txt").unlink()
+            (root / "outside.txt").unlink(missing_ok=True)
             (root / "early.txt").write_text("early\n")
             (root / "items.txt").write_text("item\nitem\n")
         elif item == self.items[1]:
@@ -1671,9 +1586,12 @@ class IntegrationTest(TestCase):
                 **ScriptHandler().slice,
                 "title": item.title,
                 "files": list(item.files),
-                "depends_on": [self.items[0].title, self.items[2].title]
-                if item == self.items[3]
-                else [],
+                "depends_on": [
+                    prerequisite.title
+                    for lane in self.plan.lanes
+                    if item == lane.slices[0]
+                    for prerequisite in lane.prerequisites
+                ],
             }
             for item in self.items
         ]
@@ -1712,7 +1630,7 @@ class IntegrationTest(TestCase):
         self.git("switch", test_lane_workspace.PARENT_BRANCH)
         return drawing, slices
 
-    def question_fixture(self, builder, *, cap, trace=scripted_trace):
+    def delivery_fixture(self, builder, *, cap, trace=scripted_trace):
         drawing, slices = self.draw_lane_fixture()
         repo = self.parent.repo
 
@@ -1815,6 +1733,133 @@ class IntegrationTest(TestCase):
     def question_marker(text):
         return re.search(r"foreman answer [0-9a-f-]{71}", text)[0]
 
+    def failed_check_fixture(self, failures, *, cap):
+        calls = []
+        counts = Counter()
+        failing = set()
+        check = LaneWorkspace.check
+
+        def builder(item, workspace, state, prompt):
+            calls.append((item, state["dispatch_plan"]["budget_usd"]))
+            counts[item] += 1
+            if counts[item] <= failures.get(item, 0):
+                failing.add(workspace.root)
+            if item == self.items[3]:
+                return (
+                    "proof.md · Should the consumer proceed with the confirmed inputs?"
+                )
+            return None
+
+        def check_candidate(workspace, **kwargs):
+            evidence = check(workspace, **kwargs)
+            if workspace.root in failing:
+                failing.remove(workspace.root)
+                return replace(evidence, exit=1)
+            return evidence
+
+        self.enterContext(patch.object(LaneWorkspace, "check", check_candidate))
+        forge, walk, _, _ = self.delivery_fixture(builder, cap=cap)
+        return forge, walk, calls
+
+    def test_im25_recovered_sibling_failures_do_not_add_up_to_a_halt(self):
+        early, late, other, consumer, _ = self.items
+        _, walk, calls = self.failed_check_fixture({early: 1, other: 2}, cap=2)
+
+        result = walk(wake=True)
+
+        self.assertEqual(result["stop"], "needs_human", result.get("halt_detail"))
+        self.assertEqual(
+            Counter(item for item, _ in calls),
+            {early: 2, late: 1, other: 3, consumer: 1},
+        )
+        self.assertEqual(result["checks"].verify_failures, 0)
+        first, second, independent, *_ = result["plan"].batch_issues
+        cursors = result["lane_build"].cursors
+        self.assertEqual(set(cursors["alpha"].checks.slice_proofs), {first, second})
+        self.assertEqual(set(cursors["beta"].checks.slice_proofs), {independent})
+
+    def test_im25_exhausted_slice_drains_independent_work_and_ready_resumes_it(self):
+        early, late, other, consumer, _ = self.items
+        dependent = replace(self.plan.lanes[-1], prerequisites=(late, other))
+        self.plan = replace(self.plan, lanes=(*self.plan.lanes[:-1], dependent))
+        forge, walk, calls = self.failed_check_fixture({early: 2, late: 4}, cap=1)
+
+        halted = walk(wake=True)
+
+        self.assertEqual(halted["stop"], Halt.failed_check_cap)
+        self.assertEqual(halted["steps"][-1], "implement.prepare")
+        first, second, independent, *_ = halted["plan"].batch_issues
+        self.assertIn(f"Slice #{second}", halted["halt_detail"])
+        self.assertEqual(
+            [item for item, _ in calls], [early] * 3 + [late] * 3 + [other]
+        )
+        self.assertFalse(forge.opened)
+        self.assertEqual(halted["checks"].verify_failures, 0)
+        cursors = halted["lane_build"].cursors
+        alpha, beta = cursors["alpha"], cursors["beta"]
+        self.assertEqual(alpha.next, LaneNext(slice=1, step="edit"))
+        self.assertEqual(alpha.checks.verify_failures, 3)
+        self.assertEqual(set(alpha.checks.slice_proofs), {first})
+        self.assertEqual(beta.next.slice, 1)
+        self.assertEqual(set(beta.checks.slice_proofs), {independent})
+        self.assertIsNotNone(beta.work.published_head)
+        self.assertEqual(
+            self.parent.remote_head(beta.work.branch), beta.work.published_head
+        )
+        self.assertEqual(cursors["consumer"].next, LaneNext())
+        attempts = halted["attempts"]
+        remaining = Decimal(halted["start"].max_budget_usd) - total_spend(attempts)
+
+        forge.ready_again(7)
+        resumed = walk()
+
+        self.assertEqual(resumed["stop"], "needs_human", resumed.get("halt_detail"))
+        self.assertEqual(Decimal(calls[7][1]), remaining)
+        self.assertEqual([item for item, _ in calls[7:]], [late, late, consumer])
+        self.assertEqual(resumed["attempts"][: len(attempts)], attempts)
+        self.assertEqual(
+            resumed["start"].budget_attempt_offset,
+            halted["start"].budget_attempt_offset,
+        )
+        cursors = resumed["lane_build"].cursors
+        self.assertEqual(cursors["beta"], beta)
+        self.assertEqual(
+            cursors["alpha"].checks.slice_proofs[first],
+            alpha.checks.slice_proofs[first],
+        )
+        self.assertEqual(set(cursors["alpha"].checks.slice_proofs), {first, second})
+
+    def test_im25_ready_renews_integration_allowance_without_rebuilding_lanes(self):
+        forge, walk, _, _ = self.delivery_fixture(lambda *args: None, cap=2)
+        detail = "Projection fixture diagnosed drift"
+        with (
+            patch.object(ReplayRig, "preflight"),
+            patch("foreman.lane_integration.projection_failure", return_value=detail),
+        ):
+            first = walk(wake=True)
+            self.assertEqual(
+                first["stop"], Halt.implementation_rejected, first.get("halt_detail")
+            )
+            self.assertEqual(first["checks"].verify_failures, 1)
+            forge.ready_again(7)
+            second = walk()
+            self.assertEqual(second["stop"], Halt.implementation_rejected)
+            self.assertEqual(second["checks"].verify_failures, 2)
+            forge.ready_again(7)
+            capped = walk()
+            self.assertEqual(capped["stop"], Halt.failed_check_cap)
+            self.assertEqual(capped["checks"].verify_failures, 3)
+            self.assertEqual(capped["steps"][-1], "implement.prepare")
+            forge.ready_again(7)
+            resumed = walk()
+            self.assertEqual(resumed["stop"], Halt.implementation_rejected)
+            self.assertEqual(resumed["checks"].verify_failures, 4)
+
+        self.assertIn(detail, resumed["halt_detail"])
+        self.assertEqual(resumed["attempts"], first["attempts"])
+        self.assertEqual(resumed["lane_build"], first["lane_build"])
+        self.assertFalse(forge.opened)
+
     def test_tw3_and_tw5_answer_during_a_wave_and_reask_outside_the_drawing(self):
         from foreman.github import DOING_LABEL
 
@@ -1866,7 +1911,7 @@ class IntegrationTest(TestCase):
                 return question
             return None
 
-        forge, walk, deliver, drawing = self.question_fixture(builder, cap=1)
+        forge, walk, deliver, drawing = self.delivery_fixture(builder, cap=1)
         gate = walk(wake=True)
         self.assertEqual(gate["stop"], "needs_human", gate)
         self.assertEqual(calls, [early, other, early])
@@ -1951,7 +1996,7 @@ class IntegrationTest(TestCase):
                 return None
             return f"Drawing in proof.md. Current behavior for {item.title}. Example 7. Options, costs and recommendation."
 
-        forge, walk, deliver, _ = self.question_fixture(builder, cap=2)
+        forge, walk, deliver, _ = self.delivery_fixture(builder, cap=2)
         waiting = walk(wake=True)
         self.assertEqual(waiting["stop"], "needs_human", waiting)
         self.assertCountEqual(calls, [early, other])
@@ -2008,7 +2053,7 @@ class IntegrationTest(TestCase):
                 )
             return scripted_trace(stage)
 
-        forge, walk, deliver, _ = self.question_fixture(builder, cap=1, trace=trace)
+        forge, walk, deliver, _ = self.delivery_fixture(builder, cap=1, trace=trace)
         waiting = walk(wake=True)
         self.assertEqual(waiting["stop"], "needs_human", waiting)
         self.assertEqual(checks, ["trace_check"])

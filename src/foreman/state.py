@@ -83,7 +83,6 @@ class SliceProof(BaseModel, frozen=True, extra="forbid"):
 
 
 class ChecksState(BaseModel, frozen=True, extra="forbid"):
-    # Failed checks cannot be recovered after attempt observations are reset.
     verify_failures: int = 0
     check: str = ""
     # The contract's verify skill path and the JUnit XML reports its check writes, read at the pinned base.
@@ -133,7 +132,7 @@ class ChecksState(BaseModel, frozen=True, extra="forbid"):
         )
 
 
-SCHEMA_VERSION = 54
+SCHEMA_VERSION = 55
 
 
 def checkpoint_serializer() -> JsonPlusSerializer:

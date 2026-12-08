@@ -249,14 +249,22 @@ def lane_steps(run: StageRun, plan: LanePlan, branch: str) -> LaneSteps:
             )
         checks = update.get("checks", cursor.checks)
         published = step == "publish"
+        pause = None
         if published:
             checks = checks.model_copy(
                 update={
+                    "verify_failures": 0,
                     "candidate_tests": [],
                     "verify": "",
                     "failure_output": "",
                     "check_exit_code": None,
                 }
+            )
+        elif checks.verify_failures >= run.max_rounds:
+            pause = LaneHalt(
+                code=Halt.failed_check_cap,
+                detail=f"Slice #{child} reached the failed-check cap after "
+                f"{checks.verify_failures} failures.\n\n{checks.failure_output}",
             )
         return cursor.model_copy(
             update={
@@ -265,6 +273,7 @@ def lane_steps(run: StageRun, plan: LanePlan, branch: str) -> LaneSteps:
                 ),
                 "work": update.get("work", work),
                 "checks": checks,
+                "halt": pause,
                 "dispatch": {},
                 "question": update.get("human_question", ""),
                 "model": update.get("models_used", {}).get("implement", cursor.model),

@@ -113,5 +113,5 @@ class StateTests(unittest.TestCase):
 
 
 class ReadySchemaTest(unittest.TestCase):
-    def test_ready_start_record_uses_schema_54(self):
-        self.assertEqual(SCHEMA_VERSION, 54)
+    def test_ready_start_record_uses_schema_55(self):
+        self.assertEqual(SCHEMA_VERSION, 55)

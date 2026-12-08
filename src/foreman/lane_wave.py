@@ -129,10 +129,11 @@ def _boundary(
 ) -> DeliveryUpdate:
     if stop := human_stop(state, replace(run, rewrite=no_rewrite), comments=comments):
         return stop
-    failures = run.failed_checks(state["checks"])
-    if failures >= run.max_rounds:
-        return stopped(Halt.failed_check_cap, f"The checks failed {failures} times.")
-    halts = [cursor.halt for cursor in build.cursors.values() if cursor.halt]
+    halts = [
+        cursor.halt
+        for cursor in build.cursors.values()
+        if cursor.halt and cursor.halt.code != Halt.failed_check_cap
+    ]
     if build.trace and build.trace.halt:
         halts.append(build.trace.halt)
     blocking = next(
@@ -191,6 +192,26 @@ def prepare_wave(
         for lane in plan.lanes
         for item in lane.slices[: cursors[lane.id].next.slice]
     }
+    eligible_lanes = [
+        (lane, cursor)
+        for lane in plan.lanes
+        if (cursor := cursors[lane.id]).halt is None
+        and not cursor.question
+        and cursor.next.slice < len(lane.slices)
+        and confirmed.issuperset(lane.prerequisites)
+    ]
+    if not eligible_lanes:
+        exhausted = [
+            cursor.halt.detail
+            for cursor in cursors.values()
+            if cursor.halt and cursor.halt.code == Halt.failed_check_cap
+        ]
+        if exhausted:
+            return {
+                **answered,
+                "lane_build": build,
+                **stopped(Halt.failed_check_cap, "\n\n".join(exhausted)),
+            }
     paid: list[
         tuple[
             int | None,
@@ -203,8 +224,8 @@ def prepare_wave(
     ] = []
     wave: list[LaneTurn | TraceTurn] = []
     trace = build.trace
-    eligible = bool(trace and not trace.question and not trace.digest)
-    if trace and eligible and not blocked:
+    trace_ready = trace and not trace.question and not trace.digest
+    if trace and trace_ready and not blocked:
         stage = "trace_check" if trace.writer_receipt else "trace_write"
         dispatch = trace_dispatch(run.dispatch(stage, state, ""), state, stage)
         inputs: DispatchState = {"caller": state, "stage": stage, **trace.dispatch}
@@ -226,15 +247,7 @@ def prepare_wave(
                 **stopped(halt.code, halt.detail),
             }
         paid.append((None, stage, dispatch, inputs, offer, trace.dispatch))
-    for lane in plan.lanes:
-        cursor = cursors[lane.id]
-        if (
-            cursor.question
-            or cursor.next.slice == len(lane.slices)
-            or not confirmed.issuperset(lane.prerequisites)
-        ):
-            continue
-        eligible = True
+    for lane, cursor in eligible_lanes:
         turn = LaneTurn(lane=lane.id, step=cursor.next.step)
         if (stage := paid_stage(cursor)) is not None:
             if blocked or len(paid) == min(work_left, dollar_units):
@@ -282,7 +295,7 @@ def prepare_wave(
         wave.append(turn)
         if len(wave) == cap:
             break
-    if not wave and blocked and eligible:
+    if not wave and blocked and (eligible_lanes or trace_ready):
         return {
             **answered,
             "lane_build": build,
@@ -364,7 +377,10 @@ def _resume_cursor(cursor: Cursor, start: StartSettings) -> Cursor:
             "fingerprint": dispatch.get("fingerprint", ""),
             "sessions": dispatch.get("sessions", {}),
         }
-    return cursor.model_copy(update={"halt": None, "dispatch": dispatch})
+    update: dict[str, object] = {"halt": None, "dispatch": dispatch}
+    if isinstance(cursor, LaneCursor) and halt.code == Halt.failed_check_cap:
+        update["checks"] = cursor.checks.model_copy(update={"verify_failures": 0})
+    return cursor.model_copy(update=update)
 
 
 def resume_lane_build(build: LaneBuild, start: StartSettings) -> LaneBuild:
@@ -525,9 +541,8 @@ def run_wave(
         assert dispatch_plan is not None
         return cursor, {**result, "plan": dispatch_plan}
 
-    failures = state["checks"].verify_failures
     with ThreadPoolExecutor(max_workers=len(build.wave)) as pool:
-        checked: dict[str, tuple[LaneCursor, Future[LaneCursor]]] = {}
+        checked: dict[str, Future[LaneCursor]] = {}
         for turn in build.wave:
             if isinstance(turn, TraceTurn) or turn.call is not None or boundary:
                 continue
@@ -535,13 +550,10 @@ def run_wave(
             local = lane_state(state, lane, cursor)
             if turn.step == "prepare":
                 check = steps.prepare(lane, local, cursor)
-                checked[lane.id] = cursor, pool.submit(copy_context().run, check)
+                checked[lane.id] = pool.submit(copy_context().run, check)
             elif turn.step == "edit":
-                checked[lane.id] = (
-                    cursor,
-                    pool.submit(
-                        copy_context().run, steps.advance, lane, local, cursor, None
-                    ),
+                checked[lane.id] = pool.submit(
+                    copy_context().run, steps.advance, lane, local, cursor, None
                 )
         pending: dict[str, Future[WorkerResult]] = {}
         for lane, launch in launches.items():
@@ -583,11 +595,8 @@ def run_wave(
             if lane.id in checked:
                 continue
             if turn.step in {"edit", "mutate"}:
-                checked[lane.id] = (
-                    cursor,
-                    pool.submit(
-                        copy_context().run, steps.advance, lane, local, cursor, result
-                    ),
+                checked[lane.id] = pool.submit(
+                    copy_context().run, steps.advance, lane, local, cursor, result
                 )
             else:
                 advanced = steps.advance(lane, local, cursor, result)
@@ -595,18 +604,10 @@ def run_wave(
                     steps.dispatch(
                         lane, local, "implement"
                     ).workspace.remove_container()
-                failures += (
-                    advanced.checks.verify_failures - cursor.checks.verify_failures
-                )
                 cursors[lane.id] = advanced
         for turn in build.wave:
             if pending_check := checked.get(turn.lane):
-                cursor, task = pending_check
-                advanced = task.result()
-                failures += (
-                    advanced.checks.verify_failures - cursor.checks.verify_failures
-                )
-                cursors[turn.lane] = advanced
+                cursors[turn.lane] = pending_check.result()
     trace = build.trace
     if isinstance(turn := build.wave[-1], TraceTurn):
         assert trace is not None
@@ -646,9 +647,7 @@ def run_wave(
             ),
             None,
         )
-    checks = state["checks"].model_copy(
-        update={"verify_failures": failures, "base_tests": baseline}
-    )
+    checks = state["checks"].model_copy(update={"base_tests": baseline})
     update: DeliveryUpdate = {
         "lane_build": build,
         "attempts": charges,
