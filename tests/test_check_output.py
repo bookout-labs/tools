@@ -156,12 +156,30 @@ class CheckOutputTest(unittest.TestCase):
         output("  The expected type comes from property 'id'.\n")
         output("ok - unrelated passing test\n" * 300)
         displayed = output.failure(CheckEvidence(2, {}, ["out/junit.xml"]))
-        self.assertEqual(
-            displayed,
-            "The check failed before producing JUnit output for out/junit.xml.\n\n"
-            "src/list.ts(5,3): error TS2322: Type 'string' is not assignable.\n"
-            "  The expected type comes from property 'id'.",
+        self.assertTrue(
+            displayed.startswith(
+                "The check failed before producing JUnit output for out/junit.xml.\n\n"
+                "src/list.ts(5,3): error TS2322: Type 'string' is not assignable.\n"
+                "  The expected type comes from property 'id'.\n\n"
+            )
         )
+
+    def test_passing_negative_test_error_does_not_hide_format_failure(self):
+        output = CheckOutput()
+        passing = "ok - passing test " + "α" * 40 + "\n"
+        output(passing * 150)
+        output("Error: boom\nok - rejects bad input\n")
+        output(passing * 150)
+        failure = (
+            "format ━━━━━━━━━━━\n  × Formatter would have printed different content.\n"
+        )
+        output(failure)
+
+        displayed = output.failure(CheckEvidence(1, {}, []))
+        self.assertIn(failure, displayed)
+        self.assertTrue(displayed.startswith("Error: boom\n"))
+        self.assertLessEqual(len(displayed.encode()), 8191)
+        self.assertLessEqual(len(displayed.splitlines()), 127)
 
     def test_full_redaction_precedes_clipping(self):
         secrets = [

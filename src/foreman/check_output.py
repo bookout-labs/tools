@@ -142,8 +142,7 @@ class CheckOutput:
         return self.head + separator + _MARKER + excerpts + self.tail
 
     def failure(self, evidence: "CheckEvidence") -> str:
-        diagnostics = (self.tool_errors.rstrip() if evidence.exit else "") or self.text
-        missing = (
+        header = (
             "The check failed before producing JUnit output for "
             + ", ".join(evidence.missing)
             + ".\n\n"
@@ -168,9 +167,18 @@ class CheckOutput:
                     f"- {prefix}{excerpt}" + (f"\n{detail}" if detail else "")
                 )
         if failures:
-            summary = "Failing JUnit tests:\n" + "\n".join(failures)
-            diagnostics = summary + "\n\n" + diagnostics
-        return _window(missing + diagnostics, _OUTPUT_BYTES, _OUTPUT_LINES)
+            header += "Failing JUnit tests:\n" + "\n".join(failures) + "\n\n"
+        if evidence.exit and (tool_errors := self.tool_errors.rstrip()):
+            header = _window(
+                header + tool_errors + "\n\n", _OUTPUT_BYTES, _OUTPUT_LINES
+            )
+            return header + _window(
+                self.text,
+                _OUTPUT_BYTES - len(header.encode("utf-8")),
+                _OUTPUT_LINES - len(header.splitlines()),
+                tail=True,
+            )
+        return _window(header + self.text, _OUTPUT_BYTES, _OUTPUT_LINES)
 
 
 TestResult = Literal["passed", "failed", "skipped"]
