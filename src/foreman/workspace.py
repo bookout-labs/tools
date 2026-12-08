@@ -593,6 +593,7 @@ class LargePlan:
                 key: [path, files[path].decode("utf-8")]
                 for key, path in (
                     ("drawing", index["drawing"]),
+                    ("projection", index["projection"]),
                     ("fixture", index["fixture"]),
                     ("starting_state", index["starting_state"]),
                 )

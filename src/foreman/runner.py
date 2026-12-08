@@ -1154,9 +1154,13 @@ def _shown(
     )
     last = next(iter(result.get("steps", [])[-1:]), "").partition(".")[0] or None
     status = status_of(result, last, prompt, entry=entry)
-    if status is None or not result["run"].base_sha:
+    if status is None:
+        return None
+    start = result.get("start")
+    status = replace(status, ready_event_id=start.ready_event_id if start else None)
+    if not result["run"].base_sha:
         return status
-    start, cut_off = result.get("start"), result.get("cut_off")
+    cut_off = result.get("cut_off")
     try:
         return _with_run_report(
             status,
@@ -1627,7 +1631,8 @@ def run_live_delivery(
                 _register_run_shas(state)
                 try:
                     status = running(
-                        next(iter(state.get("steps", [])[-1:]), "").partition(".")[0]
+                        next(iter(state.get("steps", [])[-1:]), "").partition(".")[0],
+                        ready_event_id=start.ready_event_id if start else None,
                     )
                     shown = _with_run_report(status, run.workspace, state, start, call)
                 except (WorkspaceError, InvalidOutput) as exc:

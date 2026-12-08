@@ -165,7 +165,7 @@ def trace_dispatch(
         plan = dispatch.plan
         instruction = (
             f"{plan['instruction']}\n\nApproved drawing commit: {selection.drawing}."
-            "\nPinned files are path/content pairs.\n\nPinned inputs:\n"
+            "\nPinned plan files are path/content pairs.\n\nPinned inputs:\n"
             + json.dumps(pinned)
         )
         if rulings:

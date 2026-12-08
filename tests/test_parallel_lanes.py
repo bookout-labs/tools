@@ -1596,12 +1596,18 @@ class IntegrationTest(TestCase):
             for item in self.items
         ]
         paths = dict.fromkeys(
-            ("brief", "drawing", "glossary", "decisions", "projection", "keep_or_drop"),
+            ("brief", "drawing", "glossary", "decisions", "keep_or_drop"),
             "proof.md",
         )
-        paths.update(fixture="fixture.json", starting_state="starting-state.json")
+        paths.update(
+            projection="projection.md",
+            fixture="fixture.json",
+            starting_state="starting-state.json",
+        )
         self.git("switch", "-c", "fixture-drawing")
         (self.root / "proof.md").write_text("Verify the plan on the pinned fixture.\n")
+        (self.root / "projection.md").write_text("Verify the saved wave.\n")
+        (self.root / "verification.md").write_text("Unindexed verification file.\n")
         (self.root / "fixture.json").write_text(json.dumps(FIXTURE))
         (self.root / "starting-state.json").write_text('{"wave": []}')
         (self.root / "slices.json").write_text(json.dumps(slices))
@@ -2236,12 +2242,16 @@ class IntegrationTest(TestCase):
                 pinned = json.loads(prompt.split("\n\nPinned inputs:\n")[1])
                 self.assertEqual(
                     set(pinned),
-                    {"drawing", "fixture", "starting_state"}
+                    {"drawing", "projection", "fixture", "starting_state"}
                     | ({"trace_draft"} if stage == "trace_check" else set()),
                 )
                 self.assertEqual(
                     pinned["fixture"], ["fixture.json", json.dumps(FIXTURE)]
                 )
+                self.assertEqual(
+                    pinned["projection"], ["projection.md", "Verify the saved wave.\n"]
+                )
+                self.assertNotIn("Unindexed verification file.", prompt)
                 self.assertEqual(
                     pinned["starting_state"], ["starting-state.json", '{"wave": []}']
                 )

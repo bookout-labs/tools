@@ -237,11 +237,13 @@ rules:
     Set FOREMAN_NOTIFY_CMD on the Foreman host to receive status notifications.
     After write_status successfully updates the issue, Foreman runs the command for Needs answer, Stopped, Done,
     or an open "foreman answer " reply line in the status text or facts. The command receives UTF-8 JSON on stdin
-    with repo, issue, url, label, text, and facts. When the receiver runs foreman start or foreman wake and gets
-    an exit code other than 0, 3, or 75, it also runs the command with label "Stopped", a plain host-only exit
-    notice, and facts naming the action and exit code. The receiver uses only the exit code from the subprocess
-    and leaves GitHub issue labels and comments untouched. Both paths use a 15-second timeout and ignore command
-    failures. An unset or blank value disables notifications.
+    with repo, issue, url, label, text, facts, ready_event_id, and halt. The last two fields contain the saved Ready
+    label event ID and saved halt code, respectively, or null when unavailable.
+    When the receiver runs foreman start or foreman wake and gets an exit code other than 0, 3, or 75, it also
+    runs the command with label "Stopped", a plain host-only exit notice, facts naming the action and exit code,
+    and null for ready_event_id and halt. The receiver uses only the exit code from the subprocess and leaves
+    GitHub issue labels and comments untouched. Both paths use a 15-second timeout and ignore command failures.
+    An unset or blank value disables notifications.
 context:
   - [GitHub checks, GitHub merge queue, Enforces repository rules]
   - [GitHub merge queue, Foreman, Reports the merge result]
@@ -270,7 +272,7 @@ workers:
     title: Check the plan
     steps: [spec.check, implement.lane_wave]
     method: At spec.check, answer three fixed questions about issue fit, slice behavior and criterion proofs (#461). At implement.lane_wave, check every draft trace row against the approved drawing and synthetic inputs.
-    permissions: At spec.check, read the issue, pinned target_checkout, related repository checkouts and exact candidate. The trace checker receives the read-only drawing, fixture, starting state and writer draft.
+    permissions: At spec.check, read the issue, pinned target_checkout, related repository checkouts and exact candidate. The trace checker receives the read-only drawing, projection, fixture, starting state and writer draft.
     conversation: Use a fresh independent session per candidate, with a qualified different family preferred at spec.check.
   builder:
     title: Build and check the change
@@ -292,7 +294,7 @@ workers:
     title: Prove the change independently
     steps: [implement.tests, implement.mutate, implement.lane_wave, verify.drive]
     method: >-
-      At implement.lane_wave, derive the expected trace from the read-only drawing, fixture and starting state.
+      At implement.lane_wave, derive the expected trace from the read-only drawing, projection, fixture and starting state.
       At implement.tests, write acceptance tests and fixtures for ordinary issues and batches (item 9).
       At implement.mutate, read the checked large-plan slice and propose assertion mappings and behavior controls.
       At verify.drive, build and start the app at the exact published head with the target repository's own verify skill,
@@ -1549,22 +1551,22 @@ procedures:
     step: implement.lane_wave
     role: verifier
     model_policy: nodes.verify
-    inputs: [drawing, fixture, starting_state]
+    inputs: [drawing, projection, fixture, starting_state]
     instructions:
       prompt: docs/graph/blueprint/prompts/trace_write.md
       runtime_prompt: src/foreman/stages/trace_write.md
-      context: [Approved drawing, pinned fixture, pinned starting state]
+      context: [Approved drawing, pinned projection, pinned fixture, pinned starting state]
     skills: []
     output: {schema: foreman.synthetic_trace.TraceDraft, fields: [final_result, rows, human_question]}
   trace_check:
     step: implement.lane_wave
     role: checker
     model_policy: nodes.spec
-    inputs: [drawing, fixture, starting_state, trace_draft]
+    inputs: [drawing, projection, fixture, starting_state, trace_draft]
     instructions:
       prompt: docs/graph/blueprint/prompts/trace_check.md
       runtime_prompt: src/foreman/stages/trace_check.md
-      context: [Approved drawing, pinned fixture, pinned starting state, durable trace draft]
+      context: [Approved drawing, pinned projection, pinned fixture, pinned starting state, durable trace draft]
     skills: []
     output: {schema: foreman.synthetic_trace.TraceCheck, fields: [checked_trace, corrections, human_question]}
   implement: {step: implement.edit, role: builder, model_policy: nodes.implement, inputs: [run, plan, work, checks, review, verify, human_answers]}
