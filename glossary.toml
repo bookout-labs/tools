@@ -16,6 +16,7 @@ spec = { meaning = "Draft a plan that states the proposed slices and how to prov
 spec_check = { meaning = "Independently check the candidate slice plan against the issue and its rulings.", code_names = ["stage.spec_check", "contract.foreman.stage_output.SpecCheckOutput", "node.spec.check"] }
 implement = { meaning = "Build, check and publish the admitted work.", code_names = ["stage.implement", "contract.foreman.stage_output.ImplementOutput", "node.implement", "node.implement.edit"] }
 implement_tests = { meaning = "Write acceptance tests from the plan before implementation begins.", code_names = ["stage.implement_tests", "contract.foreman.stage_output.AcceptanceTestsOutput", "node.implement.tests"] }
+implement_proof = { meaning = "An independent verifier maps a large-plan slice's pinned criteria to assertions on its green tree.", code_names = ["stage.implement_proof", "contract.foreman.stage_output.FinalCandidateProofOutput"] }
 trace_write = { meaning = "Draft the expected trace for a pinned synthetic issue from the approved drawing.", code_names = ["stage.trace_write", "contract.foreman.synthetic_trace.TraceDraft"] }
 trace_check = { meaning = "Check the expected trace against the approved drawing and request corrections as needed.", code_names = ["stage.trace_check", "contract.foreman.synthetic_trace.TraceCheck"] }
 verify = { meaning = "Drive the candidate and record evidence for each drivable criterion.", code_names = ["stage.verify", "contract.foreman.stage_output.VerifyOutput", "node.verify", "node.verify.drive"] }
@@ -55,7 +56,7 @@ merge = { meaning = "Arm and observe the reviewed pull request, then handle the 
 "node.spec.file_children" = { meaning = "File the approved plan's slices as linked issues.", code_names = ["node.spec.file_children"] }
 "node.implement.prepare" = { meaning = "Prepare the workspace and reconcile the base before building.", code_names = ["node.implement.prepare"] }
 "node.implement.lane_wave" = { meaning = "Advance the eligible lanes and record their progress.", code_names = ["node.implement.lane_wave"] }
-"node.implement.mutate" = { meaning = "Sample changed lines with the pinned mutation command and assess surviving mutations.", code_names = ["node.implement.mutate"] }
+"node.implement.mutate" = { meaning = "Prove filed slice assertions independently and assess mutations of changed lines.", code_names = ["node.implement.mutate"] }
 "node.implement.commit" = { meaning = "Commit the checked tree with the build attribution.", code_names = ["node.implement.commit", "route.implement.commit.committed"] }
 "node.implement.publish" = { meaning = "Push the owned head and publish the pull request for verification.", code_names = ["node.implement.publish", "route.implement.publish.published", "route.implement.published"] }
 "node.verify.post" = { meaning = "Post proof evidence tied to the head that was driven.", code_names = ["node.verify.post"] }
@@ -107,7 +108,7 @@ route_integration_checked = { meaning = "The integrated lane tree passed its req
 route_lanes_advanced = { meaning = "The eligible lanes advanced and control returns to preparation.", code_names = ["route.implement.lane_wave.lanes_advanced"] }
 route_lanes_ready = { meaning = "Preparation found eligible lanes for the next wave.", code_names = ["route.implement.prepare.lanes_ready"] }
 route_merged = { meaning = "GitHub reports the pull request merged.", code_names = ["route.merge.merged", "route.merge.observe.merged"] }
-route_mutation_survived = { meaning = "A sampled mutation survived and needs a test or an equivalent-mutation finding.", code_names = ["route.implement.mutate.mutation_survived"] }
+route_mutation_survived = { meaning = "A mutation survived or a filed slice assertion lacks behavior evidence.", code_names = ["route.implement.mutate.mutation_survived"] }
 route_mutations_caught = { meaning = "The sampled mutation check passed.", code_names = ["route.implement.mutate.mutations_caught"] }
 route_needs_tests = { meaning = "The plan requires acceptance tests before editing.", code_names = ["route.implement.prepare.needs_tests"] }
 route_no_change = { meaning = "The admitted work needs no code change.", code_names = ["route.implement.edit.no_change", "route.implement.no_change"] }
