@@ -181,6 +181,17 @@ def _assertion_failure(case: ElementTree.Element) -> bool:
     failure = case.find("failure")
     if failure is None:
         return False
+    if failure.get("type") == "testCodeFailure":
+        message = re.escape(failure.get("message", ""))
+        return (
+            re.match(
+                rf"\s*\[Error \[ERR_TEST_FAILURE\]:\s*{message}\s*\]\s*\{{\s*"
+                r"code: 'ERR_TEST_FAILURE',\s*failureType: 'testCodeFailure',\s*"
+                r"cause: AssertionError \[ERR_ASSERTION\]:",
+                failure.text or "",
+            )
+            is not None
+        )
     return any(
         re.match(
             r"^(?:[\w.]*Assertion(?:Error|FailedError)|ERR_ASSERTION|assertion failed|assert)(?:$|[\s:])",

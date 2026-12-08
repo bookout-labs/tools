@@ -802,7 +802,7 @@ stages:
       - >-
         Edit runs the authoritative green check in the attempt container and
         retains the tree and passing test IDs for the slice. In mutate, a fresh
-        read-only verifier maps every pinned slice criterion to executable
+        read-only verifier maps every pinned test or contract criterion to executable
         assertions in the owned test files and proposes targeted source
         replacements that break the promised behavior. Foreman applies each
         control independently to a disposable checkout of that exact tree and
@@ -811,6 +811,8 @@ stages:
         controls do not prove a criterion. Return failed proof to edit under
         the existing failed-check allowance. Record the successful proof with
         its exact checked tree, test and fixture paths, criterion labels and test IDs.
+        A drive-only slice records its proof without assertion mappings or controls.
+        Drive criteria are verified in verify.drive.
         Keep the existing mutation sample over the slice delta and its
         equivalence evidence for combined review.
       - >-

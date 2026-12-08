@@ -231,12 +231,16 @@ def proof_tests(tests: Sequence[CandidateAssertion]) -> dict[str, str]:
 
 
 def proof_coverage(plan: "PlanState", tests: Sequence[CandidateAssertion]) -> str:
-    required = {label for label, _ in plan.build_criteria()}
+    required = {
+        label
+        for label, criterion in plan.build_criteria()
+        if criterion["proof"]["kind"] in ("test", "contract")
+    }
     declared = proof_tests(tests)
     if missing := sorted(required.difference(declared.values())):
         return "No independent assertion proof for " + ", ".join(missing)
     if set(declared.values()) - required or len(tests) != len(declared):
-        return "Use each executable test ID once and map it to a pinned criterion."
+        return "Use each executable test ID once and map it to a pinned test or contract criterion."
     return ""
 
 

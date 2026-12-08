@@ -2558,11 +2558,12 @@ class FinalCandidateProofTest(TestCase):
             self.enterContext(sqlite3.connect(":memory:", check_same_thread=False))
         )
 
-    def fixture(self, mode):
+    def fixture(self, mode, *, proof_kind="test", include_drive=False):
         test = "test_listing.py"
         source = "listing.py"
         branch = test_lane_workspace.PARENT_BRANCH
-        item = LaneSlice("Build sorted listing", (source, test), 11)
+        files = (source,) if proof_kind == "drive" else (source, test)
+        item = LaneSlice("Build sorted listing", files, 11)
         lane = BuildLane(f"listing-{mode}", (item,), ())
         plan = LanePlan((lane,), Integration(None, (), None))
         workspace = LaneWorkspace(self.parent, branch, lane.id)
@@ -2596,6 +2597,8 @@ class FinalCandidateProofTest(TestCase):
                 }
             ],
         }
+        if proof_kind == "drive":
+            verifier["controls"] = []
         calls = []
 
         def dispatch(stage, caller, owned):
@@ -2623,7 +2626,8 @@ class FinalCandidateProofTest(TestCase):
                     )
                 elif mode == "weak":
                     test_text = static + weak
-                (workspace.root / test).write_text(test_text)
+                if test in files:
+                    (workspace.root / test).write_text(test_text)
                 return Outcome(
                     "ran",
                     {
@@ -2665,12 +2669,25 @@ class FinalCandidateProofTest(TestCase):
         parent = replace(local, workspace=self.parent, for_lane=lambda *_: local)
         state = state_for(plan, base=self.base)
         state["work"] = WorkState(branch=branch, base="main")
-        state["plan"].slices[0]["criteria"] = [
-            {
-                "text": "The listing returns IDs in alphabetical order.",
-                "proof": {"kind": "test"},
-            }
-        ]
+        criteria = []
+        if proof_kind != "drive":
+            proof = {"kind": proof_kind}
+            if proof_kind == "contract":
+                proof.update(repository="test/catalog", assumption="IDs are strings.")
+            criteria.append(
+                {
+                    "text": "The listing returns IDs in alphabetical order.",
+                    "proof": proof,
+                }
+            )
+        if include_drive or proof_kind == "drive":
+            criteria.append(
+                {
+                    "text": "The operator sees the listing in the app.",
+                    "proof": {"kind": "drive", "not_drivable": None},
+                }
+            )
+        state["plan"].slices[0]["criteria"] = criteria
         work = WorkState(branch=workspace.branch, base="main", attempt_head=self.base)
         if mode == "imports":
             (workspace.root / test).write_text(dynamic + correct)
@@ -2693,6 +2710,22 @@ class FinalCandidateProofTest(TestCase):
             return applied(ready, run_wave(ready, parent, plan, steps))
 
         return state, plan, lane, workspace, forge, calls, advance
+
+    def test_IM26_drive_criteria_do_not_require_assertions_to_publish(self):
+        for kind in ("test", "contract", "drive"):
+            with self.subTest(proof_kind=kind):
+                state, _, lane, workspace, _, _, advance = self.fixture(
+                    f"sorted-{kind}", proof_kind=kind, include_drive=True
+                )
+                for _ in range(4):
+                    state = advance(state)
+                cursor = state["lane_build"].cursors[lane.id]
+                paths = () if kind == "drive" else ("test_listing.py",)
+                self.assert_published(workspace, cursor, paths=paths)
+                self.assertEqual(
+                    [test.criterion for test in cursor.checks.slice_proofs[11].tests],
+                    [] if kind == "drive" else ["#11 criterion 1"],
+                )
 
     def test_IM26_answer_resumes_edit_of_the_same_assertion_and_publishes(self):
         state, plan, lane, workspace, forge, calls, advance = self.fixture("answer")
@@ -2793,11 +2826,11 @@ class FinalCandidateProofTest(TestCase):
             workspace.changed_files(parent, workspace.tree(None)), {"listing.py"}
         )
 
-    def assert_published(self, workspace, cursor):
+    def assert_published(self, workspace, cursor, *, paths=("test_listing.py",)):
         head = workspace.remote_head(workspace.branch)
         self.assertIsNotNone(head)
         self.assertEqual(head, cursor.work.published_head)
         proof = cursor.checks.slice_proofs[11]
         self.assertEqual(proof.tree, workspace.tree(head))
-        self.assertEqual(proof.paths, ["test_listing.py"])
+        self.assertEqual(proof.paths, list(paths))
         self.assertIn("return sorted(ids)", (workspace.root / "listing.py").read_text())
