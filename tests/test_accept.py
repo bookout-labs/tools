@@ -1185,6 +1185,8 @@ class ReceiverNotificationTest(unittest.TestCase):
                                 "Check the receiver log on the Foreman host; the GitHub issue label was not updated by this notice."
                             ),
                             "facts": [f"Action: {action}", f"Exit code: {code}"],
+                            "ready_event_id": None,
+                            "halt": None,
                         },
                     )
 

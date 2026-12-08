@@ -3,7 +3,9 @@ import fcntl
 import io
 import json
 import os
+import shlex
 import subprocess
+import sys
 import threading
 import unittest
 from dataclasses import replace
@@ -2107,6 +2109,47 @@ class InterruptedRunTest(WakeTest):
         self.assertEqual(
             (newest["start"].ready_event_id, newest["start"].failed_checks_at_start),
             (3, cap * 2),
+        )
+
+    def test_new_ready_event_distinguishes_repeated_stopped_notifications(self):
+        received = self.cwd.parent / "notifications.jsonl"
+        command = shlex.join(
+            [
+                sys.executable,
+                "-c",
+                "import sys\n"
+                "with open(sys.argv[1], 'a', encoding='utf-8') as output:\n"
+                "    output.write(sys.stdin.read() + '\\n')",
+                str(received),
+            ]
+        )
+        self.github.ready_event_id = lambda *_: len(self.github.ready_events)
+        with patch.dict(os.environ, {"FOREMAN_NOTIFY_CMD": command}):
+            first = self.capped()
+            self.github.ready_again(8)
+            with (
+                self.checkout(EDITED),
+                patch.object(
+                    FakeWorkspace, "check", return_value=CheckEvidence(7, {}, [])
+                ),
+            ):
+                cap = first["checks"].verify_failures
+                _, _, second = self.start([{"implementation": "built"}] * cap)
+
+        self.assertEqual(second["halt"], "failed_check_cap")
+        payloads = [
+            json.loads(line)
+            for line in received.read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual(
+            [
+                (p["repo"], p["issue"], p["label"], p["ready_event_id"], p["halt"])
+                for p in payloads
+            ],
+            [
+                ("Example/Engine", 8, "Stopped", 1, "failed_check_cap"),
+                ("Example/Engine", 8, "Stopped", 2, "failed_check_cap"),
+            ],
         )
 
     def test_crash_after_scheduling_the_cap_resume_keeps_its_entry_and_start(self):

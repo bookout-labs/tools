@@ -1322,13 +1322,19 @@ STAGES = {
     "trace_write": TraceWriteStage(
         "trace_write.md",
         TraceDraft,
-        input_fields=("drawing", "fixture", "starting_state"),
+        input_fields=("drawing", "projection", "fixture", "starting_state"),
         models=lambda name, state, config: list(config.nodes["verify"].models),
     ),
     "trace_check": TraceCheckStage(
         "trace_check.md",
         TraceCheck,
-        input_fields=("drawing", "fixture", "starting_state", "trace_draft"),
+        input_fields=(
+            "drawing",
+            "projection",
+            "fixture",
+            "starting_state",
+            "trace_draft",
+        ),
         models=lambda name, state, config: list(config.nodes["spec"].models),
     ),
     "verify": VerifyStage(

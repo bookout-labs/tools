@@ -406,7 +406,13 @@ class StageDeclarationsTest(unittest.TestCase):
         for name, row in STAGES.items():
             with self.subTest(stage=name):
                 inputs = (
-                    {"drawing", "fixture", "starting_state", "trace_draft"}
+                    {
+                        "drawing",
+                        "projection",
+                        "fixture",
+                        "starting_state",
+                        "trace_draft",
+                    }
                     if name in {"trace_write", "trace_check"}
                     else fields.keys()
                 )

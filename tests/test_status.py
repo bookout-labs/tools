@@ -130,6 +130,8 @@ class StatusNotificationTest(unittest.TestCase):
                         "label": status.label,
                         "text": status.text,
                         "facts": status.facts,
+                        "ready_event_id": None,
+                        "halt": None,
                     },
                 )
 

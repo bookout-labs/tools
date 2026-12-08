@@ -329,19 +329,20 @@ docs/graph/blueprint/prompts/spec_check.md:
   url: prompts/spec_check.md
 docs/graph/blueprint/prompts/trace_check.md:
   kind: target prompt
-  description: Independently check the draft against the approved drawing, fixture
-    and starting state. Check every row, the route and terminal result, and each stand-in
-    or gap. Return the complete corrected trace with a drawing citation for every
-    row. Give one disposition per draft row in corrections. For a row that stays as
-    drawn, set expectation to null. For a correction, name the changed expectation
-    and cite the controlling drawing. Resolve drawing-backed corrections in this turn.
+  description: Independently check the draft against the approved drawing, pinned
+    projection, fixture and starting state. Check every row, the route and terminal
+    result, and each stand-in or gap. Return the complete corrected trace with a drawing
+    citation for every row. Give one disposition per draft row in corrections. For
+    a row that stays as drawn, set expectation to null. For a correction, name the
+    changed expectation and cite the controlling drawing. Resolve drawing-backed corrections
+    in this turn.
   summary:
     What it instructs: Independently check the draft against the approved drawing,
-      fixture and starting state. Check every row, the route and terminal result,
-      and each stand-in or gap. Return the complete corrected trace with a drawing
-      citation for every row. Give one disposition per draft row in corrections. For
-      a row that stays as drawn, set expectation to null. For a correction, name the
-      changed expectation and cite the controlling drawing. Resolve drawing-backed
+      pinned projection, fixture and starting state. Check every row, the route and
+      terminal result, and each stand-in or gap. Return the complete corrected trace
+      with a drawing citation for every row. Give one disposition per draft row in
+      corrections. For a row that stays as drawn, set expectation to null. For a correction,
+      name the changed expectation and cite the controlling drawing. Resolve drawing-backed
       corrections in this turn.
   repository: bookout-labs/tools
   revision: target
@@ -349,20 +350,22 @@ docs/graph/blueprint/prompts/trace_check.md:
 docs/graph/blueprint/prompts/trace_write.md:
   kind: target prompt
   description: Derive the expected execution of the pinned fixture from the approved
-    drawing and starting state. State the terminal result, visible artifacts and proof
-    first. Work backward from that result, then return the rows in execution order.
-    Cite the drawing for each row. Name its stage, step and occurrence, inputs, result,
-    typed saved fields, observable effects and successor. Distinguish absent fields
-    from null and empty values. Specify the exact result, saved-field delta and effect
-    replacements the fixture supports as a stand-in, or name the gap.
+    drawing and starting state. Use the pinned projection for verification expectations.
+    State the terminal result, visible artifacts and proof first. Work backward from
+    that result, then return the rows in execution order. Cite the drawing for each
+    row. Name its stage, step and occurrence, inputs, result, typed saved fields,
+    observable effects and successor. Distinguish absent fields from null and empty
+    values. Specify the exact result, saved-field delta and effect replacements the
+    fixture supports as a stand-in, or name the gap.
   summary:
     What it instructs: Derive the expected execution of the pinned fixture from the
-      approved drawing and starting state. State the terminal result, visible artifacts
-      and proof first. Work backward from that result, then return the rows in execution
-      order. Cite the drawing for each row. Name its stage, step and occurrence, inputs,
-      result, typed saved fields, observable effects and successor. Distinguish absent
-      fields from null and empty values. Specify the exact result, saved-field delta
-      and effect replacements the fixture supports as a stand-in, or name the gap.
+      approved drawing and starting state. Use the pinned projection for verification
+      expectations. State the terminal result, visible artifacts and proof first.
+      Work backward from that result, then return the rows in execution order. Cite
+      the drawing for each row. Name its stage, step and occurrence, inputs, result,
+      typed saved fields, observable effects and successor. Distinguish absent fields
+      from null and empty values. Specify the exact result, saved-field delta and
+      effect replacements the fixture supports as a stand-in, or name the gap.
   repository: bookout-labs/tools
   revision: target
   url: prompts/trace_write.md

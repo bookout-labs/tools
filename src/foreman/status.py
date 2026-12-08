@@ -9,7 +9,7 @@ import os
 import shlex
 import subprocess
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from foreman.budget import reservation_with_known_charges
@@ -55,10 +55,19 @@ class Status:
     text: str
     facts: list[str] = field(default_factory=list[str])
     report: str = ""
+    ready_event_id: int | None = None
+    halt: Halt | None = None
 
 
-def running(stage: str, report: str = "") -> Status:
-    return Status(DOING_LABEL, f"Foreman is running {stage}.", report=report)
+def running(
+    stage: str, report: str = "", *, ready_event_id: int | None = None
+) -> Status:
+    return Status(
+        DOING_LABEL,
+        f"Foreman is running {stage}.",
+        report=report,
+        ready_event_id=ready_event_id,
+    )
 
 
 def refused(code: Halt, detail: str, *, resumed: bool) -> Status:
@@ -88,9 +97,7 @@ def not_continued(
         "gate": "Post the stop or the answer again.",
     }[held]
     report = f"Foreman did not continue this run (git_failed).\n\n{failed} failed because GitHub {answer}. {fix} {again}"
-    return Status(
-        current.label, f"{report}\n\n{current.text}", current.facts, current.report
-    )
+    return replace(current, text=f"{report}\n\n{current.text}")
 
 
 WORKER_STEPS = frozenset(
@@ -272,7 +279,7 @@ def status_of(
             if reason == Halt.not_ready
             else (summary, action, detail)
         )
-        return Status(label, "\n\n".join(filter(None, paragraphs)))
+        return Status(label, "\n\n".join(filter(None, paragraphs)), halt=reason)
     if stop == "needs_human":
         # A pending question carries its reply line. A question saved without one shows its recorded text.
         question, facts = (
@@ -357,12 +364,25 @@ def _notify_status(repo: str, number: int, status: Status, text: str) -> None:
         DONE_LABEL,
     ) or _has_open_reply(text, status.facts):
         notify_command(
-            repo=repo, number=number, label=status.label, text=text, facts=status.facts
+            repo=repo,
+            number=number,
+            label=status.label,
+            text=text,
+            facts=status.facts,
+            ready_event_id=status.ready_event_id,
+            halt=status.halt,
         )
 
 
 def notify_command(
-    *, repo: str, number: int, label: str | None, text: str, facts: Sequence[str]
+    *,
+    repo: str,
+    number: int,
+    label: str | None,
+    text: str,
+    facts: Sequence[str],
+    ready_event_id: int | None = None,
+    halt: Halt | None = None,
 ) -> None:
     command = os.environ.get("FOREMAN_NOTIFY_CMD", "").strip()
     if not command:
@@ -379,6 +399,8 @@ def notify_command(
                 "label": label,
                 "text": text,
                 "facts": list(facts),
+                "ready_event_id": ready_event_id,
+                "halt": halt,
             }
         )
         subprocess.run(
