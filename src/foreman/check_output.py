@@ -4,7 +4,7 @@ import json
 import os
 import re
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 from xml.etree import ElementTree
@@ -24,9 +24,17 @@ _FAILURE = re.compile(
     r"^[ \t]*(?:not ok |(?:--- )?FAIL(?:ED)?\b|[✖×]|AssertionError\b|"
     r"(?:[\w.]+)?Error:|Traceback\b|panic:|(?:\S+[:)][ \t]+)?error TS\d+\b)"
 )
+_TOOL_ERROR = re.compile(
+    r"^[ \t]*(?:(?:\S+[:)][ \t]+)?error TS\d+\b|"
+    r"(?:\S+:\d+(?::\d+)?:[ \t]+)?(?:fatal )?error:|"
+    r"npm (?:ERR!|error\b)|make(?:\[\d+\])?: \*\*\*|"
+    r"Traceback\b|(?:Syntax|Indentation|Tab)Error:)",
+    re.IGNORECASE,
+)
 _OUTPUT_BYTES, _OUTPUT_LINES = 8191, 127
 _HEAD_BYTES, _HEAD_LINES = 2048, 32
 _EXCERPT_LINES, _EXCERPT_LINE_BYTES = 8, 192
+_DETAIL_BYTES, _DETAIL_LINES = 768, 14
 _TAIL_BYTES, _TAIL_LINES = _OUTPUT_BYTES - _HEAD_BYTES, _OUTPUT_LINES - _HEAD_LINES
 _OMITTED_TAIL_BYTES = (
     _TAIL_BYTES - len(_MARKER) - 1 - _EXCERPT_LINES * (_EXCERPT_LINE_BYTES + 1)
@@ -45,41 +53,57 @@ def _window(text: str, size: int, lines: int, *, tail: bool = False) -> str:
     return "".join(parts[-lines:] if tail else parts[:lines]) if lines else ""
 
 
+def _normalize(text: str) -> str:
+    text = _ESCAPE.sub("", text)
+    text = re.sub(r"\r\n|[\r\v\f\x1c-\x1e\x85\u2028\u2029]", "\n", text)
+    return text.encode("utf-8", errors="replace").decode("utf-8")
+
+
+def _credential_values() -> tuple[str, ...]:
+    return tuple(
+        sorted(
+            {
+                *credentials.known_values(),
+                *(os.environ.get(name, "") for name in ("GH_TOKEN", "GITHUB_TOKEN")),
+            }
+            - {""},
+            key=len,
+            reverse=True,
+        )
+    )
+
+
+def _redact(text: str, values: tuple[str, ...]) -> str:
+    for value in values:
+        text = text.replace(value, "[redacted:Credential]")
+    return redact(text)
+
+
 class CheckOutput:
     def __init__(self, log: CheckLog | None = None):
         self.log = log
         self.head = self.tail = ""
         self.failures: list[str] = []
+        self.tool_errors = ""
+        self._tool_continues = False
         self.omitted: bool = False
         self.key_block = PrivateKeyBlock()
-        self.values = tuple(
-            sorted(
-                {
-                    *credentials.known_values(),
-                    *(
-                        os.environ.get(name, "")
-                        for name in ("GH_TOKEN", "GITHUB_TOKEN")
-                    ),
-                }
-                - {""},
-                key=len,
-                reverse=True,
-            )
-        )
-
-    def _redact(self, line: str) -> str:
-        for value in self.values:
-            line = line.replace(value, "[redacted:Credential]")
-        return redact(line)
+        self.values = _credential_values()
 
     def __call__(self, output: str) -> None:
         if self.log:
             self.log(output)
-        output = _ESCAPE.sub("", output)
-        output = re.sub(r"\r\n|[\r\v\f\x1c-\x1e\x85\u2028\u2029]", "\n", output)
-        output = output.encode("utf-8", errors="replace").decode("utf-8")
-        for line in output.splitlines(keepends=True):
-            clean = self._redact(self.key_block(line))
+        for line in _normalize(output).splitlines(keepends=True):
+            clean = _redact(self.key_block(line), self.values)
+            self._tool_continues = bool(
+                _TOOL_ERROR.match(clean)
+                or self._tool_continues
+                and clean.startswith((" ", "\t"))
+            )
+            if self._tool_continues:
+                self.tool_errors = _window(
+                    self.tool_errors + clean, _HEAD_BYTES, _HEAD_LINES
+                )
             rest = clean
             if not self.tail and not self.omitted:
                 combined = self.head + clean
@@ -118,6 +142,14 @@ class CheckOutput:
         return self.head + separator + _MARKER + excerpts + self.tail
 
     def failure(self, evidence: "CheckEvidence") -> str:
+        diagnostics = (self.tool_errors.rstrip() if evidence.exit else "") or self.text
+        missing = (
+            "The check failed before producing JUnit output for "
+            + ", ".join(evidence.missing)
+            + ".\n\n"
+            if evidence.exit and evidence.missing
+            else ""
+        )
         failures: list[str] = []
         if evidence.exit and isinstance(evidence.tests, dict):
             for test, counts in evidence.tests.items():
@@ -126,13 +158,19 @@ class CheckOutput:
                 if len(failures) == _EXCERPT_LINES:
                     failures.append("  ... more failing tests")
                     break
-                name = self._redact(" ".join(_ESCAPE.sub("", test).splitlines()))
+                name = _redact(
+                    " ".join(_ESCAPE.sub("", test).splitlines()), self.values
+                )
                 excerpt = _window(name, _EXCERPT_LINE_BYTES, 1, tail=True)
                 prefix = "…" if excerpt != name else ""
-                failures.append(f"- {prefix}{excerpt}")
+                detail = evidence.failure_details.get(test)
+                failures.append(
+                    f"- {prefix}{excerpt}" + (f"\n{detail}" if detail else "")
+                )
         if failures:
-            return "Failing JUnit tests:\n" + "\n".join(failures) + "\n\n" + self.text
-        return self.text
+            summary = "Failing JUnit tests:\n" + "\n".join(failures)
+            diagnostics = summary + "\n\n" + diagnostics
+        return _window(missing + diagnostics, _OUTPUT_BYTES, _OUTPUT_LINES)
 
 
 TestResult = Literal["passed", "failed", "skipped"]
@@ -158,10 +196,22 @@ class CheckEvidence:
     missing: list[str]
     has_errors: bool = False
     assertions_failed: frozenset[str] = frozenset()
+    failure_details: dict[str, str] = field(default_factory=dict[str, str])
 
     def report(self) -> TestReport:
         if isinstance(self.tests, ReportUnreadable):
             raise self.tests
+        return self.tests
+
+    def passing_report(self) -> TestReport | None:
+        if (
+            self.exit
+            or self.missing
+            or self.has_errors
+            or isinstance(self.tests, ReportUnreadable)
+            or any(counts["failed"] for counts in self.tests.values())
+        ):
+            return None
         return self.tests
 
 
@@ -226,6 +276,8 @@ def check_reports(
     missing: list[str] = []
     has_errors = False
     assertions_failed: set[str] = set()
+    failure_details: dict[str, str] = {}
+    values = _credential_values() if exit_code else ()
     for report in paths:
         path = root / report
         if not path.resolve().is_relative_to(root):
@@ -259,18 +311,37 @@ def check_reports(
                 ensure_ascii=False,
             )
             counts = found.setdefault(test, {"passed": 0, "failed": 0, "skipped": 0})
+            failure = case.find("failure")
             result: TestResult = (
                 "failed"
-                if case.find("failure") is not None or case.find("error") is not None
+                if failure is not None or case.find("error") is not None
                 else "skipped"
                 if case.find("skipped") is not None
                 else "passed"
             )
             counts[result] += 1
+            if (
+                exit_code
+                and failure is not None
+                and test not in failure_details
+                and len(failure_details) < _EXCERPT_LINES
+            ):
+                if detail := (failure.text or "").strip("\n \t") or failure.get(
+                    "message"
+                ):
+                    clean = _redact(_normalize(detail), values)
+                    failure_details[test] = _window(
+                        clean, _DETAIL_BYTES, _DETAIL_LINES
+                    ).rstrip()
             if _assertion_failure(case):
                 assertions_failed.add(test)
     return CheckEvidence(
-        exit_code, found, missing, has_errors, frozenset(assertions_failed)
+        exit_code,
+        found,
+        missing,
+        has_errors,
+        frozenset(assertions_failed),
+        failure_details,
     )
 
 

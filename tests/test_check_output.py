@@ -40,6 +40,27 @@ class CheckOutputTest(unittest.TestCase):
             {"equal", "deep"},
         )
 
+    def test_real_junit_diff_survives_noisy_command_output(self):
+        report = Path(__file__).with_name("fixtures") / "node-v26-junit.xml"
+        root = Path(self.enterContext(TemporaryDirectory()))
+        output = CheckOutput()
+
+        def run_check():
+            output("warn Biome CSS duplicate selector\n" * 45)
+            output("✖ deep\n" + "ok - passing test\n" * 200)
+            (root / "junit.xml").write_bytes(report.read_bytes())
+            return 1
+
+        evidence = check_reports(root, ["junit.xml"], run_check)
+        displayed = output.failure(evidence)
+        self.assertIn("+ actual - expected\n\n  {\n+   x: 1\n-   x: 2", displayed)
+        self.assertIn("AssertionError [ERR_ASSERTION]", displayed)
+        self.assertLess(
+            displayed.index("+ actual - expected"), displayed.index("warn Biome")
+        )
+        self.assertLessEqual(len(displayed.encode()), 8191)
+        self.assertLessEqual(len(displayed.splitlines()), 127)
+
     def test_window_and_normalization(self):
         for chunks in (
             [""],
@@ -126,6 +147,21 @@ class CheckOutputTest(unittest.TestCase):
         output("ok 4 - unrelated\n" * 120)
         self.assertIn(failure, output.text)
         self.assertTrue(output.text.endswith("ok 4 - unrelated\n"))
+
+    def test_compiler_error_and_continuation_take_priority_over_passing_output(self):
+        output = CheckOutput()
+        output("warn Biome CSS duplicate selector\n" * 45)
+        output("✖ unrelated tool banner\n" * 12)
+        output("src/list.ts(5,3): error TS2322: Type 'string' is not assignable.\n")
+        output("  The expected type comes from property 'id'.\n")
+        output("ok - unrelated passing test\n" * 300)
+        displayed = output.failure(CheckEvidence(2, {}, ["out/junit.xml"]))
+        self.assertEqual(
+            displayed,
+            "The check failed before producing JUnit output for out/junit.xml.\n\n"
+            "src/list.ts(5,3): error TS2322: Type 'string' is not assignable.\n"
+            "  The expected type comes from property 'id'.",
+        )
 
     def test_full_redaction_precedes_clipping(self):
         secrets = [

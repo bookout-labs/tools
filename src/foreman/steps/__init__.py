@@ -1,7 +1,7 @@
 """The adapters and worker conversation that every stage's steps share."""
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import wraps
 
 from langgraph.graph import START, StateGraph
@@ -9,6 +9,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import interrupt
 
 from foreman.budget import cut_off
+from foreman.check_output import TestReport
 from foreman.container import ContainerUnavailable
 from foreman.dispatch import DispatchInput, DispatchResult, DispatchRun, DispatchState
 from foreman.doctor import GreenChecks
@@ -18,6 +19,7 @@ from foreman.github import (
     ProductionConfirmation,
     human_comment_records,
 )
+from foreman.lane_workspace import LaneCheckKey
 from foreman.outcomes import (
     ESCAPE as ESCAPE,
 )
@@ -149,6 +151,9 @@ class StageRun:
     resumed_step: StepResume | None = None
     merged_pr: int | None = None
     for_lane: Callable[[str, str], "StageRun"] | None = None
+    lane_checks: dict[LaneCheckKey, TestReport] = field(
+        default_factory=dict[LaneCheckKey, TestReport]
+    )
 
     def failed_checks(self, checks: ChecksState) -> int:
         return checks.verify_failures - (

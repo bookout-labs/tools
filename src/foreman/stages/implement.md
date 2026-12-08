@@ -1,8 +1,9 @@
 # Implement the slice
 
 Edit the owned worktree in the attempt container within the cleared slice and its acceptance.
-Read the related repository checkouts when the plan's assumptions cite them. Run the contract's
-check command, which includes the accepted tests, and fix concrete failures within the allowance.
+Read the related repository checkouts when the plan's assumptions cite them. Use focused local
+checks while editing and fix concrete failures within the allowance. After you return, Foreman
+runs the full contract check on the candidate, including the accepted tests.
 For ordinary issues and batches, leave verifier-written accepted tests intact. Keep existing repository tests passing. Update an
 existing test only where the cleared issue, approved drawing or settled ruling changes the behavior
 it covers. Remove or rename only tests listed in `removed_tests`. A revert slice may also delete
@@ -37,6 +38,6 @@ Skip the `comment-sicko` subagent. Keep only legal or license headers, public AP
 notes about external or vendor constraints, and issue links. Remove narration, banners, and
 workaround comments. Reshape unclear code so it needs no explanation.
 
-For a parent batch, build every slice in the plan in dependency order on the same branch. Run the check on the combined change.
+For a parent batch, build every slice in the plan in dependency order on the same branch. Foreman checks the combined change.
 
 For a large plan, read the whole drawing and index. Build each filed slice in its assigned order and branch. Write its source and tests together within its approved write set. Keep tests from published slices intact. For the combined fix, address the evidenced blockers within the approved drawing.

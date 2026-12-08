@@ -441,9 +441,14 @@ def edit(
                             }
                         )
                     if not weakness and isinstance(workspace, LaneWorkspace):
-                        workspace.record_checked_tree(
-                            work.attempt_head, tree, evidence.report()
+                        key = workspace.check_key(
+                            tree, state["run"].base_sha, state.get("related", [])
                         )
+                        if (
+                            key is not None
+                            and (passing := evidence.passing_report()) is not None
+                        ):
+                            run.lane_checks[key] = passing
                     if (
                         not weakness
                         and not lane

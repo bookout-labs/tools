@@ -1,6 +1,6 @@
 flowchart LR
     n0(["Build and check the change"]):::worker
-    n1["Edit and run the check, writing the slice's tests alongside its source for filed slices"]:::step
+    n1["Edit within acceptance and write the filed slice's tests alongside its source. Foreman runs the full check after the builder returns."]:::step
     n0 -->|"Assignment"| n1
     classDef stage fill:#dcebf8,stroke:#315675,color:#10283b
     classDef step fill:#edf3f8,stroke:#597187,color:#132638

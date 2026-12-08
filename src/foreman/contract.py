@@ -128,6 +128,7 @@ class Contract(_Strict):
     """A field without a default becomes required in the slice that first uses it. A field with one stays optional."""
 
     check: Command
+    check_uses_git_history: bool = False
     red_check: Command | None = None
     check_timeout_seconds: Seconds = 1800
     verify_skill: RelativePath
