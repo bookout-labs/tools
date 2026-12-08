@@ -111,9 +111,7 @@ from foreman.runner import (
 )
 from foreman.settings import SettingsError, SettingsStore
 from foreman.skill_rules import SkillMissing, export_skills, git
-from foreman.slices import only
 from foreman.stage_output import (
-    CandidateAssertion,
     GateReply,
     HumanPrompt,
     ImplementOutput,
@@ -131,7 +129,6 @@ from foreman.state import (
     PlanState,
     ReviewState,
     RunState,
-    SliceProof,
     StartSettings,
     checkpoint_serializer,
 )
@@ -1668,37 +1665,17 @@ class LiveRunnerTest(unittest.TestCase):
             outcome = worker(*args)
             return replace(outcome, usage=usage) if usage is not None else outcome
 
-        def scripted_proof(state, run, child, receipt):
-            checks = state["checks"]
-            proof = SliceProof(
-                tree=checks.checked_tree,
-                tests=[
-                    CandidateAssertion(
-                        criterion=label, path="fixture.py", test_id=label
-                    )
-                    for label, _ in only(state["plan"], child).build_criteria()
-                ],
-            )
-            return checks.model_copy(
-                update={"slice_proofs": {**checks.slice_proofs, child: proof}}
-            )
-
-        with (
-            patch("foreman.proof.prove_candidate", side_effect=scripted_proof)
-            if isinstance(active, FakeWorkspace)
-            else contextlib.nullcontext()
-        ):
-            result = run_live_delivery(
-                repo="Example/Engine",
-                issue=issue,
-                answer=answer,
-                checkpoint=self.checkpoint,
-                dispatcher=dispatch,
-                presentation=presentation,
-                run=LiveRun(self.github, active, skills=skills),
-                wake=wake,
-                score=score,
-            )
+        result = run_live_delivery(
+            repo="Example/Engine",
+            issue=issue,
+            answer=answer,
+            checkpoint=self.checkpoint,
+            dispatcher=dispatch,
+            presentation=presentation,
+            run=LiveRun(self.github, active, skills=skills),
+            wake=wake,
+            score=score,
+        )
         if result.get("stop") == "needs_human":
             self.question = result.get("halt_detail", "")
         return result
@@ -4870,6 +4847,13 @@ print(json.dumps({"stop": result["stop"], "qa": result["plan"].human_qa, "steps"
                     [BASE, *workspace.pushes[:-1]],
                 )
                 self.assertEqual(workspace.remote, {result["work"].branch: HEAD})
+                proofs = result["checks"].slice_proofs
+                self.assertEqual(proofs.keys(), set(children))
+                for child, head in zip(children, workspace.pushes, strict=True):
+                    proof = proofs[child]
+                    self.assertEqual(proof.tree, workspace.tree(head))
+                    self.assertEqual(proof.tests, [])
+                    self.assertEqual(proof.paths, [])
                 self.assertEqual(
                     result["steps"].count("implement.publish"), len(children)
                 )
