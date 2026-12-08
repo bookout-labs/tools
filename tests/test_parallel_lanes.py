@@ -50,7 +50,6 @@ from foreman.runner import (
 from foreman.skill_rules import SkillMissing
 from foreman.stage_output import (
     LARGE_PLAN_TRACE,
-    CandidateAssertion,
     ImplementOutput,
     spec_digest,
 )
@@ -1621,48 +1620,7 @@ class IntegrationTest(TestCase):
         self.git("switch", test_lane_workspace.PARENT_BRANCH)
         return drawing, slices
 
-    def use_scripted_proofs(self):
-        check = LiveWorkspace.check
-
-        def scripted_check(workspace, **kwargs):
-            result = check(workspace, **kwargs)
-            return replace(
-                result,
-                tests={
-                    **result.report(),
-                    **{
-                        f"#{child} criterion 1": {
-                            "passed": 1,
-                            "failed": 0,
-                            "skipped": 0,
-                        }
-                        for child in range(101, 101 + len(self.items))
-                    },
-                },
-            )
-
-        def scripted_proof(state, run, child, receipt):
-            checks = state["checks"]
-            proof = SliceProof(
-                tree=checks.checked_tree,
-                tests=[
-                    CandidateAssertion(
-                        criterion=label, test_id=label, path="fixture.py"
-                    )
-                    for label, _ in state["plan"].build_criteria()
-                ],
-            )
-            return checks.model_copy(
-                update={"slice_proofs": {**checks.slice_proofs, child: proof}}
-            )
-
-        self.enterContext(patch.object(LiveWorkspace, "check", scripted_check))
-        self.enterContext(
-            patch("foreman.proof.prove_candidate", side_effect=scripted_proof)
-        )
-
     def question_fixture(self, builder, *, cap, trace=scripted_trace):
-        self.use_scripted_proofs()
         drawing, slices = self.draw_lane_fixture()
         repo = self.parent.repo
 
@@ -1980,7 +1938,6 @@ class IntegrationTest(TestCase):
         self.replay_parent(fail_fixed=True)
 
     def replay_parent(self, *, fail_fixed):
-        self.use_scripted_proofs()
         repo = self.parent.repo
         repository = self.parent
         git = self.git
