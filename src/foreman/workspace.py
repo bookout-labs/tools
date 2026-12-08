@@ -1801,6 +1801,12 @@ class LiveWorkspace:
             )
             return os.fsdecode(self._git("write-tree", environment=index)).strip()
 
+    def replace_tree_file(self, tree: str, path: str, content: bytes) -> str:
+        key = os.fsencode(path)
+        mode = self.tree_entries(tree)[key].split(b" ", 1)[0]
+        blob = self._git("hash-object", "-w", "--stdin", input_paths=content).strip()
+        return self.write_tree(tree, mode + b" " + blob + b"\t" + key + b"\0")
+
     def commit_tree(
         self, tree: str, parents: Sequence[str], message: str, *, stable: bool = False
     ) -> str:

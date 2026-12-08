@@ -331,7 +331,10 @@ def prompt_inputs(node: str, state: Mapping[str, object]) -> object:
     }
     run = {"repo", "issue", "request", "workspace", "base_sha"}
     saved_checks: ChecksState | None = None
-    if node in {"implement", "implement_tests", "review"} and "checks" in inputs:
+    if (
+        node in {"implement", "implement_tests", "implement_proof", "review"}
+        and "checks" in inputs
+    ):
         try:
             saved_checks = ChecksState.model_validate(inputs["checks"])
         except ValidationError:

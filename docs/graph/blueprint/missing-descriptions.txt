@@ -1,6 +1,7 @@
 bookout-labs/tools/.github/workflows/ci.yml
 bookout-labs/tools/src/foreman/adapters/claude.py
 bookout-labs/tools/src/foreman/adapters/grok.py
+bookout-labs/tools/src/foreman/stages/implement_proof.md
 bookout-labs/tools/src/foreman/stages/implement_tests.md
 bookout-labs/tools/src/foreman/stages/trace_check.md
 bookout-labs/tools/src/foreman/stages/trace_write.md

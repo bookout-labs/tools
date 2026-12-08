@@ -1,7 +1,7 @@
 """Git workspaces and checked slice publication for parallel large plans."""
 
 import os
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from subprocess import TimeoutExpired
@@ -12,8 +12,8 @@ from typing_extensions import override
 from foreman.check_output import TestReport
 from foreman.github import reread_git
 from foreman.outcomes import Halt, stopped
-from foreman.proof import batch_tests, weakened_paths
-from foreman.stage_output import AcceptanceTestsOutput, ImplementOutput
+from foreman.proof import confirmed_proof, weakened_paths
+from foreman.stage_output import ImplementOutput
 from foreman.workspace import (
     CommitSHA,
     ImplementationRejected,
@@ -29,7 +29,6 @@ from foreman.workspace import (
 if TYPE_CHECKING:
     from foreman.lanes import BuildLane, LaneSlice
     from foreman.state import ChecksState, DeliveryUpdate
-    from foreman.worker import AttemptJournal
 
 
 @dataclass(frozen=True)
@@ -78,52 +77,6 @@ def lane_start(
     return parent
 
 
-@dataclass(frozen=True)
-class VisibleTests:
-    paths: frozenset[str]
-    declarations: dict[str, str]
-
-
-@dataclass(frozen=True)
-class LaneProof:
-    item: "LaneSlice"
-    prior: VisibleTests
-    current: dict[str, str]
-
-
-def visible_tests(
-    workspace: Workspace,
-    parent: str,
-    confirmed: Mapping[int, str],
-    accepted_receipts: Mapping[int, str],
-    journal: "AttemptJournal",
-) -> VisibleTests:
-    """Read accepted writer evidence for confirmed slices contained in the attempt parent."""
-    paths: set[str] = set()
-    declarations: dict[str, str] = {}
-    for child, head in confirmed.items():
-        if (
-            attempt := accepted_receipts.get(child)
-        ) is None or not workspace.contains_commit(parent, head):
-            continue
-        receipt = journal.read(attempt)
-        if isinstance(receipt, bool) or receipt.outcome.kind != "ran":
-            raise ImplementationRejected(
-                f"The accepted test receipt {attempt} for visible slice #{child} is unavailable."
-            )
-        output = AcceptanceTestsOutput.model_validate(receipt.outcome.output)
-        tests = batch_tests(output)
-        if not tests or any(
-            not label.startswith(f"#{child} criterion ") for label in tests.values()
-        ):
-            raise ImplementationRejected(
-                f"Test receipt {attempt} does not prove visible slice #{child}."
-            )
-        paths.update(test.path for test in output.tests)
-        declarations.update(tests)
-    return VisibleTests(frozenset(paths), declarations)
-
-
 def slice_edit_problem(
     workspace: Workspace,
     item: "LaneSlice",
@@ -132,7 +85,7 @@ def slice_edit_problem(
     checks: "ChecksState",
     prior_test_paths: Collection[str],
 ) -> str:
-    """Describe edits the test or builder path must reject, against this attempt's parent."""
+    """Describe builder edits the slice must reject against its attempt parent."""
     changed = workspace.changed_files(parent, tree)
     problems: list[str] = []
     if outside := sorted(changed.difference(item.files)):
@@ -269,6 +222,7 @@ class LaneWorkspace(LiveWorkspace):
         """Create or read back the slice commit at the saved parent and checked tree."""
         child, parent, tree = item.issue, work.attempt_head, checks.checked_tree
         assert child is not None
+        confirmed_proof(child, tree, checks.slice_proofs)
         observed = self.inspect()
         if (
             observed.branch != self.branch
@@ -337,6 +291,7 @@ class LaneWorkspace(LiveWorkspace):
         child, head = item.issue, commit_sha(work.head_sha or "")
         assert child is not None
         try:
+            confirmed_proof(child, checks.checked_tree, checks.slice_proofs)
             local = self.inspect()
             if (
                 not local.clean
@@ -361,6 +316,8 @@ class LaneWorkspace(LiveWorkspace):
                     Halt.publish_failed,
                     f"Restore {self.branch} at its checked slice commit before publishing.",
                 )
+        except ImplementationRejected as exc:
+            return stopped(Halt.publish_failed, str(exc))
         except WorkspaceError as exc:
             return stopped(Halt.git_failed, str(exc))
         try:

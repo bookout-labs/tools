@@ -105,8 +105,8 @@ def lane_state(
 
 
 def paid_stage(cursor: LaneCursor) -> DispatchStage | None:
-    if cursor.next.step == "tests":
-        return "implement_tests"
+    if cursor.next.step == "mutate":
+        return "implement_proof"
     if cursor.next.step == "edit" and (
         not cursor.work.built
         or cursor.checks.verify in {"fail", "weakened", "survived"}
@@ -501,7 +501,11 @@ def run_wave(
                     "dispatch": continuation,
                 }
             )
-            if isinstance(cursor, LaneCursor) and "session" in result:
+            if (
+                isinstance(cursor, LaneCursor)
+                and call.stage == "implement"
+                and "session" in result
+            ):
                 cursor = cursor.model_copy(update={"builder_session": None})
             return cursor, None
         if "halt" in result:
@@ -532,7 +536,7 @@ def run_wave(
             if turn.step == "prepare":
                 check = steps.prepare(lane, local, cursor)
                 checked[lane.id] = cursor, pool.submit(copy_context().run, check)
-            elif turn.step in {"edit", "mutate"}:
+            elif turn.step == "edit":
                 checked[lane.id] = (
                     cursor,
                     pool.submit(
@@ -578,7 +582,7 @@ def run_wave(
                 local = {**local, "stop": "cancelled"}
             if lane.id in checked:
                 continue
-            if turn.step in {"tests", "edit"}:
+            if turn.step in {"edit", "mutate"}:
                 checked[lane.id] = (
                     cursor,
                     pool.submit(

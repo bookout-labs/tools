@@ -1,7 +1,7 @@
 """Implement: publish exactly the tree that passed the target repository's checks."""
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from uuid import uuid4
 
 from langgraph.graph import END, StateGraph
@@ -11,20 +11,26 @@ from foreman import lane_integration
 from foreman import proof as check_proof
 from foreman import workspace as worktrees
 from foreman.check_output import CheckOutput, ReportUnreadable
-from foreman.contract import check_red
 from foreman.dispatch import DISPATCH, DispatchResult
 from foreman.github import ForgeError
 from foreman.lane_wave import prepare_wave, run_wave
-from foreman.lane_workspace import LaneProof, LaneWorkspace, slice_edit_problem
-from foreman.lanes import pinned_lanes
+from foreman.lane_workspace import LaneWorkspace, slice_edit_problem
+from foreman.lanes import LaneSlice, pinned_lanes
 from foreman.outcomes import Halt, stopped
 from foreman.proof import survived
 from foreman.publication import commit_message, publish_delivery
 from foreman.redaction import redact, register_public_run_ids, register_public_shas
 from foreman.review_round import history
-from foreman.slices import active, batch, only, through
+from foreman.slices import active, batch, only, prefix
 from foreman.stage_output import VerifyState
-from foreman.state import FAILED, DeliveryState, DeliveryUpdate, LaneBuild, TraceCursor
+from foreman.state import (
+    FAILED,
+    DeliveryState,
+    DeliveryUpdate,
+    LaneBuild,
+    SliceProof,
+    TraceCursor,
+)
 from foreman.steps import StageInput, StageRun, follow, human_stop
 from foreman.verify_evidence import checked_trace, pinned_rig
 
@@ -242,114 +248,11 @@ def prepare(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     return {"work": attempt, "checks": cleared, **review_update}
 
 
-def tests(
-    state: DeliveryState,
-    run: StageRun,
-    *,
-    receipt: DispatchResult | None = None,
-    lane: LaneProof | None = None,
-) -> DeliveryUpdate:
-    """A verifier-role worker writes acceptance tests, and plain code proves the check collects them and they fail (IM5)."""
+def tests(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
+    """Write and prove pre-edit acceptance tests for ordinary issues and batches."""
     assert "work" in state
-    receipt = (
-        receipt if receipt is not None else run.call(DISPATCH, "implement_tests", state)
-    )
-    update = run.apply("implement_tests", state, receipt)
-    if halt := update.get("halt"):
-        return {**update, "stop": halt}
-    assert "output" in receipt
-    work, prior, workspace = state["work"], state["checks"], run.workspace
-    checks = update.get("checks", prior)
-    output = CheckOutput(run.check_log)
-    checked = None
-    command = checks.check
-    try:
-        work = work.model_copy(
-            update={"owned": run.dispatch("implement", state, "").fingerprint()}
-        )
-        base = checks.candidate_base(state["run"].base_sha)
-        child = active(workspace, state)
-        weakness = check_proof.weakened_paths(
-            workspace,
-            prior if child else checks,
-            workspace.changed_files(base, workspace.tree(None)),
-        )
-        if lane:
-            weakness = slice_edit_problem(
-                workspace,
-                lane.item,
-                work.attempt_head,
-                workspace.tree(None),
-                prior,
-                lane.prior.paths,
-            )
-        evidence = weakness
-        if not weakness:
-            try:
-                red_check, checked = check_red(
-                    workspace, base=state["run"].base_sha, log=output
-                )
-                command = red_check or command
-                visible = lane.prior.declarations if lane else None
-                if red_check is not None and visible is not None:
-                    report = checked.report()
-                    visible = {
-                        test: label for test, label in visible.items() if test in report
-                    }
-                evidence = check_proof.red_proof(
-                    workspace,
-                    state,
-                    checked,
-                    receipt["output"],
-                    run.dispatch("implement", state, "").journal,
-                    child=child,
-                    log=run.check_log,
-                    visible=visible,
-                )
-            except ReportUnreadable as exc:
-                evidence = str(exc)
-    except (worktrees.ContainerUnavailable, worktrees.WorkspaceError) as exc:
-        reason = (
-            Halt.env_unavailable
-            if isinstance(exc, worktrees.ContainerUnavailable)
-            else Halt.git_failed
-        )
-        return {**update, **stopped(reason, str(exc)), "work": work, "checks": prior}
-    if not evidence:
-        accepted = checks.model_copy(
-            update={
-                "accepted_digest": check_proof.digest(
-                    workspace.root, checks.acceptance_tests
-                ),
-                "verify": "",
-                "failure_output": "",
-            }
-        )
-        return {**update, "work": work, "checks": accepted}
-    if child:
-        checks = prior
-    ran = (
-        f"\n\nCheck {command!r} {worktrees.ended(checked.exit)} with the tests.\n\n"
-        f"{output.failure(checked)}"
-        if checked
-        else ""
-    )
-    checks = checks.model_copy(
-        update={
-            "verify": "weakened" if weakness else "",
-            "verify_failures": checks.verify_failures + 1,
-            "failure_output": evidence + ran,
-        }
-    )
-    if lane is None and (failures := run.failed_checks(checks)) >= run.max_rounds:
-        detail = f"The acceptance tests were rejected {failures} times. {evidence}"
-        return {
-            **update,
-            **stopped(Halt.failed_check_cap, detail),
-            "work": work,
-            "checks": checks,
-        }
-    return {**update, "work": work, "checks": checks}
+    receipt = run.call(DISPATCH, "implement_tests", state)
+    return check_proof.accept_red_tests(state, run, receipt)
 
 
 def edit(
@@ -357,11 +260,12 @@ def edit(
     run: StageRun,
     *,
     receipt: DispatchResult | None = None,
-    lane: LaneProof | None = None,
+    prior_proofs: Collection[SliceProof] = (),
 ) -> DeliveryUpdate:
     assert "work" in state
     work, checks = state["work"], state["checks"]
     workspace = run.workspace
+    lane = isinstance(workspace, LaneWorkspace)
     update: DeliveryUpdate = {}
 
     def finish(result: DeliveryUpdate) -> DeliveryUpdate:
@@ -423,13 +327,25 @@ def edit(
                 "failure_output": "",
                 "check_exit_code": None,
                 "checked_tree": "",
+                "candidate_tests": [],
             }
         )
     try:
         candidate = work.candidate
+        child = active(workspace, state)
+        plan = only(state["plan"], child)
         base = (
-            work.attempt_head if lane else checks.candidate_base(state["run"].base_sha)
+            work.attempt_head if child else checks.candidate_base(state["run"].base_sha)
         )
+        if child and not lane:
+            prior_proofs = [
+                check_proof.confirmed_proof(
+                    issue, workspace.tree(head), checks.slice_proofs, state["plan"]
+                )
+                for issue, head in prefix(workspace, state, work.attempt_head)
+            ]
+        elif child is None:
+            prior_proofs = checks.slice_proofs.values()
         if unchanged:
             candidate = {"tree": workspace.tree(work.attempt_head)}
             work = work.model_copy(update={"candidate": candidate})
@@ -438,7 +354,7 @@ def edit(
                 work.attempt_head,
                 work.branch,
                 base,
-                allow_moved_head=lane is not None or work.base_merge is not None,
+                allow_moved_head=lane or work.base_merge is not None,
             )
             candidate = (
                 {"tree": workspace.tree(work.head_sha)} if work.head_sha else candidate
@@ -468,13 +384,27 @@ def edit(
                 )
             )
         changed = workspace.changed_files(base, tree)
-        weakness = (
-            slice_edit_problem(
-                workspace, lane.item, work.attempt_head, tree, checks, lane.prior.paths
+        paths = {path for proof in prior_proofs for path in proof.paths}
+        if child:
+            item = plan.build_slices[0]
+            weakness = slice_edit_problem(
+                workspace,
+                LaneSlice(item["title"], tuple(item["files"]), child),
+                work.attempt_head,
+                tree,
+                checks,
+                paths,
             )
-            if lane
-            else check_proof.weakened_paths(workspace, checks, changed, state["plan"])
-        )
+        else:
+            weakness = check_proof.weakened_paths(workspace, checks, changed, plan)
+        prior_tests: dict[str, str] = {}
+        if not weakness:
+            try:
+                prior_tests = check_proof.published_assertions(
+                    workspace, tree, prior_proofs
+                )
+            except worktrees.ImplementationRejected as exc:
+                weakness = str(exc)
         if not weakness and checks.verify == "pass" and checks.checked_tree == tree:
             return finish({})
         output = CheckOutput(run.check_log)
@@ -493,23 +423,23 @@ def edit(
                 exit_code = None if isinstance(result, worktrees.TimedOut) else result
                 stable = workspace.tree(None) == tree
                 if exit_code == 0 and stable:
-                    proof = through(state["plan"], active(workspace, state))
-                    declarations = (
-                        lane.current
-                        if lane
-                        else check_proof.recorded_batch_tests(
-                            state, dispatch.journal, proof
-                        )
-                    )
                     weakness = check_proof.weakened(
                         workspace,
                         checks,
-                        proof,
+                        plan,
                         changed,
                         evidence,
-                        declarations,
-                        lane.prior.declarations if lane else None,
+                        check_proof.recorded_batch_tests(state, dispatch.journal),
+                        prior_tests,
                     )
+                    if not weakness and child:
+                        checks = checks.model_copy(
+                            update={
+                                "candidate_tests": check_proof.green_ids(
+                                    evidence, plan.build_slices[0]["files"]
+                                ),
+                            }
+                        )
                     if not weakness and isinstance(workspace, LaneWorkspace):
                         workspace.record_checked_tree(
                             work.attempt_head, tree, evidence.report()
@@ -557,7 +487,7 @@ def edit(
             "verify_failures": checks.verify_failures + 1,
         }
     )
-    if lane is None and (failures := run.failed_checks(checks)) >= run.max_rounds:
+    if not lane and (failures := run.failed_checks(checks)) >= run.max_rounds:
         detail = f"Verification failed after {failures} rounds. " + (
             weakness or f"Check {checks.check or '(none)'} failed."
         )
@@ -566,31 +496,53 @@ def edit(
 
 
 def mutate(
-    state: DeliveryState, run: StageRun, *, attempt_parent: str | None = None
+    state: DeliveryState, run: StageRun, *, receipt: DispatchResult | None = None
 ) -> DeliveryUpdate:
-    """Plain code flips a capped sample of the checked tree's changed lines, and a mutation no test notices returns to edit (IM6)."""
+    assert "work" in state
+    workspace, work, checks = run.workspace, state["work"], state["checks"]
+    lane = isinstance(workspace, LaneWorkspace)
+    update: DeliveryUpdate = {}
     try:
+        child = active(workspace, state)
         checks = survived(
-            run.workspace,
+            workspace,
             state,
             output=CheckOutput(run.check_log),
-            attempt_parent=attempt_parent,
+            attempt_parent=work.attempt_head if child else None,
         )
+        if child and checks.verify == "pass":
+            if receipt is None:
+                receipt = run.call(DISPATCH, "implement_proof", state)
+                update = run.apply("implement_proof", state, receipt)
+                if halt := update.get("halt"):
+                    return {**update, "stop": halt}
+            checks = check_proof.prove_candidate(
+                {**state, "checks": checks}, run, child, receipt
+            )
+    except worktrees.UnrecognizedCheckout as exc:
+        return {**update, **stopped(Halt.dirty_worktree, str(exc))}
     except (worktrees.ContainerUnavailable, worktrees.WorkspaceError) as exc:
-        return stopped(
-            Halt.env_unavailable
-            if isinstance(exc, worktrees.ContainerUnavailable)
-            else Halt.git_failed,
-            str(exc),
-        )
+        return {
+            **update,
+            **stopped(
+                Halt.env_unavailable
+                if isinstance(exc, worktrees.ContainerUnavailable)
+                else Halt.git_failed,
+                str(exc),
+            ),
+        }
     if (
-        attempt_parent is None
+        not lane
         and checks.verify == "survived"
         and (failures := run.failed_checks(checks)) >= run.max_rounds
     ):
-        detail = f"Mutations survived {failures} rounds. {checks.failure_output}"
-        return {**stopped(Halt.failed_check_cap, detail), "checks": checks}
-    return {"checks": checks}
+        update.update(
+            stopped(
+                Halt.failed_check_cap,
+                f"Proof failed {failures} times. {checks.failure_output}",
+            )
+        )
+    return {**update, "checks": checks}
 
 
 def commit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
@@ -611,6 +563,9 @@ def commit(state: DeliveryState, run: StageRun) -> DeliveryUpdate:
     try:
         child = active(workspace, state)
         if child:
+            check_proof.confirmed_proof(
+                child, checks.checked_tree, checks.slice_proofs, state["plan"]
+            )
             message += f"\nForeman-Slice: #{child}"
         observed = workspace.inspect()
         if observed.branch != work.branch:
@@ -708,11 +663,10 @@ def compile_stage(
                     else "tests_rejected"
                 )
             if step == "prepare":
-                child = active(run.workspace, state)
-                if (child or not checks.accepted_digest) and any(
-                    map(
-                        check_proof.needs_tests, only(state["plan"], child).build_slices
-                    )
+                if (
+                    not batch(state)
+                    and not checks.accepted_digest
+                    and any(map(check_proof.needs_tests, state["plan"].build_slices))
                 ):
                     return "needs_tests"
             return {"prepare": "prepared", "commit": "committed"}[step]

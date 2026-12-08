@@ -18,8 +18,8 @@ docs/graph/blueprint/prompts/implement.md:
       check command, which includes the accepted tests, and fix concrete failures
       within the allowance.
 
-      Leave verifier-written accepted tests intact. Keep existing repository tests
-      passing. Update an
+      For ordinary issues and batches, leave verifier-written accepted tests intact.
+      Keep existing repository tests passing. Update an
 
       existing test only where the cleared issue, approved drawing or settled ruling
       changes the behavior
@@ -102,6 +102,41 @@ docs/graph/blueprint/prompts/implement.md:
   repository: bookout-labs/tools
   revision: target
   url: prompts/implement.md
+docs/graph/blueprint/prompts/implement_proof.md:
+  kind: target prompt
+  description: Prove the checked slice
+  summary:
+    What it instructs: 'Read the exact checked candidate in the checkout and the pinned
+      slice criteria. For each
+
+      criterion, identify an executable assertion in an owned test file. Use its exact
+      passing
+
+      JUnit ID from the check evidence. Inspect the assertion, its fixtures and the
+      production
+
+      behavior it exercises. Return a targeted source replacement for each distinct
+      behavior
+
+      control. The replacement must occur exactly once in an owned production file
+      and leave
+
+      the candidate compiling and loading. It must break the named assertion by changing
+      the
+
+      behavior promised by the criterion. List the owned fixture files the assertions
+      depend on. Leave test, fixture and check files untouched.
+
+      A control can name multiple assertions if it breaks each of their promised behaviors.
+
+      Foreman runs the controls on separate copies of the candidate and checks their
+      outcomes.
+
+      If any criterion lacks an executable assertion or a behavior control, omit its
+      mapping.'
+  repository: bookout-labs/tools
+  revision: target
+  url: prompts/implement_proof.md
 docs/graph/blueprint/prompts/implement_tests.md:
   kind: target prompt
   description: Write the acceptance tests
@@ -808,6 +843,12 @@ src/foreman/stages/implement.md:
   repository: bookout-labs/tools
   revision: b96293d6e6403e854097cb8c2c3d94afe747e286
   url: https://github.com/bookout-labs/tools/blob/b96293d6e6403e854097cb8c2c3d94afe747e286/src/foreman/stages/implement.md
+src/foreman/stages/implement_proof.md:
+  kind: baseline prompt
+  description: ''
+  summary: {}
+  repository: bookout-labs/tools
+  revision: b96293d6e6403e854097cb8c2c3d94afe747e286
 src/foreman/stages/implement_tests.md:
   kind: baseline prompt
   description: ''

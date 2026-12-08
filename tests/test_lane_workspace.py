@@ -1,27 +1,24 @@
 """Parallel slice workspaces and replay against real Git worktrees and a bare remote."""
 
 import os
-import sqlite3
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from container_double import HostContainers
-from foreman.adapters import Outcome
 from foreman.contract import CONTRACT_PATH
 from foreman.lane_workspace import (
     LaneWorkspace,
     NoChangeProof,
     lane_start,
     slice_edit_problem,
-    visible_tests,
 )
 from foreman.lanes import BuildLane, LaneSlice
 from foreman.outcomes import Halt
-from foreman.stage_output import ImplementOutput
-from foreman.state import ChecksState
-from foreman.worker import AttemptJournal, WorkerResult
+from foreman.proof import confirmed_proof, published_assertions
+from foreman.stage_output import CandidateAssertion, ImplementOutput
+from foreman.state import ChecksState, SliceProof
 from foreman.workspace import (
     ImplementationRejected,
     LiveWorkspace,
@@ -33,6 +30,13 @@ from publication_fixture import TEST_REPORT, contract_text, write_proof_launcher
 from test_checkouts import REPO, git
 
 PARENT_BRANCH = "7-parallel-build-abcd1234"
+
+
+def checked_slice(workspace, child, revision=None):
+    tree = workspace.tree(revision)
+    return ChecksState(
+        checked_tree=tree, slice_proofs={child: SliceProof(tree=tree, tests=[])}
+    )
 
 
 class LaneWorkspaceTest(unittest.TestCase):
@@ -89,7 +93,7 @@ class LaneWorkspaceTest(unittest.TestCase):
         work = WorkState(
             branch=lane.branch, attempt_head=parent, published_head=confirmed
         )
-        checks = ChecksState(checked_tree=lane.tree(None))
+        checks = checked_slice(lane, item.issue)
         head = lane.commit_slice(work, item, checks, "Implement slice", ())
         return work.model_copy(update={"head_sha": head}), checks.model_copy(
             update={"verified_head": head}
@@ -166,7 +170,7 @@ class LaneWorkspaceTest(unittest.TestCase):
             assembler.assert_called_once_with((two.head_sha, one.head_sha))
             remote.assert_not_called()
 
-    def test_visible_tests_protect_accepted_prerequisites_and_exclude_other_receipts(
+    def test_confirmed_proofs_protect_published_prerequisite_tests(
         self,
     ):
         upstream, sibling = self.open("upstream"), self.open("sibling")
@@ -186,66 +190,58 @@ class LaneWorkspaceTest(unittest.TestCase):
                 BuildLane("sibling", (other,), ()), self.base, third.head_sha
             ),
         }
-        connection = sqlite3.connect(":memory:")
-        self.addCleanup(connection.close)
-        journal = AttemptJournal(connection)
-        for attempt, child, path in (
-            ("accepted", 11, "test_early.py"),
-            ("rejected", 11, "test_rejected.py"),
-            ("later", 12, "test_late.py"),
-            ("sibling", 13, "test_other.py"),
-        ):
-            output = {
-                "tests": [
-                    {
-                        "test_id": path,
-                        "criterion": f"#{child} criterion 1",
-                        "path": path,
-                    }
-                ]
-            }
-            journal.reserve(attempt)
-            journal.send(attempt)
-            journal.finish(attempt, WorkerResult(Outcome("ran", output), None))
+        receipts = {
+            child: SliceProof(
+                tree=upstream.tree(head),
+                paths=list(item.files),
+                tests=[
+                    CandidateAssertion(
+                        test_id=item.files[0],
+                        criterion=f"#{child} criterion 1",
+                        path=item.files[0],
+                    )
+                ],
+            )
+            for (child, head), item in zip(
+                confirmed.items(), (early, late, other), strict=True
+            )
+        }
         consumer = self.open("consumer", first.head_sha)
-        proof = visible_tests(
-            consumer,
-            first.head_sha,
-            confirmed,
-            {11: "accepted", 12: "later", 13: "sibling"},
-            journal,
+        proofs = [
+            confirmed_proof(child, consumer.tree(head), receipts)
+            for child, head in confirmed.items()
+            if consumer.contains_commit(first.head_sha, head)
+        ]
+        self.assertEqual(
+            published_assertions(consumer, consumer.tree(first.head_sha), proofs),
+            {"test_early.py": "#11 criterion 1"},
         )
-        self.assertEqual(proof.paths, {"test_early.py"})
-        self.assertEqual(proof.declarations, {"test_early.py": "#11 criterion 1"})
-        with self.assertRaisesRegex(
-            ImplementationRejected, "receipt sibling does not prove visible slice #11"
-        ):
-            visible_tests(consumer, first.head_sha, confirmed, {11: "sibling"}, journal)
-        with self.assertRaisesRegex(
-            ImplementationRejected,
-            "receipt missing for visible slice #11 is unavailable",
-        ):
-            visible_tests(consumer, first.head_sha, confirmed, {11: "missing"}, journal)
+        for invalid in ({11: receipts[13]}, {}):
+            with self.assertRaisesRegex(
+                ImplementationRejected, "Slice #11 has no final-candidate proof"
+            ):
+                confirmed_proof(11, consumer.tree(first.head_sha), invalid)
+        prior_paths = {test.path for proof in proofs for test in proof.tests}
         (consumer.root / "test_early.py").write_text("rewritten")
         item = LaneSlice("consumer", ("test_early.py",), 14)
-        checks = ChecksState(checked_tree=consumer.tree(None))
+        checks = checked_slice(consumer, item.issue)
         work = WorkState(branch=consumer.branch, attempt_head=first.head_sha)
         self.assertIn(
             "Earlier accepted tests changed: test_early.py",
             slice_edit_problem(
-                consumer, item, first.head_sha, checks.checked_tree, checks, proof.paths
+                consumer, item, first.head_sha, checks.checked_tree, checks, prior_paths
             ),
         )
         with self.assertRaisesRegex(
             ImplementationRejected, "Earlier accepted tests changed: test_early.py"
         ):
-            consumer.commit_slice(work, item, checks, "Implement slice", proof.paths)
+            consumer.commit_slice(work, item, checks, "Implement slice", prior_paths)
 
     def test_empty_slice_needs_no_change_at_its_parent_and_is_adopted_once(self):
         lane = self.open("empty")
         item = LaneSlice("empty", (), 11)
         work = WorkState(branch=lane.branch, attempt_head=self.base)
-        checks = ChecksState(checked_tree=lane.tree(self.base))
+        checks = checked_slice(lane, item.issue, self.base)
         output = ImplementOutput(
             implementation="Already works",
             no_change="Check passed",
@@ -284,7 +280,7 @@ class LaneWorkspaceTest(unittest.TestCase):
             with self.subTest(case=case):
                 lane = self.open(case)
                 (lane.root / "owned.txt").write_text("checked")
-                checks = ChecksState(checked_tree=lane.tree(None))
+                checks = checked_slice(lane, item.issue)
                 side = git(
                     lane.root,
                     "commit-tree",
@@ -337,7 +333,7 @@ class LaneWorkspaceTest(unittest.TestCase):
                     outside.chmod(0o755)
                 else:
                     outside.rename(lane.root / "owned.txt")
-                checks = ChecksState(checked_tree=lane.tree(None))
+                checks = checked_slice(lane, item.issue)
                 work = WorkState(branch=lane.branch, attempt_head=self.base)
                 self.assertIn(
                     f"Files outside the slice's write set: {outside.name}",

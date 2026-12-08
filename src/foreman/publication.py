@@ -12,12 +12,18 @@ from foreman.github import ForgeError, PublishedPullRequest, reread_git
 from foreman.github_http import observe_write
 from foreman.outcomes import Halt, stopped
 from foreman.pr_explanation import explanation, managed_section, replace_section
+from foreman.proof import confirmed_proof
 from foreman.redaction import redact
 from foreman.slices import active
 from foreman.spec_check import SpecHistory
 from foreman.stage_output import ReviewState
 from foreman.steps import hand_fixes
-from foreman.workspace import Workspace, WorkspaceError, WorkState
+from foreman.workspace import (
+    ImplementationRejected,
+    Workspace,
+    WorkspaceError,
+    WorkState,
+)
 
 if TYPE_CHECKING:
     from foreman.state import DeliveryState, DeliveryUpdate
@@ -244,6 +250,10 @@ def publish_delivery(state: "DeliveryState", run: "StageRun") -> "DeliveryUpdate
     try:
         # A write from an interrupted attempt may have landed, so an unreadable observation stays unresolved.
         child = active(workspace, state)
+        if child:
+            confirmed_proof(
+                child, workspace.tree(head), checks.slice_proofs, state["plan"]
+            )
         remote = reread_git(lambda: workspace.remote_head(branch))
         integration = "lane_build" in state and not work.published_head
         if (child or integration) and remote not in {head, work.published_head}:
@@ -258,6 +268,8 @@ def publish_delivery(state: "DeliveryState", run: "StageRun") -> "DeliveryUpdate
             and not workspace.contains_commit(head, remote)
         )
         pr = read_pr() if moved else None
+    except ImplementationRejected as exc:
+        return stopped(Halt.publish_failed, str(exc))
     except (WorkspaceError, ForgeError) as exc:
         return stopped(
             Halt.publication_unreconciled,

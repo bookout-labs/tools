@@ -11,6 +11,7 @@ from xml.etree import ElementTree
 
 from typing_extensions import TypedDict
 
+from foreman._raw import is_list
 from foreman.container import CheckLog, TimedOut
 from foreman.credentials import credentials
 from foreman.redaction import PrivateKeyBlock, redact
@@ -156,6 +157,7 @@ class CheckEvidence:
     tests: TestReport | ReportUnreadable
     missing: list[str]
     has_errors: bool = False
+    assertions_failed: frozenset[str] = frozenset()
 
     def report(self) -> TestReport:
         if isinstance(self.tests, ReportUnreadable):
@@ -173,6 +175,23 @@ def _cases(
             suites = (*suites, element.get("name", ""))
         for child in element:
             yield from _cases(child, suites)
+
+
+def _assertion_failure(case: ElementTree.Element) -> bool:
+    failure = case.find("failure")
+    if failure is None:
+        return False
+    return any(
+        re.match(
+            r"^(?:[\w.]*Assertion(?:Error|FailedError)|ERR_ASSERTION|assertion failed|assert)(?:$|[\s:])",
+            text,
+        )
+        for text in (
+            failure.get("type", ""),
+            failure.get("message", ""),
+            failure.text or "",
+        )
+    )
 
 
 def check_reports(
@@ -195,6 +214,7 @@ def check_reports(
     found: TestReport = {}
     missing: list[str] = []
     has_errors = False
+    assertions_failed: set[str] = set()
     for report in paths:
         path = root / report
         if not path.resolve().is_relative_to(root):
@@ -236,7 +256,11 @@ def check_reports(
                 else "passed"
             )
             counts[result] += 1
-    return CheckEvidence(exit_code, found, missing, has_errors)
+            if _assertion_failure(case):
+                assertions_failed.add(test)
+    return CheckEvidence(
+        exit_code, found, missing, has_errors, frozenset(assertions_failed)
+    )
 
 
 def canonical_test_id(test: str) -> str:
@@ -244,3 +268,23 @@ def canonical_test_id(test: str) -> str:
         return json.dumps(json.loads(test), ensure_ascii=False)
     except json.JSONDecodeError:
         return test
+
+
+def test_file_matches(test: str, path: str) -> bool:
+    """Match JUnit's file attribute or a pytest xUnit2 module name."""
+    try:
+        parts: object = json.loads(test)
+    except json.JSONDecodeError:
+        return False
+    if not is_list(parts) or len(parts) != 4:
+        return False
+    file, _, classname, _ = parts
+    if file:
+        return file == path
+    if not path.endswith(".py") or not isinstance(classname, str):
+        return False
+    module = path.removesuffix(".py").split("/")
+    return any(
+        ".".join(module[start:]) in (classname, classname.rpartition(".")[0])
+        for start in range(len(module))
+    )

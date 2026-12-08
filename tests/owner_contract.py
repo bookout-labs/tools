@@ -17,6 +17,7 @@ from foreman.state import (
     PlanState,
     ReviewState,
     RunState,
+    SliceProof,
     StartSettings,
     TraceCursor,
     VerifyState,
@@ -170,6 +171,10 @@ OWNERS = (
             verify="pass",
             failure_output="stale failure",
             checked_tree="c" * 40,
+            candidate_tests=['["test_later.py", [], "", "later"]'],
+            slice_proofs={
+                101: SliceProof(tree="a" * 40, tests=[], paths=["test_first.py"]),
+            },
             verified_head="b" * 40,
         ),
         frozenset(
@@ -181,6 +186,7 @@ OWNERS = (
                 "base_tests",
                 "acceptance_tests",
                 "accepted_digest",
+                "slice_proofs",
                 "verify_failures",
                 "mutation",
                 "sample_cap",
@@ -248,7 +254,6 @@ OWNERS = (
                     work=WorkState(
                         branch="foreman-lanes/8-change/build", head_sha="b" * 40
                     ),
-                    accepted_receipts={101: "accepted-test-attempt"},
                 )
             },
             wave=[LaneTurn(lane="build", step="publish")],

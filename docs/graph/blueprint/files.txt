@@ -1,5 +1,6 @@
 bookout-labs/tools/.github/workflows/ci.yml
 bookout-labs/tools/docs/graph/blueprint/prompts/implement.md  —  Implement the slice
+bookout-labs/tools/docs/graph/blueprint/prompts/implement_proof.md  —  Prove the checked slice
 bookout-labs/tools/docs/graph/blueprint/prompts/implement_tests.md  —  Write the acceptance tests
 bookout-labs/tools/docs/graph/blueprint/prompts/research.md  —  Answer the question
 bookout-labs/tools/docs/graph/blueprint/prompts/review.md  —  Review the full pull request
@@ -47,6 +48,7 @@ bookout-labs/tools/src/foreman/spec_check.py  —  Pure candidate-bound spec acc
 bookout-labs/tools/src/foreman/stage_output.py  —  Worker output contracts shared by the CLI prompts and delivery graph.
 bookout-labs/tools/src/foreman/stages.py  —  Canonical worker contracts, methods and callbacks. Graph successors stay in delivery.
 bookout-labs/tools/src/foreman/stages/implement.md  —  Implement the change in the repository. Fix every unresolved finding in findings, including nits.
+bookout-labs/tools/src/foreman/stages/implement_proof.md
 bookout-labs/tools/src/foreman/stages/implement_tests.md
 bookout-labs/tools/src/foreman/stages/research.md  —  Answer the question from the repository. Do not change code.
 bookout-labs/tools/src/foreman/stages/review.md  —  Review round 1 in full. Later rounds check unresolved findings and added interdiff lines also in the PR diff.

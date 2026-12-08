@@ -855,6 +855,101 @@
     "title": "AcceptanceTestsOutput",
     "type": "object"
   },
+  "implement_proof": {
+    "$defs": {
+      "CandidateAssertion": {
+        "additionalProperties": false,
+        "properties": {
+          "criterion": {
+            "pattern": "\\S",
+            "title": "Criterion",
+            "type": "string"
+          },
+          "path": {
+            "pattern": "\\S",
+            "title": "Path",
+            "type": "string"
+          },
+          "test_id": {
+            "description": "Use a JSON array encoded as text: [file relative to checkout or \"\", [enclosing suite names from outermost to innermost], classname, name].",
+            "pattern": "\\S",
+            "title": "Test Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "criterion",
+          "path",
+          "test_id"
+        ],
+        "title": "CandidateAssertion",
+        "type": "object"
+      },
+      "CandidateControl": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "Owned production source file.",
+            "pattern": "\\S",
+            "title": "Path",
+            "type": "string"
+          },
+          "original": {
+            "description": "Exact text occurring once in the file.",
+            "minLength": 1,
+            "title": "Original",
+            "type": "string"
+          },
+          "replacement": {
+            "description": "Text that deliberately breaks the promised behavior.",
+            "title": "Replacement",
+            "type": "string"
+          },
+          "assertions": {
+            "items": {
+              "$ref": "#/$defs/CandidateAssertion"
+            },
+            "minItems": 1,
+            "title": "Assertions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "path",
+          "original",
+          "replacement",
+          "assertions"
+        ],
+        "title": "CandidateControl",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "controls": {
+        "items": {
+          "$ref": "#/$defs/CandidateControl"
+        },
+        "title": "Controls",
+        "type": "array"
+      },
+      "fixtures": {
+        "description": "Owned fixture files the assertions depend on.",
+        "items": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "title": "Fixtures",
+        "type": "array"
+      }
+    },
+    "required": [
+      "controls",
+      "fixtures"
+    ],
+    "title": "FinalCandidateProofOutput",
+    "type": "object"
+  },
   "verify": {
     "$defs": {
       "VerifyCriterion": {
