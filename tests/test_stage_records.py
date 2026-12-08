@@ -440,6 +440,8 @@ class StageOwnershipTests(unittest.TestCase):
                     if stage == "trace_write"
                     else {"checked_trace": None, "corrections": [], **question}
                     if stage == "trace_check"
+                    else {"controls": [], "fixtures": []}
+                    if stage == "implement_proof"
                     else handler(stage, None, current, "").output
                 )
                 output = parse_output(
@@ -476,6 +478,7 @@ class StageOwnershipTests(unittest.TestCase):
                 key = {
                     "implement": "implementation",
                     "implement_tests": "checks",
+                    "implement_proof": "models_used",
                     "review": "review",
                     "triage": "plan",
                     "spec": "plan",
